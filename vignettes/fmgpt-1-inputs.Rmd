@@ -1,0 +1,335 @@
+---
+title: "1. Preparing the inputs and choosing a GReX mode"
+output:
+  rmarkdown::html_vignette:
+    toc: true
+vignette: >
+  %\VignetteIndexEntry{1. Preparing the inputs and choosing a GReX mode}
+  %\VignetteEngine{knitr::rmarkdown}
+  %\VignetteEncoding{UTF-8}
+---
+
+<style>
+.callout, .callouttip, .calloutwarn { border-left: 4px solid #2a78d6; background: #f0efec; padding: 0.7em 1em; margin: 1em 0; border-radius: 4px; }
+.callouttip { border-color: #1baf7a; }
+.calloutwarn { border-color: #eda100; }
+.callout p:last-child, .callouttip p:last-child, .calloutwarn p:last-child { margin-bottom: 0; }
+</style>
+
+```{r setup, include = FALSE}
+knitr::opts_chunk$set(collapse = TRUE, comment = "#>", fig.width = 7, fig.height = 4.5,
+                      fig.align = "center", dpi = 96, out.width = "100%", message = FALSE)
+options(knitr.kable.NA = "–")
+```
+
+This is the first of five vignettes that follow an FM-GPT analysis step by
+step:
+
+1. **Preparing the inputs and choosing a GReX mode** (this vignette)
+2. Fitting FM-GPT and choosing the settings
+3. Selecting putatively causal genes
+4. Interpreting the disease axes and gene effects
+5. How accurate is FM-GPT?
+
+All five use the same simulated "EHR + TWAS" study, in which the truth is
+known. The models were fitted in advance and are stored in the package, so
+the vignettes build in seconds; the code that made them is shown (not run) at
+each step.
+
+```{r packages}
+library(FMGPT)
+source(system.file("extdata", "vignettes", "utils.R", package = "FMGPT"))
+ehr  <- vignette_data("ehr_example")     # data, imputed GReX, TWAS p-values, truth
+fits <- lapply(c(A = "A", B = "B", C = "C", D = "D"),
+               function(L) vignette_data(paste0("fit_", L)))
+smry <- vignette_data("summaries")       # summaries of the other fits
+Y <- ehr$Y
+types <- ehr$response_types
+loci <- names(fits)
+```
+
+::: {.callout data-latex=""}
+**Where the pre-computed results come from.** The script
+`system.file("extdata", "vignettes", "make_vignette_data.R", package = "FMGPT")`
+simulates the study, imputes GReX, runs the univariate TWAS and fits every
+model (`r ehr$settings$n_iter` iterations, `r ehr$settings$burnin` burn-in;
+FMGPT `r ehr$settings$FMGPT_version`). The four main fits are stored as
+`fmgpt` objects, thinned to every second draw; the other fits are stored as
+compact summaries. Re-run the script to refit everything.
+:::
+
+# The example study
+
+The simulated study has `r length(loci)` TWAS loci (A–D), each with
+`r sum(ehr$locus == "A")` genes and `r ehr$dims[2, "Z_ref"] / ncol(ehr$X_en)` cis-SNPs per gene, in strong LD
+(latent genotype correlation 0.7 within a gene and 0.5 between genes of a
+locus). A reference panel of `r ehr$dims[1, "X_ref"]` people has expression
+data, as in GTEx. An EHR cohort of `r nrow(Y)` people has `r ncol(Y)`
+phenotypes: `r sum(types == "binary")` binary diagnoses,
+`r sum(types == "count")` counts and `r sum(types == "continuous")`
+continuous measures. Two disease axes drive them:
+
+* a **cardio-inflammatory** axis (AFib, MI, ulcerative colitis, CRP,
+  cardiology visits);
+* a **metabolic** axis (BMI, HbA1c, hypothyroidism, gallstones, prescriptions).
+
+Hypertension loads on both axes and migraine on neither (a negative control).
+Age and sex act on the axes.
+
+| Locus | Causal gene | Acts on |
+|---|---|---|
+| A | **A3** | cardio-inflammatory (+) *and* metabolic (−): a pleiotropic "trade-off" gene |
+| B | **B6** | cardio-inflammatory |
+| C | **C2**, **C5** | metabolic; cardio-inflammatory |
+| D | none | null locus |
+
+# What FM-GPT needs
+
+One call of `fmgpt()` fine-maps one locus. It needs:
+
+* **`Y`**, an $n \times q$ phenotype matrix, and **`response_types`**, one of
+  `"continuous"`, `"binary"` or `"count"` per column. Binary phenotypes are
+  coded 0/1 and counts are non-negative integers. Continuous phenotypes are
+  standardized internally, so no pre-processing is needed.
+* **`covariates`** (optional but recommended): age, sex, genetic PCs and any
+  technical covariates. They are standardized internally and never selected.
+* **GReX** for the genes of the locus, in one of two ways:
+  * **plug-in mode**: `X_hat`, an $n \times p$ matrix of imputed GReX with
+    columns named by gene;
+  * **joint mode**: reference-panel genotypes `Z_ref` and expression `X_ref`,
+    EHR-cohort genotypes `Z_gwas` (same SNPs as `Z_ref`) and `snp_gene`, the
+    gene each SNP is cis to.
+
+```{r inputs}
+tab(data.frame(rows = ehr$dims[1, ], columns = ehr$dims[2, ],
+               contents = c("phenotypes of the EHR cohort", "reference-panel genotypes (0/1/2)",
+                            "reference-panel expression", "EHR-cohort genotypes (same SNPs as Z_ref)",
+                            "age and sex"),
+               row.names = colnames(ehr$dims)),
+    caption = "Inputs of the example")
+```
+
+## Phenotypes
+
+EHR phenotypes are typically phecodes or ICD-10 codes (binary), utilization
+counts such as visits or prescriptions, and labs or measurements
+(continuous).
+
+```{r pheno-summary}
+tab(data.frame(type = types, `prevalence / mean` = colMeans(Y), check.names = FALSE),
+    digits = 2, caption = "Phenotypes: type and prevalence (binary) or mean (continuous, count)")
+```
+
+Keep binary codes with a prevalence of at least 1%. Very rare codes carry
+little information and are the most prone to unstable loadings (vignette 2).
+In the FM-GPT paper's UK Biobank application, the analysis focused on the
+phenotypes with at least one TWAS hit (39 of 169).
+
+The phenotype correlation matrix is the first check that a factor model
+fits: blocks of correlated conditions suggest shared axes.
+
+```{r pheno-cor, fig.width = 7, fig.height = 6}
+heat(cor(Y), sprintf("Phenotypic correlation of the %d EHR phenotypes", ncol(Y)))
+```
+
+## Loci
+
+FM-GPT is fitted one locus at a time. A locus is a window (for example
+± 1 Mb) around genes with a significant univariate TWAS or Fisher
+meta-TWAS p-value, with overlapping windows merged. Here every locus is kept,
+including the null locus D as a negative control:
+
+```{r loci}
+tab(data.frame(genes = as.vector(table(ehr$locus)),
+               `smallest Fisher meta-TWAS p` = formatC(tapply(ehr$fisher_p, ehr$locus, min),
+                                                       format = "e", digits = 1),
+               row.names = loci, check.names = FALSE),
+    caption = "Loci and their strongest meta-TWAS signal")
+```
+
+The univariate TWAS behind these p-values is discussed in vignette 3.
+
+# GReX: plug-in vs joint mode
+
+FM-GPT can use GReX in three ways:
+
+| Mode | Call | Information used for the expression weights |
+|---|---|---|
+| **Plug-in, external weights** | `fmgpt(Y, types, X_hat = ...)` | reference panel only, through any model (PredictDB, FUSION, UTMOST, ...) |
+| **Plug-in, two-stage Bayesian** | `w <- fit_grex_weights(Z_ref, X_ref, snp_gene, Z_gwas)` then `X_hat = w$X_hat` | reference panel only, through FM-GPT's own spike-and-slab expression model |
+| **Joint** | `fmgpt(Y, types, Z_ref =, X_ref =, Z_gwas =, snp_gene =)` | reference panel **and** EHR phenotypes; weights sampled with the factor model |
+
+The example imputes plug-in GReX with PredictDB-style elastic-net models
+($\alpha = 0.5$, 10-fold cross-validation on each gene's cis-SNPs). The fits
+were made with:
+
+```{r grex-calls, eval = FALSE}
+# Plug-in, external weights (the main fits of all five vignettes)
+fit <- fmgpt(Y, types, X_hat = X_en[, genes_of_locus], covariates = covariates,
+             n_iter = 3000, burnin = 1000)
+# Plug-in, two-stage Bayesian weights
+w <- fit_grex_weights(Z_ref, X_ref, snp_gene, Z_gwas = Z_gwas, n_iter = 2000)
+fit <- fmgpt(Y, types, X_hat = w$X_hat, covariates = covariates, n_iter = 3000, burnin = 1000)
+# Joint
+fit <- fmgpt(Y, types, Z_ref = Z_ref, X_ref = X_ref, Z_gwas = Z_gwas, snp_gene = snp_gene,
+             covariates = covariates, n_iter = 3000, burnin = 1000)
+```
+
+Genes whose elastic net selects no SNP have no model (as in PredictDB) and
+are left out of the plug-in fits.
+
+```{r grex-accuracy}
+has_model <- apply(ehr$X_en, 2, sd) > 1e-8
+r_en <- diag(cor(ehr$X_en, ehr$truth$grex_gwas))
+causal <- ehr$truth$causal
+grex_acc <- t(sapply(loci, function(L) {
+  g <- names(ehr$locus)[ehr$locus == L]
+  ge <- g[has_model[g]]
+  cj <- smry[[paste0("joint_", L)]]$X_hat$cor_true
+  ct <- smry[[paste0("twostage_", L)]]$X_hat$cor_true
+  c(`genes with an elastic-net model` = length(ge),
+    `elastic net: causal` = mean(r_en[ge][causal[ge]]), `two-stage: causal` = mean(ct[causal[g]]),
+    `joint: causal` = mean(cj[causal[g]]), `elastic net: null` = mean(r_en[ge][!causal[ge]]),
+    `two-stage: null` = mean(ct[!causal[g]]), `joint: null` = mean(cj[!causal[g]]))
+}))
+grex_acc[is.nan(grex_acc)] <- NA                 # locus D has no causal gene
+tab(grex_acc, digits = 2,
+    caption = "Mean correlation of estimated with true GReX, by locus, method and gene type")
+```
+
+Imputation is imperfect, as it is with real reference panels: the imputed
+GReX correlate with the true GReX at `r rng(r_en[has_model])`. Joint mode
+lets the phenotypes sharpen the weights of the genes that matter for the
+phenome, so its GReX of the causal genes are closer to the truth.
+
+```{r grex-pips}
+mode_pip <- function(m) unlist(lapply(unname(smry[paste0(m, "_", loci)]), `[[`, "pip"))
+pip_main <- pip(unname(fits))
+pip_mode <- cbind(oracle = mode_pip("oracle"), `elastic net` = pip_main[names(mode_pip("oracle"))],
+                  `two-stage` = mode_pip("twostage"), joint = mode_pip("joint"))
+pip_mode[is.na(pip_mode)] <- 0          # genes without an elastic-net model
+sel_mode <- apply(pip_mode, 2, function(p) p >= bfdr(p, 0.1))
+cs <- causal[rownames(pip_mode)]
+runtime <- c(oracle = sum(sapply(smry[paste0("oracle_", loci)], function(s) s$settings$runtime)),
+             `elastic net` = sum(sapply(fits, function(f) f$settings$runtime)),
+             `two-stage` = sum(sapply(smry[paste0("twostage_", loci)], function(s) s$settings$runtime)),
+             joint = sum(sapply(smry[paste0("joint_", loci)], function(s) s$settings$runtime)))
+tab(cbind(t(sapply(colnames(pip_mode), function(m) score(sel_mode[, m], cs))),
+          `FM-GPT runtime, 4 loci (s)` = round(runtime)),
+    digits = 2, caption = "Gene selection at a Bayesian FDR of 0.1 by GReX mode (oracle = true GReX)")
+tab(pip_mode[cs | apply(pip_mode, 1, max) > 0.3, ],
+    caption = "PIPs by GReX mode: causal genes and any gene with PIP > 0.3")
+```
+
+The two-stage fit's runtime above is the FM-GPT fit only, without
+`fit_grex_weights()`.
+
+```{r grex-effects, fig.width = 7, fig.height = 3.6}
+gte_plugin <- do.call(rbind, lapply(fits, function(f) gene_trait_effects(f)$mean))
+# Joint-mode GReX are not standardized (see the note below): rescale the effects
+# to "per SD of GReX" before comparing them with plug-in mode and the truth.
+gte_joint <- do.call(rbind, lapply(smry[paste0("joint_", loci)], function(s)
+  s$gene_trait$mean * s$X_hat$sd[rownames(s$gene_trait$mean)]))
+cg <- intersect(names(which(causal)), rownames(gte_plugin))
+tv <- ehr$truth$gene_trait[cg, ]
+slope <- function(est, true) unname(coef(lm(as.vector(est) ~ 0 + as.vector(true))))
+set_par(mfrow = c(1, 2), mar = c(4.5, 4.5, 3, 1))
+plot(tv, gte_plugin[cg, ], pch = 21, bg = col$orange, col = col$surface, cex = 1.2,
+     xlab = "true effect", ylab = "posterior mean", main = "Causal genes: effects B Lambda'")
+points(tv, gte_joint[cg, ], pch = 21, bg = col$blue, col = col$surface, cex = 1.2)
+abline(0, 1, col = col$grid, lwd = 2)
+legend("topleft", c("plug-in (elastic net)", "joint"), pch = 21, pt.bg = c(col$orange, col$blue),
+       col = col$surface, bty = "n", cex = 0.8)
+xc2 <- smry$joint_C$X_hat$causal[, "C2"]
+plot(ehr$truth$grex_gwas[, "C2"], xc2, pch = 16, cex = 0.4, col = adjustcolor(col$blue, 0.35),
+     xlab = "true GReX", ylab = "estimated GReX",
+     main = sprintf("C2: joint r = %.3f, elastic net r = %.3f",
+                    cor(xc2, ehr$truth$grex_gwas[, "C2"]), r_en[["C2"]]))
+```
+
+For the causal genes, the slope of the estimated on the true gene →
+phenotype effects is `r r2(slope(gte_plugin[cg, ], tv))` with elastic-net
+GReX and `r r2(slope(gte_joint[cg, ], tv))` in joint mode (1 = unbiased).
+Imputation error attenuates plug-in effects, as in any regression on a noisy
+covariate; joint mode recovers part of that attenuation. Vignette 5 separates
+the two sources of error.
+
+::: {.calloutwarn data-latex=""}
+**Effect scale in joint mode.** In plug-in mode `fmgpt()` standardizes
+`X_hat`, so $B$ and $B\Lambda^\top$ are per SD of GReX. In joint mode the
+GReX are $\hat x_j = Z_j\gamma_j$ on the scale of standardized genotypes and
+expression, so their variance is about the expression heritability
+(`r r2(median(unlist(lapply(smry[paste0("joint_", loci)], function(s) s$X_hat$sd))^2))`
+here), not 1. To report joint-mode effects per SD of GReX, multiply each
+gene's row of `gene_trait_effects(fit)` by `sd(fit$X_hat[, gene])`, as in the
+code above. PIPs are unaffected.
+:::
+
+**When to use which:**
+
+* **Plug-in with external weights** is the default choice for a large EHR
+  study, for three reasons:
+  * you only need the EHR-cohort genotypes to impute GReX once, and
+    individual-level reference data (for example GTEx) are often not
+    available to you;
+  * it is the fastest mode;
+  * it lets you use weights from whichever tissue and method you trust.
+* **Two-stage Bayesian** weights (`fit_grex_weights()`) help when you have the
+  reference panel but no pre-trained models. Their spike-and-slab prior suits
+  sparse cis-architecture.
+* **Joint mode** lets the phenotypes inform the expression weights of genes
+  that matter for the phenome. For the causal genes, this gives GReX closer
+  to the truth and less attenuated effects, and the uncertainty in the GReX
+  carries into the PIPs. It needs individual-level reference data and takes
+  longer (`r round(runtime[["joint"]])` s against
+  `r round(runtime[["elastic net"]])` s for the four loci here). A gene that
+  enters the model can adapt its weights to the factors, which can raise the
+  PIPs of null genes in high-LD loci (here the largest null PIP is
+  `r r2(max(pip_mode[!cs, "joint"]))` in joint mode and
+  `r r2(max(pip_mode[!cs, "elastic net"]))` with elastic-net GReX), so treat
+  borderline joint-mode PIPs with a little more caution.
+
+In joint mode, use the same gene identifiers in `X_ref` and `snp_gene`. A SNP
+that is cis to two genes appears once for each gene.
+
+# Covariates: factor level vs trait level
+
+```{r cov-calls, eval = FALSE}
+fmgpt(Y, types, X_hat = X_hat, covariates = covariates)                              # default
+fmgpt(Y, types, X_hat = X_hat, covariates = covariates, covariate_level = "trait")
+fmgpt(Y, types, X_hat = X_hat)                                                       # not adjusted
+```
+
+```{r cov-compare}
+cv <- list(`factor level (default)` = fits$A, `trait level` = smry$covtrait_A,
+           `not adjusted` = smry$covnone_A)
+compare_fits(cv, ehr$truth, "Locus A: ways of handling the covariates")
+tab(t(covariate_trait_effects(fits$A)$mean), digits = 2,
+    caption = "Locus A: covariate effects on each phenotype, per SD of the covariate (factor level)")
+```
+
+* **`covariate_level = "factor"`** (default) puts the covariates in the
+  regression of the factors, so gene effects are covariate-adjusted effects
+  on the axes. It costs only $d$ parameters per factor. It fits when
+  covariates act on the same biology, for example age raising cardiovascular
+  risk overall. `covariate_trait_effects()` translates them to each
+  phenotype, as in the table above.
+* **`covariate_level = "trait"`** gives each phenotype its own covariate
+  effects. Use it for covariates with strong trait-specific effects, such as
+  sex for sex-specific diagnoses, or for technical covariates (assessment
+  centre, genotyping batch, EHR data source) that should not shape the axes.
+  It has more parameters ($q \times d$).
+* **Ignoring covariates** changed little here (PIP of A3
+  `r r3(smry$covnone_A$pip[["A3"]])`, RMSE of $B\Lambda^\top$
+  `r r3(rmse_gte(smry$covnone_A, ehr$truth))` against
+  `r r3(rmse_gte(fits$A, ehr$truth))`). The simulated age and sex are
+  independent of the genotypes, and the gene effects are strong. In real data
+  neither holds:
+  * leaving covariates out leaves their variation in the factors, which
+    inflates the axes' residual variance and costs power for weaker genes;
+  * genetic PCs are needed to guard against confounding by population
+    structure, which this simulation does not have.
+
+  Always adjust for at least age, sex and the top genetic PCs.
+
+**Next:** vignette 2 fits the model and checks convergence.

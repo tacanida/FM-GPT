@@ -1,0 +1,247 @@
+---
+title: "3. Selecting putatively causal genes"
+output:
+  rmarkdown::html_vignette:
+    toc: true
+vignette: >
+  %\VignetteIndexEntry{3. Selecting putatively causal genes}
+  %\VignetteEngine{knitr::rmarkdown}
+  %\VignetteEncoding{UTF-8}
+---
+
+<style>
+.callout, .callouttip, .calloutwarn { border-left: 4px solid #2a78d6; background: #f0efec; padding: 0.7em 1em; margin: 1em 0; border-radius: 4px; }
+.callouttip { border-color: #1baf7a; }
+.calloutwarn { border-color: #eda100; }
+.callout p:last-child, .callouttip p:last-child, .calloutwarn p:last-child { margin-bottom: 0; }
+</style>
+
+```{r setup, include = FALSE}
+knitr::opts_chunk$set(collapse = TRUE, comment = "#>", fig.width = 7, fig.height = 4.5,
+                      fig.align = "center", dpi = 96, out.width = "100%", message = FALSE)
+options(knitr.kable.NA = "–")
+```
+
+The third of five vignettes on an FM-GPT analysis. It contrasts the usual
+univariate TWAS with FM-GPT's posterior inclusion probabilities (PIPs) and
+selects putatively causal genes with a Bayesian false discovery rate. It
+uses the simulated EHR + TWAS study and the pre-computed fits introduced in
+vignette 1.
+
+```{r packages}
+library(FMGPT)
+source(system.file("extdata", "vignettes", "utils.R", package = "FMGPT"))
+ehr  <- vignette_data("ehr_example")
+fits <- lapply(c(A = "A", B = "B", C = "C", D = "D"),
+               function(L) vignette_data(paste0("fit_", L)))
+smry <- vignette_data("summaries")
+Y <- ehr$Y
+loci <- names(fits)
+```
+
+# The starting point: a univariate TWAS
+
+The usual first analysis tests every gene against every phenotype. Here each
+test is a GLM of the phenotype on the gene's imputed GReX, adjusted for age
+and sex: linear for continuous traits, logistic for binary traits and
+negative binomial for counts. The p-values were computed in advance with:
+
+```{r twas-call, eval = FALSE}
+twas_scan <- function(Y, types, X, covariates) {
+  P <- sapply(seq_len(ncol(Y)), function(k) apply(X, 2, function(x) {
+    if (sd(x) < 1e-8) return(NA)                      # gene without an expression model
+    d <- data.frame(y = Y[, k], x = as.vector(scale(x)), covariates)
+    f <- switch(types[k], continuous = lm(y ~ ., d), binary = glm(y ~ ., binomial, d),
+                count = MASS::glm.nb(y ~ ., d))
+    summary(f)$coefficients["x", 4]
+  }))
+  dimnames(P) <- list(colnames(X), colnames(Y))
+  P
+}
+P_twas <- twas_scan(Y, types, X_en, covariates)
+# Meta-TWAS across phenotypes with Fisher's method (as in the FM-GPT paper)
+fisher_p <- apply(P_twas, 1, function(p) pchisq(-2 * sum(log(p), na.rm = TRUE),
+                                                 2 * sum(!is.na(p)), lower.tail = FALSE))
+```
+
+```{r twas}
+P_twas <- ehr$P_twas
+fisher_p <- ehr$fisher_p
+causal <- ehr$truth$causal
+bonf <- 0.05 / sum(!is.na(P_twas))                 # Bonferroni over all tests
+twas_hit <- apply(P_twas < bonf, 1, any, na.rm = TRUE)
+```
+
+```{r twas-heat, fig.width = 7, fig.height = 7.5}
+heat(pmin(-log10(P_twas), 30),
+     sprintf("Univariate TWAS: -log10 p (capped at 30)\n* = Bonferroni significant (p < %.1e)", bonf),
+     zlim = c(0, 30), digits = 0, star = P_twas < bonf, cex = 0.55, mar = c(9, 4, 4, 1),
+     sequential = TRUE)
+```
+
+```{r twas-table}
+twas_by_locus <- t(sapply(loci, function(L) {
+  g <- names(ehr$locus)[ehr$locus == L]
+  c(`TWAS-significant genes` = sum(twas_hit[g]),
+    `of which causal` = sum(twas_hit[g] & causal[g]),
+    `causal genes` = sum(causal[g]))
+}))
+tab(data.frame(twas_by_locus, check.names = FALSE,
+               `smallest Fisher meta-TWAS p` = formatC(tapply(fisher_p, ehr$locus, min),
+                                                       format = "e", digits = 1)),
+    caption = "Univariate TWAS hits by locus (Bonferroni over all gene x phenotype tests)")
+```
+
+The TWAS shows three problems:
+
+* **Spread.** At locus C, `r sum(causal[ehr$locus == "C"])` genes are causal
+  but `r sum(twas_hit[ehr$locus == "C"])` are Bonferroni significant, because
+  the GReX of their LD neighbours are correlated with theirs. The TWAS
+  selects `r sum(twas_hit)` genes in total, of which
+  `r sum(twas_hit & causal)` are causal.
+* **Fragmentation.** Each gene has a separate p-value for each of the
+  `r ncol(Y)` conditions. Nothing in the output tells you that AFib, MI and
+  CRP hits are the same biology.
+* **Cancellation.** A3 raises cardio-inflammatory risk and lowers metabolic
+  risk. Its association with hypertension, which loads on both axes, is
+  `r if (P_twas["A3", "hypertension"] > 0.05) "not significant" else "weak"`
+  (p = `r signif(P_twas["A3", "hypertension"], 2)`), so a TWAS of
+  hypertension alone would miss it.
+
+# Posterior inclusion probabilities
+
+FM-GPT regresses a few latent factors (disease axes) on the GReX of all genes
+of a locus at once, with an inclusion indicator per gene. A gene's **PIP** is
+the posterior probability that it affects *at least one* axis. Because all
+genes of the locus compete in one regression, a gene whose signal is
+explained by a causal neighbour gets a low PIP.
+
+```{r pip-C}
+tab(t(sort(pip(fits$C), decreasing = TRUE)), caption = "Locus C: gene PIPs")
+```
+
+At locus C, C2 and C5 have PIPs of `r rng(pip(fits$C)[c("C2", "C5")], 3)`,
+while the other
+`r sum(twas_hit[fits$C$gene_names] & !causal[fits$C$gene_names])`
+TWAS-significant genes of the locus have PIPs of at most
+`r r2(max(pip(fits$C)[twas_hit[fits$C$gene_names] & !causal[fits$C$gene_names]]))`.
+
+::: {.callouttip data-latex=""}
+**Reading PIPs.** A PIP is an omnibus probability across the whole phenome,
+so there is one number per gene rather than `r ncol(Y)` p-values.
+`pip(fit, by_factor = TRUE)` breaks it down by factor, but factor labels can
+switch during sampling, so the aligned summaries of vignette 4 are usually
+easier to read.
+:::
+
+# Selecting genes with the Bayesian FDR
+
+Pool the PIPs of all loci and select genes with the **Bayesian FDR** (BFDR):
+the largest set of genes whose average posterior probability of being null
+is at most $\alpha$. Pooling first matters, because the BFDR is a statement
+about the whole set of selected genes.
+
+```{r bfdr}
+pips <- pip(unname(fits))            # pip() on a list of fits concatenates the loci
+thr <- bfdr(pips, alpha = 0.1)
+selected <- names(pips)[pips >= thr]
+```
+
+At a Bayesian FDR of 0.1 the PIP threshold is `r r3(thr)`, which selects
+**`r lst(selected)`**.
+
+```{r pip-plot, fig.width = 7, fig.height = 3.8}
+set_par(mfrow = c(1, 2), mar = c(4, 4.5, 3, 1))
+gcol <- ifelse(causal[names(pips)], col$blue, col$grey)
+barplot(pips, col = gcol, border = NA, las = 2, cex.names = 0.55, ylim = c(0, 1.05),
+        main = "Gene PIPs (blue = truly causal)", ylab = "PIP")
+abline(h = thr, lty = 2, col = col$ink2)
+lp <- -log10(fisher_p[names(pips)])
+plot(lp, pips, pch = 21, cex = 1.2, bg = gcol, col = col$surface, ylim = c(-0.05, 1.08),
+     xlab = "Fisher meta-TWAS -log10 p", ylab = "FM-GPT PIP",
+     main = "TWAS signal is not causality")
+abline(h = thr, lty = 2, col = col$ink2)
+abline(v = -log10(0.05 / length(pips)), lty = 3, col = col$ink2)
+lab <- which(pips > 0.5)
+lab <- lab[order(lp[lab])]
+text(lp[lab], pips[lab], names(pips)[lab], pos = rep(c(3, 1), length.out = length(lab)),
+     cex = 0.65, col = col$ink2)
+```
+
+Because the truth is known, both approaches can be scored:
+
+```{r score}
+cs <- causal[names(pips)]
+tab(rbind(`univariate TWAS (Bonferroni)` = score(twas_hit[names(pips)], cs),
+          `FM-GPT (BFDR 0.1)` = score(names(pips) %in% selected, cs)),
+    digits = 2, caption = sprintf("Gene selection compared with the truth (%d causal genes among %d)",
+                                  sum(cs), length(cs)))
+```
+
+```{r ld-neighbours, include = FALSE}
+# Non-causal genes with the strongest meta-TWAS signal, three per locus
+nb <- lapply(c(A = "A", C = "C"), function(L) {
+  g <- names(pips)[ehr$locus[names(pips)] == L & !cs]
+  head(g[order(fisher_p[g])], 3)
+})
+```
+
+The scatter plot shows why fine-mapping is needed. The LD neighbours
+`r lst(nb$C)` at locus C (and `r lst(nb$A)` at locus A) all have Fisher
+meta-TWAS p-values below
+`r formatC(max(fisher_p[unlist(nb)]), format = "e", digits = 0)`, yet FM-GPT
+gives them PIPs of at most `r r2(max(pips[unlist(nb)]))`: once the causal
+genes are in the model, the neighbours add nothing.
+
+## Choosing $\alpha$
+
+```{r alpha}
+alphas <- c(0.01, 0.05, 0.1, 0.2)
+sel_alpha <- lapply(alphas, function(a) names(pips)[pips >= bfdr(pips, alpha = a)])
+tab(t(sapply(setNames(alphas, paste("alpha =", alphas)), function(a) {
+  th <- bfdr(pips, alpha = a)
+  c(`PIP threshold` = th, score(pips >= th, cs))
+})), digits = 3, caption = "Selection at several Bayesian FDR levels")
+```
+
+$\alpha = 0.1$ is a common choice.
+`r if (length(unique(sapply(sel_alpha, paste, collapse = ","))) == 1) "Here the selection is the same at every level in the table, because the causal genes have PIPs near 1 and the null genes stay well below them. With weaker signals it changes with" else "Here the selection changes with"`
+$\alpha$, so fix the level before looking at the genes.
+
+# Borderline genes
+
+A gene in strong LD with a causal gene can reach a moderate PIP in one run
+and a low PIP in another. Vignette 2 shows the largest null PIP at locus A
+moving between runs with different settings and seeds. Three tools keep such
+genes in check:
+
+* **Pool loci and use the BFDR**, not a fixed PIP cut-off: a borderline gene
+  is selected only if the selected set as a whole stays below the target
+  FDR.
+* **Run more than one chain** for loci that matter, and report genes whose
+  PIPs agree between chains (vignette 2).
+* **A sparser prior on the share of causal genes** (`pi1_beta`) when you
+  expect about one causal gene per locus in large loci:
+
+```{r priors-call, eval = FALSE}
+fmgpt(Y, types, X_hat = X_en[, genes_C], covariates = covariates, n_iter = 3000, burnin = 1000,
+      priors = fmgpt_priors(pi1_beta = c(1, 7)))      # prior mean share 1/8
+```
+
+```{r priors}
+tab(rbind(`pi1 ~ Beta(1, 1) (default)` = pip(fits$C),
+          `pi1 ~ Beta(1, 7)` = smry$sparse_C$pip[names(pip(fits$C))]),
+    caption = "Locus C: gene PIPs under two priors on the share of causal genes")
+```
+
+With the sparser prior, the null genes of locus C have PIPs of at most
+`r r2(max(smry$sparse_C$pip[!causal[names(smry$sparse_C$pip)]]))`
+(default prior: `r r2(max(pip(fits$C)[!causal[names(pip(fits$C))]]))`),
+while C2 and C5 keep PIPs of
+`r rng(smry$sparse_C$pip[c("C2", "C5")], 3)`.
+
+How often FM-GPT selects the causal genes, and how often a null gene, over
+many datasets is measured in vignette 5.
+
+**Next:** vignette 4 interprets the disease axes and the selected genes'
+effects.

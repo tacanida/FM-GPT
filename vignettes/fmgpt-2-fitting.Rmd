@@ -1,0 +1,446 @@
+---
+title: "2. Fitting FM-GPT and choosing the settings"
+output:
+  rmarkdown::html_vignette:
+    toc: true
+vignette: >
+  %\VignetteIndexEntry{2. Fitting FM-GPT and choosing the settings}
+  %\VignetteEngine{knitr::rmarkdown}
+  %\VignetteEncoding{UTF-8}
+---
+
+<style>
+.callout, .callouttip, .calloutwarn { border-left: 4px solid #2a78d6; background: #f0efec; padding: 0.7em 1em; margin: 1em 0; border-radius: 4px; }
+.callouttip { border-color: #1baf7a; }
+.calloutwarn { border-color: #eda100; }
+.callout p:last-child, .callouttip p:last-child, .calloutwarn p:last-child { margin-bottom: 0; }
+</style>
+
+```{r setup, include = FALSE}
+knitr::opts_chunk$set(collapse = TRUE, comment = "#>", fig.width = 7, fig.height = 4.5,
+                      fig.align = "center", dpi = 96, out.width = "100%", message = FALSE)
+options(knitr.kable.NA = "–")
+```
+
+The second of five vignettes on an FM-GPT analysis. It fits the model to
+each locus of the simulated EHR + TWAS study introduced in vignette 1,
+checks convergence, and compares the settings of `fmgpt()`. Every
+comparison changes one setting and keeps the others at their defaults. The
+fits were made in advance (see vignette 1); the code that made them is shown
+but not run.
+
+```{r packages}
+library(FMGPT)
+source(system.file("extdata", "vignettes", "utils.R", package = "FMGPT"))
+ehr  <- vignette_data("ehr_example")
+fits <- lapply(c(A = "A", B = "B", C = "C", D = "D"),
+               function(L) vignette_data(paste0("fit_", L)))
+smry <- vignette_data("summaries")
+Y <- ehr$Y
+types <- ehr$response_types
+```
+
+# Fitting each locus
+
+One call per locus, with every setting at its default except the chain
+length:
+
+```{r fit-call, eval = FALSE}
+fit <- fmgpt(Y, types, X_hat = X_en[, genes_of_locus], covariates = covariates,
+             n_iter = 3000, burnin = 1000)
+```
+
+`print(fit)` and `summary(fit)` give a compact overview. Here are the
+posterior of the number of factors $m$ and the gene PIPs at locus C:
+
+```{r fit-overview}
+pm <- prop.table(table(fits$C$draws$m))
+tab(matrix(pm, 1, dimnames = list("share of draws", paste("m =", names(pm)))), digits = 2,
+    caption = "Locus C: posterior of the number of factors m")
+tab(t(sort(pip(fits$C), decreasing = TRUE)), caption = "Locus C: gene PIPs")
+```
+
+A locus here ($n = `r nrow(Y)`$, $q = `r ncol(Y)`$, `r fits$A$settings$n_iter`
+iterations) took about `r round(median(sapply(fits, function(f) f$settings$runtime)))` s.
+Cost grows with $n \times q$, mainly through Pólya–Gamma sampling for binary
+and count traits, and only mildly with the number of genes. Loci are
+independent, so they parallelize perfectly (`parallel::mclapply()` or
+cluster array jobs).
+
+# Checking convergence
+
+Three checks before interpreting a fit:
+
+1. **`plot_trace()`.** Look at the traces of $m$, the hyperparameters, the
+   gene → phenotype effects $B\Lambda^\top$ and the **running PIPs**.
+   Individual loadings are not identified (the factors can rotate), so they
+   are not traced. Running PIPs that have flattened mean that gene selection
+   has converged.
+2. **Several chains.** Refit with different seeds. PIPs and $B\Lambda^\top$
+   should agree between chains; individual loadings need not.
+3. **Warnings.** `fmgpt()` warns when a binary trait's latent communality
+   exceeds 0.9 in many draws, a sign of quasi-separation (see
+   [the number of factors](#truncation)).
+
+```{r trace, fig.width = 7, fig.height = 6}
+plot_trace(fits$C)
+```
+
+```{r chains}
+chains <- list(chain1 = fits$C, chain2 = smry$chain2_C, chain3 = smry$chain3_C)
+pip_chains <- sapply(chains, function(s) if (inherits(s, "fmgpt")) pip(s) else s$pip)
+gte_chains <- sapply(chains, function(s)
+  (if (inherits(s, "fmgpt")) gene_trait_effects(s) else s$gene_trait)$mean["C2", ])
+tab(pip_chains, caption = "Locus C: gene PIPs in three chains (seeds 1, 2, 3)")
+tab(gte_chains, digits = 2, caption = "Locus C: effect of C2 on each phenotype (B Lambda') in three chains")
+```
+
+The three chains agree: their PIPs differ by at most
+`r r2(max(apply(pip_chains, 1, function(x) diff(range(x)))))`, and C2's
+effects on the phenotypes by at most
+`r r2(max(apply(gte_chains, 1, function(x) diff(range(x)))))`.
+
+**Chain length.** `n_iter` defaults to 5000 with `burnin = n_iter / 2`.
+3000–5000 iterations with 1000–2000 burn-in suffice for loci like these;
+check the running PIPs. `thin` reduces storage for long chains.
+
+# Number of factors: `epsilon`, `truncation`, `min_loadings`, `add_init` {#truncation}
+
+FM-GPT does not need you to fix the number of factors. The sampler adds and
+drops loading columns adaptively (Bhattacharya & Dunson, 2011), with a
+probability that decays over iterations. A column is **dropped** when fewer
+than `min_loadings` of its loadings reach `epsilon`. Otherwise a new column is
+**added**, and `add_init` says how it starts.
+
+## Raw vs standardized loading cut-offs
+
+The key question is *on what scale* loadings are compared with `epsilon`.
+
+* `truncation = "raw"` compares $|\lambda_{kl}|$ itself. That is natural when
+  every phenotype is a standardized Gaussian, as in Bhattacharya & Dunson's
+  setting. In an EHR phenome it is not: a raw loading is in SD units for CRP
+  and on the logit scale for AFib, the binary latent residual has variance
+  $\pi^2/3 \approx 3.3$, and the factor variance exceeds 1 once genes and
+  covariates act on it. The same `epsilon` therefore means "negligible" for
+  one trait and "large" for another.
+* `truncation = "standardized"` (the default) compares the latent-correlation
+  loading
+  $$\lambda^*_{kl}=\frac{\lambda_{kl}\,\mathrm{sd}(F_l)}{\sqrt{\sum_h\lambda_{kh}^2\mathrm{Var}(F_h)+v_k}},\qquad
+  v_k = \tau_k^2,\ \pi^2/3,\ \text{or}\ \psi_1\!\big((1/\bar y_k+1/r_k)^{-1}\big)$$
+  for continuous, binary and count traits. $\lambda^{*2}_{kl}$ is the share of
+  trait $k$'s latent variance carried by factor $l$, on the same scale for
+  every type. So `epsilon = 0.1` means "explains less than 1% of the
+  variance" for a lab value, a diagnosis and a visit count alike.
+
+The true loadings of the example show how far apart the two scales are:
+
+```{r std-loadings}
+Ft <- ehr$truth$F_mat
+v <- setNames(numeric(ncol(Y)), colnames(Y))
+v[types == "continuous"] <- 0.6                        # simulated residual variance
+v[types == "binary"] <- pi^2 / 3
+cnt <- types == "count"
+v[cnt] <- trigamma(1 / (1 / colMeans(Y[, cnt]) + 1 / ehr$truth$r))
+Lr <- ehr$truth$Lambda
+lam_std <- sweep(Lr, 2, apply(Ft, 2, sd), `*`) / sqrt(rowSums(sweep(Lr^2, 2, apply(Ft, 2, var), `*`)) + v)
+one_axis <- rowSums(Lr != 0) == 1             # traits that load on a single axis
+raw_l <- rowSums(ehr$truth$Lambda_model)[one_axis]
+std_l <- rowSums(lam_std)[one_axis]
+tab(data.frame(type = types[one_axis], raw = raw_l, standardized = std_l,
+               `share of latent variance` = sprintf("%.0f%%", 100 * std_l^2),
+               row.names = colnames(Y)[one_axis], check.names = FALSE),
+    digits = 2, caption = "True loadings of the single-axis traits, raw (model scale) and standardized")
+```
+
+On the model scale, AFib's raw loading (`r r2(raw_l[["afib"]])`) is
+`r if (raw_l[["afib"]] > raw_l[["crp"]]) "larger" else "smaller"` than
+CRP's (`r r2(raw_l[["crp"]])`). Yet AFib's standardized loading is
+`r if (std_l[["afib"]] > std_l[["crp"]]) "larger" else "smaller"`
+(`r r2(std_l[["afib"]])` against `r r2(std_l[["crp"]])`): the factor
+explains about `r round(100 * std_l[["afib"]]^2)`% of AFib's latent
+variance but `r round(100 * std_l[["crp"]]^2)`% of CRP's. A raw cut-off
+therefore means a different amount of signal for every trait type. A raw
+`epsilon` of 0.5 is `r round(100 * 0.5 / raw_l[["afib"]])`% of AFib's
+loading but `r round(100 * 0.5 / raw_l[["crp"]])`% of CRP's, and
+`r round(100 * 0.5 / raw_l[["prescriptions"]])`% of the true loading of
+prescriptions.
+
+## `min_loadings` and `add_init`
+
+* **`min_loadings = 2`** (default) also drops a column that loads on a single
+  trait. Such a column is not a shared axis. For a continuous trait it
+  duplicates the residual. For a binary trait it is a per-person random
+  intercept that the likelihood cannot identify: with one 0/1 outcome per
+  person, its size is held only by the prior.
+* **`add_init = "zero"`** (default) starts a new column at loadings of 0, so
+  it grows only as far as the data support. `"prior"` draws it from the
+  heavy-tailed prior, as in the original algorithm. A large draw on a binary
+  trait can start the column in a **quasi-separated** mode, with a huge logit
+  loading and factor scores lined up with the 0/1 outcome, which the Gibbs
+  sampler rarely leaves.
+
+## Comparing the rules
+
+Bhattacharya & Dunson's original rule is `truncation = "raw"`,
+`min_loadings = 1` and `add_init = "prior"`. We compare it (with
+`epsilon = 0.4`) with the defaults and with raw cut-offs, two chains each
+(seeds 11 and 12), on locus A:
+
+```{r trunc-call, eval = FALSE}
+fmgpt(Y, types, X_hat = X_en[, genes_A], covariates = covariates, n_iter = 3000, burnin = 1000,
+      truncation = "raw", epsilon = 0.4, min_loadings = 1, add_init = "prior")   # original rule
+```
+
+```{r trunc-compare}
+bin <- types == "binary"
+rules <- c("std_0.1", "std_0.3", "raw_0.1", "raw_0.5", "original_0.4")
+trunc_runs <- paste0("trunc_", rep(rules, each = 2), "_chain", 1:2)
+trunc_summary <- do.call(rbind, lapply(trunc_runs, function(nm) {
+  s <- smry[[nm]]
+  data.frame(
+    rule = sub("trunc_(.*)_chain.", "\\1", nm), chain = sub(".*chain", "", nm),
+    `mean m` = mean(s$m),
+    `effective factors` = sum(s$factor_variance >= 0.05),
+    `PIP A3` = s$pip[["A3"]],
+    `max null PIP` = max(null_pip(s, ehr$truth)),
+    `RMSE of B Lambda'` = rmse_gte(s, ehr$truth),
+    `max logit loading` = median(s$max_discrete_loading),
+    `max binary communality` = median(s$max_binary_h2),
+    `share of draws with h2 > 0.9` = mean(s$max_binary_h2 > 0.9),
+    `separation warning` = s$separation_warning,
+    check.names = FALSE, row.names = NULL)
+}))
+shown <- cbind(run = paste0(trunc_summary$rule, "/", trunc_summary$chain), trunc_summary[, -(1:2)])
+names(shown) <- c("rule/chain", "mean m", "eff. factors", "PIP A3", "max null PIP",
+                  "RMSE B Lambda'", "max logit load.", "max binary h2", "draws h2 > 0.9",
+                  "warning")
+tab(shown, caption = "Locus A: truncation rules, two chains each")
+```
+
+Columns: mean truncation level $m$; effective factors (≥ 5% of the
+loading variance); PIP of the causal gene A3; largest PIP of a null gene;
+RMSE of $B\Lambda^\top$ against the truth; median over draws of the largest
+binary or count loading; median over draws of the largest binary-trait
+communality $h^2$; share of draws in which a binary $h^2$ exceeds 0.9; and
+whether `fmgpt()` gave its quasi-separation warning.
+
+```{r trunc-plot, fig.width = 7, fig.height = 3.6}
+set_par(mfrow = c(1, 2), mar = c(4.5, 4.5, 3, 1))
+rc <- setNames(c(col$blue, col$aqua, col$yellow, col$orange, col$red), rules)
+plot(NA, xlim = c(1, length(smry$trunc_std_0.1_chain1$m)),
+     ylim = c(1, max(sapply(smry[trunc_runs], function(s) max(s$m))) + 2.5),
+     xlab = "retained draw", ylab = "number of factors m", main = "Truncation level, chain 1")
+for (r in rules) lines(smry[[paste0("trunc_", r, "_chain1")]]$m, type = "s", col = rc[r], lwd = 2)
+legend("topleft", rules, col = rc, lwd = 2, bty = "n", cex = 0.65, ncol = 2)
+boxplot(lapply(setNames(rules, rules), function(r) unlist(lapply(1:2, function(ch)
+  smry[[paste0("trunc_", r, "_chain", ch)]]$max_binary_h2))),
+  col = rc, border = col$ink2, ylim = c(0, 1), ylab = "max binary-trait communality",
+  main = "Binary-trait stability", las = 2, cex.axis = 0.7, outline = FALSE)
+abline(h = 0.9, lty = 2, col = col$ink2)
+```
+
+```{r trunc-numbers, include = FALSE}
+ts <- function(rule, col) range(trunc_summary[trunc_summary$rule == rule, col])
+new_rules <- trunc_summary$rule != "original_0.4"
+disc <- types != "continuous"
+```
+
+What the comparison shows:
+
+* **Defaults: standardized, `epsilon` 0.1 or 0.3** (blue, aqua). The
+  truncation level stays near the true `r ncol(ehr$truth$Lambda)` factors
+  (mean $m$ = `r fmt(ts("std_0.1", "mean m"))` with `epsilon = 0.1` and
+  `r fmt(ts("std_0.3", "mean m"))` with 0.3). Binary-trait communalities stay
+  moderate (about `r fmt(ts("std_0.1", "max binary communality"), 2)`) and
+  $B\Lambda^\top$ is accurate (RMSE `r fmt(ts("std_0.1", "RMSE of B Lambda'"), 3)`
+  and `r fmt(ts("std_0.3", "RMSE of B Lambda'"), 3)`). The two cut-offs give
+  similar results because each means the same share of variance on every
+  trait.
+* **Raw cut-off with `min_loadings = 2` and `add_init = "zero"`**
+  (yellow, orange). On this phenome the raw rule behaved like the
+  standardized one (mean $m$ = `r fmt(range(ts("raw_0.1", "mean m"), ts("raw_0.5", "mean m")))`,
+  RMSE of $B\Lambda^\top$ `r fmt(range(ts("raw_0.1", "RMSE of B Lambda'"), ts("raw_0.5", "RMSE of B Lambda'")), 3)`).
+  A column is dropped only when fewer than two of its loadings reach the
+  cut-off, and each true axis has `r min(colSums(ehr$truth$Lambda != 0))` or
+  more loadings of at least
+  `r r2(min(abs(ehr$truth$Lambda_model[ehr$truth$Lambda != 0])))` on the raw
+  scale, so neither raw cut-off threatens the true axes; the other two
+  safeguards already prevent idle or exploding columns. The raw rule is still
+  the less safe choice. Its meaning shifts with the mix of trait types (see
+  the table above), so an `epsilon` that works for one phenome can delete a
+  weak but real binary-heavy axis, or keep a noise column, in another.
+* **Original rule** (red: raw, `min_loadings = 1`, `add_init = "prior"`,
+  `epsilon = 0.4`). This rule breaks down on a binary-heavy phenome:
+  * the truncation level drifts to $m \approx$ `r fmt(ts("original_0.4", "mean m"))`;
+  * the largest logit loading reaches `r fmt(ts("original_0.4", "max logit loading"), 0)`
+    (truth: `r r2(max(abs(ehr$truth$Lambda_model[disc, ])))`);
+  * a binary trait's communality is above 0.9 in
+    `r fmt(100 * ts("original_0.4", "share of draws with h2 > 0.9"), 0)`% of
+    draws, the quasi-separation that triggers `fmgpt()`'s warning;
+  * the $B\Lambda^\top$ error is
+    `r fmt(ts("original_0.4", "RMSE of B Lambda'") / max(trunc_summary[new_rules, "RMSE of B Lambda'"]), 0)`
+    times larger.
+
+  The PIP of A3 was still `r fmt(ts("original_0.4", "PIP A3"), 3)`. A
+  blown-up column rarely carries gene signal, so gene *selection* is robust,
+  but the loadings and effects you would interpret are not.
+
+**When to choose which:**
+
+* Keep `truncation = "standardized"` with `epsilon` between 0.05 and 0.3
+  whenever binary or count traits are present, which is almost always the
+  case with EHR data. Use a smaller `epsilon` to keep weak axes and a larger
+  one for a more parsimonious factor structure.
+* `truncation = "raw"` is reasonable only when all phenotypes are continuous
+  and standardized, such as imaging-derived phenotypes. Even then, the
+  standardized rule gives the same answer.
+* Use `min_loadings = 1` and `add_init = "prior"` (with `truncation = "raw"`)
+  only to reproduce results obtained with the original rule.
+
+## Adaptive vs fixed number of factors (`m_fixed`, `m_init`, `m_max`)
+
+```{r m-compare}
+mf <- list(`adaptive (default)` = fits$A, `adaptive, m_init = 1` = smry$minit1_A,
+           `m_fixed = 2` = smry$mfixed2_A, `m_fixed = 4` = smry$mfixed4_A)
+compare_fits(mf, ehr$truth, "Locus A: adaptive vs fixed number of factors")
+top_null <- function(s) names(which.max(null_pip(s, ehr$truth)))
+eff_k <- function(s) sum((if (inherits(s, "fmgpt")) summary(s)$factor_variance else s$factor_variance) >= 0.05)
+locusA <- c(list(main_A = fits$A), smry[grepl("_A$|^trunc_", names(smry))])
+thr <- bfdr(pip(unname(fits)), alpha = 0.1)    # the BFDR threshold of vignette 3
+```
+
+* **Adaptive** (`m_fixed = NULL`) is the default and the right first run.
+  Starting from `m_init = 1`, the sampler still reaches
+  `r eff_k(smry$minit1_A)` effective factors.
+* **`m_fixed`** gives faster, cleaner chains with a stable factor labelling,
+  but only once you know the number of axes. A common workflow follows the
+  paper's EHR application:
+  1. run the adaptive model on a few loci;
+  2. pick $m$ from `plot_factors()`, the correlation heatmap and a scree plot
+     (vignette 4);
+  3. fit all loci with `m_fixed = m`, which also makes the axes comparable
+     across loci.
+
+  Fixing $m$ too large (`r smry$mfixed4_A$settings$m_fixed` here) leaves
+  `r eff_k(smry$mfixed4_A)` effective factors and an RMSE of
+  $B\Lambda^\top$ of `r r3(rmse_gte(smry$mfixed4_A, ehr$truth))` (adaptive:
+  `r r3(rmse_gte(fits$A, ehr$truth))`), because the shrinkage prior empties
+  the extra columns. The spare columns can give weak null genes more room:
+  the largest null PIP is `r r2(max(null_pip(smry$mfixed4_A, ehr$truth)))`
+  (`r top_null(smry$mfixed4_A)`), against
+  `r r2(max(null_pip(fits$A, ehr$truth)))` (`r top_null(fits$A)`) in the
+  adaptive fit and a Bayesian FDR threshold of `r r3(thr)`. Fixing $m$ too
+  small merges axes and can hide genes that act only on the missing one.
+* **Borderline genes vary between runs.** Across the `r length(locusA)`
+  locus A fits of this vignette (different settings and seeds), the largest
+  null PIP ranges over
+  `r rng(sapply(locusA, function(s) max(null_pip(s, ehr$truth))))`, and it
+  belongs to `r lst(sort(unique(sapply(locusA, top_null))))`, LD neighbours
+  of A3. That variation is Monte Carlo and model uncertainty about a weak
+  gene. It is why you pool loci, use the Bayesian FDR rather than a fixed
+  PIP cut-off, and run more than one chain for loci that matter (vignette 3).
+* `m_max` caps the number of columns (default $q$). Lower it for very large
+  phenomes to bound the cost per iteration.
+
+# Factor residual covariance: `Omega`
+
+```{r omega}
+tab(rbind(identity = pip(fits$A), full = smry$omegafull_A$pip[names(pip(fits$A))]),
+    caption = "Locus A: gene PIPs with Omega = identity and Omega = full")
+```
+
+`Omega = "identity"` (default) fixes the residual covariance of the factors
+given the genes, as in Bhattacharya & Dunson. The factor scale is then
+identified, and the aligned loadings and gene effects are on interpretable
+scales. `Omega = "full"` estimates an unstructured covariance. It is only
+weakly identified, because it trades off against $\Lambda$ and $B$. Here the
+PIPs change by at most
+`r r2(max(abs(pip(fits$A) - smry$omegafull_A$pip[names(pip(fits$A))])))`,
+and the per-factor summaries become harder to read. Keep the default unless
+you have a specific reason to model correlated factor residuals.
+
+# Pólya–Gamma sampler for counts: `pg_sampler`
+
+Binary and count traits are fitted by Pólya–Gamma augmentation: every
+iteration draws one weight $\omega_{ik} \sim PG(h_{ik}, \theta_{ik})$ per
+person and trait, with $h_{ik} = 1$ for a binary trait and
+$h_{ik} = y_{ik} + r_k$ for a negative-binomial count. Binary traits always
+use the exact Devroye sampler. For counts, `pg_sampler` chooses how these
+weights are drawn:
+
+* **`"series"`** (default) draws the first four terms of the gamma-series
+  representation of $PG(h, z)$ exactly and replaces the remainder by a
+  gamma variable with the remainder's exact mean and variance. The draw is
+  not an exact Pólya–Gamma draw, but it has the exact mean and variance, and
+  it costs the same at every shape $h$, however large the counts.
+* **`"hybrid"`** combines the exact Devroye sampler for the integer part of
+  $h$, a 20-term series for the fractional part, and a saddle-point
+  approximation for $h \ge 13$. It is 5 to 10 times slower per draw and is
+  kept for cross-checks.
+
+The setting matters only when there are count traits. Locus A was refitted
+with `pg_sampler = "hybrid"` and the same seed:
+
+```{r pg-compare}
+pg <- list(`series (default)` = fits$A, hybrid = smry$hybrid_A)
+compare_fits(pg, ehr$truth, "Locus A: Polya-Gamma sampler for the count traits")
+cnt_traits <- colnames(Y)[types == "count"]
+pg_r <- cbind(colMeans(fits$A$draws$r[, cnt_traits, drop = FALSE]), smry$hybrid_A$r[cnt_traits])
+pg_eff <- cbind(gene_trait_effects(fits$A)$mean["A3", cnt_traits],
+                smry$hybrid_A$gene_trait$mean["A3", cnt_traits])
+tab(data.frame(`true r` = ehr$truth$r[cnt_traits], `r, series` = pg_r[, 1], `r, hybrid` = pg_r[, 2],
+               `true A3 effect` = ehr$truth$gene_trait["A3", cnt_traits],
+               `A3 effect, series` = pg_eff[, 1], `A3 effect, hybrid` = pg_eff[, 2],
+               check.names = FALSE),
+    caption = "Locus A: count traits under the two samplers (posterior means of the dispersion r and of A3's effect)")
+```
+
+The two samplers agree: the PIPs differ by at most
+`r r2(max(abs(pip(fits$A) - smry$hybrid_A$pip[names(pip(fits$A))])))`,
+and the RMSE of $B\Lambda^\top$ is `r r3(rmse_gte(fits$A, ehr$truth))` with
+`"series"` and `r r3(rmse_gte(smry$hybrid_A, ehr$truth))` with `"hybrid"`.
+The `"hybrid"` fit took
+`r sprintf("%.1f", smry$hybrid_A$settings$runtime / fits$A$settings$runtime)`
+times as long. Keep the default. Use `"hybrid"` to cross-check a result that
+depends heavily on count traits, for example a gene selected only through
+utilization counts.
+
+`count_overdispersion = TRUE` adds an observation-level random effect to
+count traits. Use it for zero-inflated or very heavy-tailed utilization
+counts.
+
+# Priors (`fmgpt_priors()`)
+
+The defaults are weakly informative and work well across the scenarios we
+have tried. The priors you are most likely to adjust:
+
+| Prior | Default | Change it when |
+|---|---|---|
+| `pi1_beta`: Beta prior on the share of causal genes in a locus | `c(1, 1)` | you expect about one causal gene per locus in large loci; `c(1, p - 1)` puts the prior mean at $1/p$ and lowers null PIPs (vignette 3) |
+| `pi2_beta`: share of factors a causal gene acts on | `c(1, 1)` | you expect mostly axis-specific genes (`c(1, 3)`) or broad pleiotropy |
+| `s2_shape`, `s2_rate`: scale of gene effects | `2, 0.1` | GReX effects are expected to be very small (large $n$, as in UK Biobank: lower `s2_rate`) |
+| `nu_discrete`: tail of the loading prior for binary and count traits | `NULL` (same as `nu = 3`) | you still see quasi-separation warnings; 10 gives lighter tails |
+| `adapt_alpha0`, `adapt_alpha1`, `adapt_start` | `-1, -5e-4, 20` | long chains: the adaptation probability $e^{\alpha_0+\alpha_1 t}$ is still 8% at $t = 3000$; a more negative `adapt_alpha1` lets it settle sooner |
+
+```{r priors-call, eval = FALSE}
+fmgpt(Y, types, X_hat = X_en[, genes_C], covariates = covariates, n_iter = 3000, burnin = 1000,
+      priors = fmgpt_priors(pi1_beta = c(1, 7)))
+```
+
+# Summary of settings
+
+| Argument | Default | Alternatives | Recommendation for EHR phenomes |
+|---|---|---|---|
+| GReX mode | – | `X_hat` (plug-in) / `Z_ref, X_ref, Z_gwas, snp_gene` (joint) | plug-in with PredictDB-type weights; joint when you have reference data and want the best effect estimates for the selected genes (vignette 1) |
+| `covariates`, `covariate_level` | `"factor"` | `"trait"` | age, sex and PCs at the factor level; technical or sex-specific covariates at the trait level (vignette 1) |
+| `truncation` | `"standardized"` | `"raw"` | standardized whenever any phenotype is binary or a count |
+| `epsilon` | 0.1 | (0, 1) | 0.05–0.3 |
+| `min_loadings` | 2 | 1 | 2 |
+| `add_init` | `"zero"` | `"prior"` | `"zero"` |
+| `m_fixed` | `NULL` (adaptive) | an integer | adaptive first, then fix $m$ for the full genome-wide run |
+| `Omega` | `"identity"` | `"full"` | identity |
+| `pg_sampler` | `"series"` | `"hybrid"` | series; hybrid only to cross-check count-driven results |
+| `n_iter`, `burnin` | 5000, `n_iter/2` | – | 3000–5000 with 1000–2000 burn-in; check the running PIPs |
+| `priors` | `fmgpt_priors()` | – | defaults; consider a sparser `pi1_beta` for large loci |
+
+**Next:** vignette 3 turns the PIPs into a list of putatively causal genes.

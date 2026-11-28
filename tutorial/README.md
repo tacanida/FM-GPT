@@ -1,14 +1,20 @@
 # FM-GPT tutorial
 
-`FMGPT_tutorial.Rmd` is a start-to-finish tutorial: it simulates an EHR +
-TWAS study with a known truth, runs a univariate TWAS, fine-maps every locus
-with FM-GPT, interprets the results and compares the settings of `fmgpt()`.
-`FMGPT_tutorial.html` and `FMGPT_tutorial.pdf` are the rendered copies.
+`FMGPT_tutorial.Rmd` walks through an FM-GPT analysis from start to finish on
+a simulated EHR + TWAS study with a known truth: a univariate TWAS,
+fine-mapping each locus, checking convergence, selecting genes with a
+Bayesian FDR, naming the disease axes and describing each gene's effects.
+It uses the default settings throughout. The package vignettes
+(`vignette("fmgpt-1-inputs")` to `vignette("fmgpt-5-accuracy")`) cover each
+step in detail with the same study. `FMGPT_tutorial.html` and
+`FMGPT_tutorial.pdf` are the rendered copies.
 
 ## Re-running it
 
 Rendering needs the FMGPT package and `glmnet`, `MASS`, `rmarkdown` and
-`knitr`. Then run:
+`knitr`. The simulation code is read from the installed package
+(`system.file("extdata", "vignettes", "ehr_example.R", package = "FMGPT")`),
+so install FMGPT from this version of the repository first. Then run:
 
 ```r
 rmarkdown::render("FMGPT_tutorial.Rmd")
@@ -33,19 +39,17 @@ tinytex::install_tinytex(version = "2026.11")
 With tinytex older than 0.62, or the default "daily" build, the download can fail with "No download method works". The PDF uses `xelatex` and the macOS fonts STIX Two Text and Menlo (`mainfont` and `monofont` in the header), plus the LaTeX additions in `preamble.tex`. On another operating system, change the two fonts.
 
 - **Settings.** The YAML header has `params` for the number of iterations,
-  burn-in, cores, the number of replicates in the accuracy study, and the
-  cache directory. Override them without editing the file:
+  burn-in, cores and the cache directory. Override them without editing the
+  file:
 
   ```r
-  rmarkdown::render("FMGPT_tutorial.Rmd",
-                    params = list(n_iter = 5000, burnin = 2000, n_reps = 20))
+  rmarkdown::render("FMGPT_tutorial.Rmd", params = list(n_iter = 5000, burnin = 2000))
   ```
 
 - **Cache.** Every fitted model is saved in `fits/`, so re-knitting after a
   text edit takes seconds. After you change a model setting in the code, set
   `refit = TRUE` or delete `fits/`.
-- **Runtime.** A first run takes about 5 minutes on 20+ cores (about 50
-  fits of roughly 35 s each, with FMGPT 0.3.0). It takes longer on fewer
-  cores; `n_reps = 0` skips the replicate study.
+- **Runtime.** A first run makes 6 fits of roughly 35 s each (FMGPT 0.3.0), so
+  about 1 minute on 6 or more cores, longer on fewer.
 - **Without RStudio.** Outside RStudio, rmarkdown needs pandoc on the `PATH`,
   or `RSTUDIO_PANDOC` pointing to RStudio's bundled copy.

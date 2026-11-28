@@ -1,0 +1,257 @@
+---
+title: "4. Interpreting the disease axes and gene effects"
+output:
+  rmarkdown::html_vignette:
+    toc: true
+vignette: >
+  %\VignetteIndexEntry{4. Interpreting the disease axes and gene effects}
+  %\VignetteEngine{knitr::rmarkdown}
+  %\VignetteEncoding{UTF-8}
+---
+
+<style>
+.callout, .callouttip, .calloutwarn { border-left: 4px solid #2a78d6; background: #f0efec; padding: 0.7em 1em; margin: 1em 0; border-radius: 4px; }
+.callouttip { border-color: #1baf7a; }
+.calloutwarn { border-color: #eda100; }
+.callout p:last-child, .callouttip p:last-child, .calloutwarn p:last-child { margin-bottom: 0; }
+</style>
+
+```{r setup, include = FALSE}
+knitr::opts_chunk$set(collapse = TRUE, comment = "#>", fig.width = 7, fig.height = 4.5,
+                      fig.align = "center", dpi = 96, out.width = "100%", message = FALSE)
+options(knitr.kable.NA = "–")
+```
+
+The fourth of five vignettes on an FM-GPT analysis. It names the latent
+disease axes from their loadings and describes how each selected gene acts on
+the phenome, using the simulated EHR + TWAS study and the pre-computed fits
+introduced in vignette 1.
+
+```{r packages}
+library(FMGPT)
+source(system.file("extdata", "vignettes", "utils.R", package = "FMGPT"))
+ehr  <- vignette_data("ehr_example")
+fits <- lapply(c(A = "A", B = "B", C = "C", D = "D"),
+               function(L) vignette_data(paste0("fit_", L)))
+Y <- ehr$Y
+types <- ehr$response_types
+pips <- pip(unname(fits))
+selected <- names(pips)[pips >= bfdr(pips, alpha = 0.1)]   # as in vignette 3
+```
+
+The genes selected at a Bayesian FDR of 0.1 are **`r lst(selected)`**.
+
+FM-GPT's model for a locus has two parts:
+
+$$
+F_i = B^\top \hat x_i + \alpha^\top c_i + \epsilon_i
+\qquad
+\theta_{ik} = \mu_k + \lambda_k^\top F_i
+$$
+
+The gene effects $B$ say which latent factor (disease axis) each gene acts on;
+the loadings $\Lambda$ say which phenotypes each axis affects.
+$\theta_{ik}$ is the mean of a continuous phenotype and the logit of a binary
+or negative-binomial count phenotype. Their product, the **gene → phenotype
+effect** $B\Lambda^\top$, does not depend on how the factors are rotated.
+
+# How many axes?
+
+The truncation level $m$ (`fit$draws$m`) is the number of columns the sampler
+is currently carrying. It can include near-empty columns. The **effective
+number of factors** is the number of eigen-directions of
+$E[\Lambda\Lambda^\top]$ that carry at least 5% of the loading variance. Use
+it, together with the phenotype correlation heatmap (vignette 1) and a scree
+plot, to decide how many axes to interpret.
+
+```{r factors, fig.width = 7, fig.height = 3}
+plot_factors(fits$A)
+fv <- head(summary(fits$A)$factor_variance, 4)
+tab(t(setNames(fv, paste("direction", seq_along(fv)))),
+    caption = "Locus A: share of loading variance by eigen-direction of E[Lambda Lambda']")
+```
+
+At locus A, `r sum(summary(fits$A)$factor_variance >= 0.05)` eigen-directions
+carry at least 5% of the loading variance; the simulation has
+`r ncol(ehr$truth$Lambda)` axes.
+
+# Naming the axes from their loadings
+
+Factors are identified only up to rotation, and the number of factors changes
+during sampling. `align_factors()` rotates every draw onto a common varimax
+reference, so the loadings and gene effects can be summarised per factor with
+credible intervals. You then name each axis by the phenotypes it loads on, as
+in an exploratory factor analysis.
+
+```{r align}
+af <- align_factors(fits$A)
+tab(star_fmt(af$Lambda$mean, af$Lambda$significant),
+    caption = sprintf("Locus A: aligned loadings (posterior means; * = 95%% CrI excludes 0). Share of loading variance: %s",
+                      paste(sprintf("%s %.0f%%", names(af$share), 100 * af$share), collapse = ", ")))
+```
+
+```{r loadings, fig.width = 7, fig.height = 4.5}
+plot_loadings(fits$A, aligned = af, which = c("Lambda", "B"))
+```
+
+```{r axis-names, include = FALSE}
+# Phenotypes each aligned factor clearly loads on: 95% CrI excludes 0 and the
+# loading is at least a quarter of the factor's largest. The label is the
+# simulated axis that most of them belong to, as you would name it by eye.
+ax_on <- lapply(seq_len(ncol(af$Lambda$mean)), function(l) {
+  x <- af$Lambda$mean[, l]
+  names(x)[af$Lambda$significant[, l] & abs(x) >= max(abs(x)) / 4]
+})
+ax_name <- sapply(ax_on, function(on) {
+  share <- colMeans(ehr$truth$Lambda[on, , drop = FALSE] != 0)
+  c(cardio_inflam = "cardio-inflammatory", metabolic = "metabolic")[[names(which.max(share))]]
+})
+```
+
+`r paste(sprintf("* **%s** loads on %s: the **%s** axis.", colnames(af$Lambda$mean), sapply(ax_on, function(on) lst(pheno_label[on])), ax_name), collapse = "\n")`
+* Migraine's loadings (`r lst(r2(af$Lambda$mean["migraine", ]))`) are small,
+  as they should be.
+
+Factor order and sign are arbitrary. `align_factors()` makes each factor's
+loadings sum to a positive number, so "up" on an axis means higher risk for
+most of its conditions.
+
+::: {.calloutwarn data-latex=""}
+**Scales of the loadings.** Loadings of continuous traits are per SD of the
+trait. Loadings of binary and count traits are on the logit / log-rate scale.
+A loading of `r ehr$truth$Lambda["afib", 1]` on AFib is therefore *not*
+"larger" than `r ehr$truth$Lambda["crp", 1]` on CRP in any meaningful sense.
+`fit$draws$Lambda_std` has the standardized loadings, where
+$\lambda^{*2}$ is the share of the trait's latent variance carried by the
+factor, on a common scale for all types (vignette 2).
+:::
+
+The axes are the same at every locus, because they come from the phenotypes,
+not the genes. A quick check is to compare the aligned loadings from the four
+separate fits:
+
+```{r axes-across-loci}
+axes <- lapply(fits, function(f) align_factors(f, k = 2)$Lambda$mean)
+ref <- axes$A
+tab(sapply(axes, function(a) {   # |correlation| of the matched loading columns with locus A
+  cc <- abs(cor(ref, a)); c(F1 = max(cc[1, ]), F2 = max(cc[2, ]))
+}), caption = "Correlation of each axis's loadings with the locus A fit, by locus")
+```
+
+::: {.callouttip data-latex=""}
+**Comparing loadings between fits.** Each locus fit expresses the axes in its
+own units: the genetic variance a locus cannot see stays in the axis's
+residual, which FM-GPT fixes at 1, so the same loading can differ in size
+between fits (vignette 5 quantifies this). To compare loadings across loci,
+cohorts or analyses, use the **direction** of the loading vector, the
+**standardized loadings** in `fit$draws$Lambda_std`, or the rotation- and
+scale-free gene → phenotype effects $B\Lambda^\top$. Fitting all loci with
+`m_fixed` (vignette 2) also makes the axes easier to line up.
+:::
+
+# Gene → factor → phenotype paths
+
+`plot_paths()` draws the selected genes, the aligned factors and the
+phenotypes. Only edges whose 95% credible interval excludes zero are shown.
+Red means a positive effect and blue a negative one.
+
+```{r paths, fig.width = 9.5, fig.height = 5.5}
+plot_paths(fits$A, aligned = af, genes = intersect(selected, fits$A$gene_names),
+           main = "Locus A: A3 acts on both axes, in opposite directions")
+plot_paths(fits$C, genes = intersect(selected, fits$C$gene_names),
+           main = "Locus C: two causal genes")
+```
+
+# Gene → phenotype effects on interpretable scales {#effects}
+
+$B\Lambda^\top$ is the change in each phenotype's linear predictor per SD
+increase in the gene's GReX, summed over the factors. It needs no alignment.
+To report it in clinical units:
+
+* **binary** traits: $\exp(\text{effect})$ is an **odds ratio** per SD of GReX;
+* **counts**: $\exp(\text{effect})$ is a **rate ratio**;
+* **continuous** traits: the effect is in **SDs of the trait**.
+
+`plot_effects(fit)` draws them with credible intervals for one locus. For all
+selected genes together:
+
+```{r effects}
+gte_all <- lapply(fits, gene_trait_effects)
+pick <- function(s) do.call(rbind, lapply(gte_all, function(e)
+  e[[s]][intersect(selected, rownames(e[[s]])), , drop = FALSE]))
+eff <- pick("mean"); lo <- pick("lower"); hi <- pick("upper")
+```
+
+```{r effects-heat, fig.width = 7, fig.height = 3.6}
+heat(eff, "Gene -> phenotype effects B Lambda' of the selected genes",
+     zlim = c(-0.5, 0.5), star = lo > 0 | hi < 0, cex = 0.6, mar = c(9, 4, 3, 1),
+     legend = "logit / log-rate scale for binary and count traits, SD units for continuous")
+```
+
+```{r odds-ratios}
+clinical <- function(gene, k) {
+  e <- c(eff[gene, k], lo[gene, k], hi[gene, k])
+  t <- types[match(k, colnames(Y))]
+  if (t == "continuous") gsub("-0.00", "+0.00", sprintf("%+.2f SD [%+.2f, %+.2f]", e[1], e[2], e[3]), fixed = TRUE) else
+    sprintf("%s %.2f [%.2f, %.2f]", if (t == "binary") "OR" else "RR", exp(e[1]), exp(e[2]), exp(e[3]))
+}
+tab(sapply(setNames(selected, selected), function(g) sapply(colnames(Y), function(k) clinical(g, k))),
+    caption = "Effects of the selected genes per SD of GReX, with 95% CrI: odds ratio (OR), rate ratio (RR) or change in SD units")
+```
+
+```{r effects-text, include = FALSE}
+# Phenotypes a gene credibly raises or lowers, leaving out the negative control
+sig_on <- function(g) setdiff(colnames(Y)[lo[g, ] > 0 | hi[g, ] < 0], "migraine")
+up <- function(g) lst(pheno_label[setdiff(colnames(Y)[lo[g, ] > 0], "migraine")])
+down <- function(g) lst(pheno_label[setdiff(colnames(Y)[hi[g, ] < 0], "migraine")])
+ax_traits <- lapply(c(cardio = 1, metab = 2), function(l)
+  rownames(ehr$truth$Lambda)[ehr$truth$Lambda[, l] != 0])
+off_axis <- function(g, l)   # credible effects on traits that load only on the other axis
+  sum(sig_on(g) %in% setdiff(ax_traits[[3 - l]], ax_traits[[l]]))
+mig_or <- exp(eff[, "migraine"])
+```
+
+How to read this table:
+
+* **A3 is a pleiotropic trade-off gene.** Higher A3 expression raises
+  `r up("A3")`, and lowers `r down("A3")`. Its effect on hypertension, which
+  loads on both axes, is `r clinical("A3", "hypertension")`, because the two
+  paths cancel. A single-trait TWAS of hypertension misses it
+  (p = `r signif(ehr$P_twas["A3", "hypertension"], 2)`; vignette 3), but
+  FM-GPT finds it through the factors.
+* **B6 and C5** act on the cardio-inflammatory axis only. Of its
+  `r length(ax_traits$cardio)` conditions, B6 credibly changes
+  `r length(intersect(sig_on("B6"), ax_traits$cardio))` and C5
+  `r length(intersect(sig_on("C5"), ax_traits$cardio))`; together they
+  credibly change `r off_axis("B6", 1) + off_axis("C5", 1)` of the
+  metabolic-only conditions.
+  **C2** acts on the metabolic axis only: it credibly changes
+  `r length(intersect(sig_on("C2"), ax_traits$metab))` of its
+  `r length(ax_traits$metab)` conditions, and `r off_axis("C2", 2)` of the
+  cardio-inflammatory-only ones.
+* **Migraine**, the negative control, gets only small effects (odds ratios
+  of `r rng(mig_or)`). They come from its small residual loading, and some
+  credible intervals can exclude zero because $n$ is large. Judge effects by
+  their size as well as by the asterisks.
+
+This is the kind of summary that is hard to get from
+`r sum(!is.na(ehr$P_twas))` marginal p-values. How close these estimates are
+to the truth is the subject of vignette 5.
+
+# A checklist for a real EHR study
+
+| Question | Where to look | What a good answer looks like |
+|---|---|---|
+| Did the chain converge? | `plot_trace()`, running PIPs, 2–3 chains (vignette 2) | flat running PIPs; PIPs and $B\Lambda^\top$ agree across chains |
+| How many disease axes? | `plot_factors()`, `summary(fit)$factor_variance`, correlation heatmap, scree plot | a clear drop after a few eigen-directions |
+| What is each axis? | `align_factors()`, `plot_loadings()` | each axis loads on a clinically coherent set of codes |
+| Which genes are causal? | `pip()` pooled over loci, then `bfdr()` (vignette 3) | a few genes per locus, not the whole LD block |
+| Which conditions does a gene affect? | `gene_trait_effects()`, `plot_effects()`, `plot_paths()` | effects consistent with the axes the gene acts on |
+| Is a gene pleiotropic? | `plot_paths()`; signs of $B\Lambda^\top$ | effects on several axes, possibly in opposite directions |
+| Any binary trait unstable? | warnings; `fit$draws$communality` | binary communalities well below 0.9 |
+
+**Reporting.** Report the selected genes with their PIPs, the number of axes
+and their loadings, and the gene → phenotype effects as odds or rate ratios
+with credible intervals.
+
+**Next:** vignette 5 checks these estimates against the truth.
