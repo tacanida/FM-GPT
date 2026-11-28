@@ -15,9 +15,13 @@ GReX can be supplied directly, or estimated jointly from an eQTL reference panel
 ## Installation
 
 ```r
-# install.packages("remotes")
+install.packages(c("remotes", "knitr", "rmarkdown"))   # knitr and rmarkdown build the vignettes
 remotes::install_github("tacanida/fm-gpt", build_vignettes = TRUE)
 ```
+
+Building the vignettes also needs pandoc, which comes with RStudio; outside
+RStudio, install pandoc or skip the vignettes with
+`remotes::install_github("tacanida/fm-gpt")`.
 
 ## Usage
 
