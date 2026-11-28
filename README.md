@@ -60,6 +60,5 @@ Covariates such as age, sex and genetic PCs can be passed through `covariates`. 
 | [`docs/derivations.md`](docs/derivations.md) | The model, every full conditional of the Gibbs sampler, and the corrections to the published supplement. |
 | [`NEWS.md`](NEWS.md) | Changes since version 0.1.0. |
 | [`example/run_fmgpt_example.R`](example/run_fmgpt_example.R) | Fits the bundled example dataset, `inst/extdata/fmgpt_example.rds`, and checks every output against the known truth. |
-| [`inst/sim/`](inst/sim) | Simulations: FM-GPT compared with mvSuSIE and GIFT (accuracy and run time, report in `compare_methods.html`), and a validation of oracle, PrediXcan-style, two-stage and joint GReX. |
 
 The 0.1 interface used by the original tutorial is still available as the deprecated `FMGPT()`; new code should use `fmgpt()` (see `tutorial/FMGPT_tutorial.Rmd`).

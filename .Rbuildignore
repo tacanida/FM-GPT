@@ -5,7 +5,6 @@
 ^README\.md$
 ^\.gitignore$
 ^tutorial$
-^inst/sim$
 ^\.Rhistory$
 ^\.DS_Store$
 ^.*/\.DS_Store$

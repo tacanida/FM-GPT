@@ -1480,9 +1480,7 @@ tab(t(covariate_trait_effects(fits$A)$mean), digits = 2,
   independent of the genotypes, and the gene effects are strong. In real data
   neither holds:
   * leaving covariates out leaves their variation in the factors, which
-    inflates the axes' residual variance and costs power for weaker genes
-    (power fell from 0.9 to 0.8 in the package's validation simulation,
-    `inst/sim/`);
+    inflates the axes' residual variance and costs power for weaker genes;
   * genetic PCs are needed to guard against confounding by population
     structure, which this simulation does not have.
 

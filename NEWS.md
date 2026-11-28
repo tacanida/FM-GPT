@@ -1,6 +1,6 @@
 # FMGPT 0.3.0
 
-## Performance (see `inst/sim/speed_benchmark.md`)
+## Performance
 
 * Count phenotypes: new default Pólya–Gamma sampler, `pg_sampler = "series"`.
   The first four terms of the gamma series are drawn exactly and the remainder
@@ -59,9 +59,6 @@
 * Example dataset with a known truth (`inst/extdata/fmgpt_example.rds`) and
   `example/run_fmgpt_example.R`.
 * `simulate_fmgpt()` with controlled expression and factor heritability.
-* `inst/sim/compare_methods.R` and `inst/sim/compare_methods.Rmd`: a
-  simulation comparing FM-GPT with mvSuSIE and GIFT (gene ranking, power, FDR
-  and run time) on continuous and mixed-type phenotypes.
 * All hyperparameters exposed through `fmgpt_priors()`.
 
 ## Sampler corrections (see docs/derivations.md)
