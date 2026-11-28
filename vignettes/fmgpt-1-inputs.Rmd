@@ -109,6 +109,69 @@ tab(data.frame(rows = ehr$dims[1, ], columns = ehr$dims[2, ],
     caption = "Inputs of the example")
 ```
 
+## The model
+
+For person $i = 1, \dots, n$ of the EHR cohort, phenotype $k = 1, \dots, q$,
+gene $j = 1, \dots, p$ of the locus and latent factor $l = 1, \dots, m$, FM-GPT
+is the hierarchy below. Vignette 2 describes how it is sampled.
+
+**Phenotypes given the factors (Equation 3).** Each phenotype has a linear
+predictor
+$$\theta_{ik} = \mu_k + \lambda_k^\top F_i \;\big(+\, \alpha_k^\top c_i \text{ for trait-level covariates}\big),$$
+where $\lambda_k$ is row $k$ of the $q \times m$ loading matrix $\Lambda$, and
+$\theta_{ik}$ enters the likelihood through the phenotype's type:
+
+| Type | Likelihood | Meaning of $\theta_{ik}$ |
+|---|---|---|
+| continuous | $y_{ik} \sim N(\theta_{ik}, \tau_k^2)$, with $y_k$ standardized first | mean, in SDs of the trait |
+| binary | $P(y_{ik} = 1) = e^{\theta_{ik}} / (1 + e^{\theta_{ik}})$ | log-odds |
+| count | $y_{ik} \sim NB(r_k, p_{ik})$, $p_{ik} = e^{\theta_{ik}}/(1 + e^{\theta_{ik}})$, so $E[y_{ik}] = r_k e^{\theta_{ik}}$ | log-odds of $p_{ik}$; $\log E[y_{ik}] = \log r_k + \theta_{ik}$ |
+
+The binary and negative binomial likelihoods are both of the form
+$(e^{\theta})^{a} / (1 + e^{\theta})^{b}$ (with $a = y$, and $b = 1$ or
+$b = y + r_k$), which is what makes Pólya–Gamma augmentation possible
+(vignette 2). Optionally (`count_overdispersion = TRUE`) count traits get an
+extra $u_{ik} \sim N(0, \sigma^2_{u,k})$ in $\theta_{ik}$.
+
+**Factors given the genes (Equation 2).**
+$$F_i = B^\top \hat x_i + \alpha^\top c_i + \epsilon_i, \qquad \epsilon_i \sim N_m(0, \Omega), \quad \Omega = I_m \text{ by default},$$
+where $\hat x_i$ is the $p$-vector of GReX (standardized in plug-in mode),
+$c_i$ the $d$-vector of standardized covariates (factor-level covariates, the
+default), $B$ the $p \times m$ gene-effect matrix and $\alpha$ the $d \times m$
+covariate-effect matrix.
+
+**Gene effects: a two-level spike-and-slab prior.**
+$$\beta_{jl} = I_j \, U_{jl} \, b_{jl}, \qquad b_j \sim N_m(0, s^2 \Omega), \qquad
+I_j \sim \text{Ber}(\pi_1), \qquad U_{jl} \sim \text{Ber}(\pi_2),$$
+with $\pi_1 \sim \text{Beta}$, $\pi_2 \sim \text{Beta}$ and
+$s^2 \sim \text{Inv-Gamma}$. $I_j$ says whether gene $j$ acts on the phenome
+at all, and $U_{jl}$ on which factors. Because $\pi_1$ is learned from all
+genes of the locus, the prior probability that a gene is included adapts to
+how many genes the data support (a built-in multiplicity adjustment).
+
+**Loadings: the multiplicative gamma process (Bhattacharya & Dunson, 2011).**
+$$\lambda_{kl} \sim N\big(0, \phi_{kl}^{-1}\eta_l^{-1}\big), \quad
+\phi_{kl} \sim \text{Ga}(\nu/2, \nu/2), \quad
+\eta_l = \prod_{h \le l} \vartheta_h, \quad
+\vartheta_1 \sim \text{Ga}(a_1, 1), \; \vartheta_{h \ge 2} \sim \text{Ga}(a_2, 1).$$
+$\phi_{kl}$ is a local (trait-by-factor) precision with $t_\nu$-like tails,
+and $\eta_l$ a global precision that tends to grow with $l$ when $a_2 > 1$, so
+later columns are shrunk more and more towards zero. This is what lets the
+model carry more columns than it needs and switch the redundant ones off.
+
+**Remaining priors.** $\mu_k \sim N(0, 100)$; covariate effects
+$\sim N(0, 10)$; $\tau_k^{-2} \sim \text{Ga}(1, 0.3)$; $r_k \sim \text{Ga}(10, 1)$;
+$a_1, a_2 > 1$ with $\text{Ga}(2, 1)$ hyperpriors. All are set in
+`fmgpt_priors()` (vignette 2).
+
+**Expression (Equation 1, joint mode and `fit_grex_weights()` only).** For
+gene $j$ with standardized cis-genotypes $Z^R_j$ and expression $x_j$ in the
+reference panel,
+$$x_j = Z^R_j \gamma_j + \varepsilon_j, \quad \varepsilon_j \sim N(0, \sigma_j^2 I), \qquad
+\gamma_{jd} \sim I^{(\gamma)}_{jd}\, N(0, \upsilon_j^2 \sigma_j^2) + \big(1 - I^{(\gamma)}_{jd}\big)\,\delta_0,$$
+with $I^{(\gamma)}_{jd} \sim \text{Ber}(\pi^{(\gamma)}_j)$, and the GReX in the
+EHR cohort is $\hat x_j = Z^G_j \gamma_j$.
+
 ## Phenotypes
 
 EHR phenotypes are typically phecodes or ICD-10 codes (binary), utilization
@@ -159,9 +222,37 @@ FM-GPT can use GReX in three ways:
 | **Plug-in, two-stage Bayesian** | `w <- fit_grex_weights(Z_ref, X_ref, snp_gene, Z_gwas)` then `X_hat = w$X_hat` | reference panel only, through FM-GPT's own spike-and-slab expression model |
 | **Joint** | `fmgpt(Y, types, Z_ref =, X_ref =, Z_gwas =, snp_gene =)` | reference panel **and** EHR phenotypes; weights sampled with the factor model |
 
-The example imputes plug-in GReX with PredictDB-style elastic-net models
-($\alpha = 0.5$, 10-fold cross-validation on each gene's cis-SNPs). The fits
-were made with:
+What each mode computes:
+
+* **Plug-in, external weights.** You supply $\hat X$; `fmgpt()` centres and
+  scales each column to unit variance, so $B$ and $B\Lambda^\top$ are per SD
+  of GReX. The weights are treated as known: their estimation error is not
+  propagated. The example imputes GReX with PredictDB-style elastic-net
+  models, fitted per gene on its standardized cis-genotypes:
+  $$\hat w_j = \arg\min_w \; \frac{1}{2n_1}\lVert x_j - Z^R_j w\rVert^2 +
+  \lambda_j\Big(\frac{1 - a}{2}\lVert w\rVert_2^2 + a\lVert w\rVert_1\Big),
+  \qquad a = 0.5,$$
+  with $\lambda_j$ chosen by 10-fold cross-validation (`lambda.min`), and
+  $\hat x_j = Z^G_j \hat w_j$. A gene whose $\hat w_j = 0$ has no model.
+* **Plug-in, two-stage Bayesian.** `fit_grex_weights()` samples Equation (1)
+  alone (reference panel only) and returns
+  $\hat x_j = Z^G_j \, E[\gamma_j \mid x_j, Z^R_j]$, the posterior-mean
+  weights. It is otherwise the same as plug-in mode.
+* **Joint.** The weights $\gamma_j$ are sampled inside `fmgpt()` together
+  with everything else, so $\hat x_j = Z^G_j \gamma_j$ changes from draw to
+  draw. The full conditional of $\gamma_j$ multiplies two likelihoods: the
+  reference panel's, $\exp\{-\lVert x_j - Z^R_j\gamma_j\rVert^2/(2\sigma_j^2)\}$,
+  and the factor model's,
+  $$\exp\Big\{-\tfrac12 \sum_i \big(G_i - \textstyle\sum_h \beta_h \, z^{G\top}_{ih}\gamma_h\big)^\top
+  \Omega^{-1} \big(G_i - \textstyle\sum_h \beta_h \, z^{G\top}_{ih}\gamma_h\big)\Big\},
+  \qquad G_i = F_i - \alpha^\top c_i,$$
+  where $\beta_h$ is row $h$ of $B$. The second factor involves $\gamma_j$
+  only when $\beta_j \ne 0$: the phenotypes inform the weights of a gene
+  **only while it is in the model**, and the weights of an excluded gene are
+  sampled from the reference panel alone. Uncertainty in the weights is
+  carried into the PIPs.
+
+The fits were made with:
 
 ```{r grex-calls, eval = FALSE}
 # Plug-in, external weights (the main fits of all five vignettes)
@@ -309,13 +400,18 @@ tab(t(covariate_trait_effects(fits$A)$mean), digits = 2,
 ```
 
 * **`covariate_level = "factor"`** (default) puts the covariates in the
-  regression of the factors, so gene effects are covariate-adjusted effects
-  on the axes. It costs only $d$ parameters per factor. It fits when
-  covariates act on the same biology, for example age raising cardiovascular
-  risk overall. `covariate_trait_effects()` translates them to each
-  phenotype, as in the table above.
+  regression of the factors, $F_i = B^\top \hat x_i + \alpha^\top c_i + \epsilon_i$,
+  so gene effects are covariate-adjusted effects on the axes. It costs only
+  $d \times m$ parameters, and it forces each covariate's effects on the
+  phenotypes to have the factor structure: the effect of covariate $c$ on
+  phenotype $k$ is $(\alpha\Lambda^\top)_{ck} = \sum_l \alpha_{cl}\lambda_{kl}$.
+  That is what `covariate_trait_effects()` reports (posterior mean and 95%
+  interval of $\alpha\Lambda^\top$ over the draws, per SD of the covariate),
+  as in the table above. It fits when covariates act on the same biology, for
+  example age raising cardiovascular risk overall.
 * **`covariate_level = "trait"`** gives each phenotype its own covariate
-  effects. Use it for covariates with strong trait-specific effects, such as
+  effects, $\theta_{ik} = \mu_k + \lambda_k^\top F_i + \alpha_k^\top c_i$,
+  with $q \times d$ unrestricted coefficients. Use it for covariates with strong trait-specific effects, such as
   sex for sex-specific diagnoses, or for technical covariates (assessment
   centre, genotyping batch, EHR data source) that should not shape the axes.
   It has more parameters ($q \times d$).

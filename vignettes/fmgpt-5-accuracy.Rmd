@@ -103,8 +103,12 @@ and only the second one uses the truth:
 1. `align_factors()` rotates every posterior draw onto a common varimax
    solution. This is exactly what you would do with real data (vignette 4).
 2. `match_to_truth()` matches each aligned factor to a true factor by
-   **permutation and sign only**, choosing the assignment that maximizes the
-   agreement of the loadings.
+   **permutation and sign only**. With $\hat\Lambda$ the aligned posterior-mean
+   loadings and $\Lambda_{\text{target}}$ the target below, it chooses the
+   permutation $\pi$ of the factors that maximizes
+   $\sum_l \big|\langle \Lambda_{\text{target},\cdot l},\, \hat\Lambda_{\cdot\pi(l)}\rangle\big|$,
+   then flips the sign of each matched column (and of the matching column of
+   $\hat B$, and of both interval ends) so that the inner product is positive.
 
 The estimates are never rotated *towards* the truth, so any agreement is
 earned by the model and the varimax criterion.
@@ -120,9 +124,23 @@ earned by the model and the varimax criterion.
   each axis $l$ is re-expressed in units that are larger by a factor
   $c_l = \sqrt{1 + \text{unseen genetic variance}_l}$.
 
-Loadings are therefore multiplied by $c_l$, and gene effects divided by it.
-Their product $B\Lambda^\top$ is unchanged. The **target** of a locus fit is
-the simulated truth on that scale:
+Formally, write the simulated axis as
+$F_{il} = g_{il} + \alpha_l^\top c_i + e_{il}$ with $\text{Var}(e_{il}) = 1$ and
+$g_{il} = \sum_j \beta_{jl} x_{ij}$ its genetic part (true GReX, all loci).
+Regress $g_l$ (standardized GReX scale) on the GReX the locus fit was given
+for the locus's genes that truly act on axis $l$, $\hat x_{\mathcal{L}}$
+(standardized), and on the covariates:
+$$g_{il} = \tilde\beta_l^\top \hat x_{i\mathcal{L}} + \tilde\alpha_l^\top c_i + \varrho_{il},$$
+where the residual $\varrho_{il}$ is the genetic variation the fit cannot see
+(other loci, imputation error). The fit's model for axis $l$ has residual
+$\varrho_{il} + e_{il}$, of variance $1 + \text{Var}(\varrho_l)$, but fixes that
+variance at 1. It therefore estimates the axis in units of
+$c_l = \sqrt{1 + \text{Var}(\varrho_l)}$:
+$F_{il}/c_l$, with loadings $\lambda_{kl}c_l$ and gene effects
+$\tilde\beta_{jl}/c_l$. Their product $B\Lambda^\top$ is unchanged. (This
+treats $\varrho_{il}$ as Gaussian noise independent of the locus's GReX, which
+holds approximately here.) The **target** of a locus fit is the simulated
+truth on that scale:
 
 * $\Lambda_{\text{target}} = \Lambda\,\mathrm{diag}(c)$;
 * $B_{\text{target}}$ is the regression of each axis's true genetic
@@ -213,6 +231,22 @@ legend("topleft", c("causal gene", "null gene"), pch = 21, pt.bg = c(col$blue, c
 ```
 
 ## Summary
+
+The metrics, for an estimated matrix $\hat\Theta$ (posterior means, with 95%
+intervals $[\ell, u]$) and its target $\Theta$ (`recovery()`):
+
+* **correlation** and **RMSE** $= \big(\frac{1}{N}\sum (\hat\Theta - \Theta)^2\big)^{1/2}$ over all $N$ entries;
+* **95% CrI coverage**: the share of entries with $\ell \le \Theta \le u$;
+* **non-zeros detected**: entries with $\Theta \ne 0$ whose interval excludes 0;
+* **zeros flagged**: entries with $\Theta = 0$ whose interval excludes 0;
+* **largest estimate at a true zero**: $\max_{\Theta = 0} |\hat\Theta|$;
+* **correct sign**: the share of non-zero entries with
+  $\text{sign}(\hat\Theta) = \text{sign}(\Theta)$;
+* **slope**: the least-squares slope through the origin of $\hat\Theta$ on
+  $\Theta$ over the non-zero entries, $\sum \hat\Theta\Theta / \sum \Theta^2$
+  (1 = unbiased, < 1 = shrunk towards 0);
+* **angle** between an estimated loading column and its target,
+  $\arccos\big(\langle\hat\lambda_l, \lambda_l\rangle / (\lVert\hat\lambda_l\rVert\lVert\lambda_l\rVert)\big)$.
 
 ```{r recovery-table}
 rec_tab <- rbind(t(sapply(rec, function(r) recovery(r$Lambda, r$Lambda_true))),
@@ -374,6 +408,17 @@ independent datasets with the same design but new genotypes, expression,
 noise and elastic-net weights: impute GReX, run the univariate TWAS, and fit
 all four loci with default settings. Only per-dataset summaries were kept
 (see `make_vignette_data.R`).
+
+Gene selection is scored per dataset by the number of genes selected, the
+true positives, **power** (the share of causal genes selected) and the
+**false discovery proportion** (the share of selected genes that are null,
+0 when nothing is selected), then averaged over datasets (so "FDR" below is
+the mean false discovery proportion). The **AUC** measures ranking alone,
+without a threshold: the probability that a randomly chosen causal gene
+scores higher than a randomly chosen null gene, computed from the ranks of
+the scores (PIP for FM-GPT, $-\log_{10}\min_k p_{jk}$ for the TWAS) as
+$$\text{AUC} = \frac{\sum_{j \text{ causal}} \text{rank}_j - n_1(n_1 + 1)/2}{n_1 n_0},$$
+with $n_1$ causal and $n_0$ null genes.
 
 ```{r replicates}
 auc <- function(score, y) {             # Mann-Whitney AUC

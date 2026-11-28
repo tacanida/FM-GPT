@@ -41,10 +41,24 @@ loci <- names(fits)
 
 # The starting point: a univariate TWAS
 
-The usual first analysis tests every gene against every phenotype. Here each
-test is a GLM of the phenotype on the gene's imputed GReX, adjusted for age
-and sex: linear for continuous traits, logistic for binary traits and
-negative binomial for counts. The p-values were computed in advance with:
+The usual first analysis tests every gene against every phenotype. For gene
+$j$ and phenotype $k$ it fits the generalized linear model
+$$g\big(E[y_{ik}]\big) = a_k + \delta_{jk}\, \hat x^{s}_{ij} + \zeta_k^\top c_i,$$
+with $\hat x^{s}_{j}$ the standardized imputed GReX, $c_i$ the covariates, and
+an identity, logit or log link (linear, logistic or negative binomial
+regression) by phenotype type. The p-value is the Wald test of
+$H_0: \delta_{jk} = 0$. Two summaries are used below:
+
+* **Bonferroni:** gene $j$ is a hit if $\min_k p_{jk} < 0.05 / T$, with $T$ the
+  number of tests.
+* **Fisher's meta-TWAS:** $X^2_j = -2\sum_{k=1}^{q} \log p_{jk}$, referred to a
+  $\chi^2_{2q}$ distribution. That reference distribution assumes the $q$
+  tests are independent. The phenotypes here are correlated (pairwise
+  correlations up to `r r2(max(abs(cor(Y)[upper.tri(cor(Y))])))`), so the
+  Fisher p-values are too small; they rank genes but are not calibrated
+  (Brown's method or a permutation null would correct this).
+
+The p-values were computed in advance with:
 
 ```{r twas-call, eval = FALSE}
 twas_scan <- function(Y, types, X, covariates) {
@@ -112,9 +126,22 @@ The TWAS shows three problems:
 
 FM-GPT regresses a few latent factors (disease axes) on the GReX of all genes
 of a locus at once, with an inclusion indicator per gene. A gene's **PIP** is
-the posterior probability that it affects *at least one* axis. Because all
-genes of the locus compete in one regression, a gene whose signal is
-explained by a causal neighbour gets a low PIP.
+the posterior probability that it affects *at least one* axis,
+$$\text{PIP}_j = P\Big(\textstyle\bigcup_l \{\beta_{jl} \ne 0\} \,\Big|\, \text{data}\Big)
+\approx \frac{1}{S}\sum_{s=1}^{S} \mathbf{1}\big\{I^{(s)}_j = 1 \text{ and } U^{(s)}_{jl} = 1 \text{ for some } l \le m_s\big\},$$
+the share of the $S$ retained draws in which the gene acts on some factor
+(vignette 1 defines $I_j$ and $U_{jl}$). It does not depend on how the
+factors are rotated or labelled.
+
+Because all genes of the locus compete in one regression, a gene whose signal
+is explained by a causal neighbour gets a low PIP. In the sampler (vignette
+2, step 10), the evidence for $I_j = 1$ is the gain in likelihood from adding
+gene $j$ given the current effects of all other genes. Once the causal gene
+is in the model, a correlated neighbour can only explain what is left of the
+factors *after* the causal gene's contribution is removed, $\rho_j$, and for
+a null neighbour that residual is nearly uncorrelated with its GReX. Its likelihood gain is then too small to
+pay for the prior cost of inclusion, $\text{logit}(\pi_1)$, which is itself
+low when few genes of the locus are needed.
 
 ```{r pip-C}
 tab(t(sort(pip(fits$C), decreasing = TRUE)), caption = "Locus C: gene PIPs")
@@ -136,10 +163,18 @@ easier to read.
 
 # Selecting genes with the Bayesian FDR
 
-Pool the PIPs of all loci and select genes with the **Bayesian FDR** (BFDR):
-the largest set of genes whose average posterior probability of being null
-is at most $\alpha$. Pooling first matters, because the BFDR is a statement
-about the whole set of selected genes.
+Pool the PIPs of all loci and select genes with the **Bayesian FDR** (BFDR;
+Newton et al., 2004). If a set $\mathcal{S}$ of genes is declared causal, the
+posterior expected proportion of false discoveries in it is
+$$\text{BFDR}(\mathcal{S}) = E\Big[\frac{\#\{j \in \mathcal{S}: \text{gene } j \text{ null}\}}{|\mathcal{S}|} \,\Big|\, \text{data}\Big]
+= \frac{1}{|\mathcal{S}|}\sum_{j \in \mathcal{S}} (1 - \text{PIP}_j).$$
+`bfdr()` sorts the null probabilities $1 - \text{PIP}_j$ in increasing order,
+$q_{(1)} \le q_{(2)} \le \dots$, takes the largest $K$ with
+$\frac{1}{K}\sum_{i \le K} q_{(i)} \le \alpha$, and returns the PIP threshold
+$1 - q_{(K)}$: the genes with the $K$ largest PIPs are selected. Pooling first
+matters, because the BFDR is a statement about the whole set of selected
+genes, across loci. It controls false discoveries to the extent that the
+PIPs are calibrated, which vignette 5 checks over replicate datasets.
 
 ```{r bfdr}
 pips <- pip(unname(fits))            # pip() on a list of fits concatenates the loci
@@ -148,7 +183,9 @@ selected <- names(pips)[pips >= thr]
 ```
 
 At a Bayesian FDR of 0.1 the PIP threshold is `r r3(thr)`, which selects
-**`r lst(selected)`**.
+**`r lst(selected)`**, with a BFDR of
+`r r3(mean(1 - pips[selected]))`.
+`r nxt <- names(sort(pips[setdiff(names(pips), selected)], decreasing = TRUE))[1]; sprintf("Adding the next gene, %s (PIP %s), would raise it to %s, above 0.1, so the threshold is the smallest selected PIP.", nxt, r3(pips[[nxt]]), r3(mean(1 - pips[c(selected, nxt)])))`
 
 ```{r pip-plot, fig.width = 7, fig.height = 3.8}
 set_par(mfrow = c(1, 2), mar = c(4, 4.5, 3, 1))

@@ -67,6 +67,70 @@ and count traits, and only mildly with the number of genes. Loci are
 independent, so they parallelize perfectly (`parallel::mclapply()` or
 cluster array jobs).
 
+# Inside the sampler
+
+`fmgpt()` is a Gibbs sampler: each iteration ("sweep") draws every block of
+parameters from its full conditional distribution given the rest. The model
+is written out in vignette 1. In the order of the code
+(`gibbs_sweep()`), one sweep is:
+
+1. **Negative-binomial dispersion $r_k$** (counts). With the
+   Chinese-restaurant-table augmentation
+   $L_k = \sum_i \sum_{t=1}^{y_{ik}} \text{Ber}\big(r_k/(r_k + t - 1)\big)$,
+   the conditional is conjugate:
+   $r_k \mid L_k, \theta \sim \text{Ga}\big(c_1 + L_k,\; c_2 + \sum_i \log(1 + e^{\theta_{ik}})\big)$.
+   Because $\mu_k$ and $\log r_k$ are nearly confounded (the mean is
+   $r_k e^{\theta_{ik}}$), a second, tuning-free slice-sampling move updates
+   $(r_k, \mu_k)$ jointly along the ridge $\mu_k + \log r_k = \text{const}$.
+2. **Pólya–Gamma weights $\psi_{ik}$** (binary and count traits). The
+   identity of Polson, Scott & Windle (2013),
+   $$\frac{(e^{\theta})^{a}}{(1 + e^{\theta})^{b}} = 2^{-b} e^{\kappa\theta}
+   \int_0^\infty e^{-\omega\theta^2/2}\, p_{PG}(\omega \mid b, 0)\, d\omega,
+   \qquad \kappa = a - b/2,$$
+   means that given $\omega$ the likelihood is Gaussian in $\theta$. So
+   FM-GPT draws $\psi_{ik} \sim PG(\xi_{ik}, \theta_{ik})$ with
+   $\xi_{ik} = 1$ (binary) or $y_{ik} + r_k$ (count), and from then on treats
+   the trait like a continuous one with pseudo-response
+   $\tilde y_{ik} = (y_{ik} - \xi_{ik}/2)/\psi_{ik}$ and observation precision
+   $\psi_{ik}$: $\tilde y_{ik} \mid \cdot \sim N(\theta_{ik}, 1/\psi_{ik})$.
+   Continuous traits use $\tilde y_{ik} = y_{ik}$ and $\psi_{ik} = 1/\tau_k^2$.
+   Every later step is therefore a Gaussian update.
+3. **Count overdispersion $u_{ik}$** (only with `count_overdispersion = TRUE`).
+4. **Residual variances** $\tau_k^2 \mid \cdot \sim \text{Inv-Gamma}\big(a_\sigma + n/2,\; b_\sigma + \textstyle\sum_i (y_{ik} - \theta_{ik})^2/2\big)$ (continuous traits).
+5. **Intercepts $\mu_k$** (and trait-level covariate effects): weighted
+   Gaussian regression of $\tilde y_{ik} - \lambda_k^\top F_i$ with weights $\psi_{ik}$.
+6. **Factor scores**, one person at a time:
+   $$F_i \mid \cdot \sim N\big(P_i^{-1}(\Lambda^\top \Psi_i e_i + \Omega^{-1} M_i),\; P_i^{-1}\big),
+   \quad P_i = \Omega^{-1} + \Lambda^\top \Psi_i \Lambda,$$
+   where $e_i$ is the vector of $\tilde y_{ik} - \mu_k$, $\Psi_i = \text{diag}(\psi_{i1}, \dots, \psi_{iq})$
+   and $M_i = B^\top \hat x_i + \alpha^\top c_i$ is the prior mean from the genes and covariates.
+7. **Loadings**, one phenotype (row of $\Lambda$) at a time:
+   $$\lambda_k \mid \cdot \sim N\big(P_k^{-1} F^\top \Psi_k e_k,\; P_k^{-1}\big),
+   \quad P_k = \text{diag}(\phi_{k1}\eta_1, \dots, \phi_{km}\eta_m) + F^\top \Psi_k F,$$
+   then the shrinkage parameters: $\phi_{kl} \sim \text{Ga}\big((\nu + 1)/2,\; (\nu + \eta_l\lambda_{kl}^2)/2\big)$,
+   each $\vartheta_h$ from its gamma conditional (Bhattacharya & Dunson,
+   2011), and $a_1, a_2$ by a random-walk Metropolis step on $\log(a - 1)$.
+8. **Expression weights $\gamma_j$** (joint mode only; vignette 1).
+9. **Factor-level covariate effects** $\alpha$: a matrix-normal draw from the
+   regression of $F - \hat X B$ on $C$.
+10. **Gene effects and indicators**, one gene at a time. With
+    $c_j = \hat x_j^\top \hat x_j$ and the residual cross-product
+    $\rho_j = \hat x_j^\top \big(G - \sum_{h \ne j} \hat x_h \beta_h^\top\big)$, $G = F - C\alpha$,
+    the sampler draws $b_j$ given the indicators, then $I_j$, then each
+    $U_{jl}$, from their exact conditionals. The log-odds of $I_j = 1$ is
+    $$\text{logit}(\pi_1) + \ell(\beta_j) - \ell(0), \qquad
+    \ell(\beta) = -\tfrac12 c_j \beta^\top \Omega^{-1} \beta + \beta^\top \Omega^{-1} \rho_j^\top .$$
+    Because $\rho_j$ subtracts the other genes' current contributions, a gene
+    whose signal is already explained by a correlated neighbour gains little
+    likelihood from entering: this is how the model handles LD (vignette 3).
+    Then $\pi_1, \pi_2$ (beta) and $s^2$ (inverse gamma) are updated.
+11. **$\Omega$** (only with `Omega = "full"`): inverse-Wishart.
+
+After the sweep, with probability $p(t) = \exp(\alpha_0 + \alpha_1 t)$ (for
+$t >$ `adapt_start`), the **adaptive step** may drop or add a factor column
+(see [the number of factors](#truncation)). Draws are stored after the
+sweep and before adaptation, from iteration `burnin + 1` on, every `thin`-th.
+
 # Checking convergence
 
 Three checks before interpreting a fit:
@@ -107,10 +171,29 @@ check the running PIPs. `thin` reduces storage for long chains.
 # Number of factors: `epsilon`, `truncation`, `min_loadings`, `add_init` {#truncation}
 
 FM-GPT does not need you to fix the number of factors. The sampler adds and
-drops loading columns adaptively (Bhattacharya & Dunson, 2011), with a
-probability that decays over iterations. A column is **dropped** when fewer
-than `min_loadings` of its loadings reach `epsilon`. Otherwise a new column is
-**added**, and `add_init` says how it starts.
+drops loading columns adaptively (Bhattacharya & Dunson, 2011). At each iteration
+after `adapt_start` the adaptive step runs with probability
+$$p(t) = \exp(\alpha_0 + \alpha_1 t), \qquad \alpha_0 = -1,\ \alpha_1 = -5 \times 10^{-4} \text{ by default},$$
+so it fires often early on (`r sprintf("%.0f%%", 100 * exp(-1 - 5e-4 * 21))` of
+iterations at the start) and rarely later
+(`r sprintf("%.0f%%", 100 * exp(-1 - 5e-4 * 3000))` at $t = 3000$). The decay
+makes the chain's transition kernel converge to a fixed one (the "diminishing
+adaptation" that keeps adaptive MCMC valid). When it runs:
+
+* a column $l$ is **redundant** if $\#\{k : |\tilde\lambda_{kl}| \ge \epsilon\} <$ `min_loadings`,
+  where $\tilde\lambda$ is the raw or standardized loading (below);
+* if any column is redundant, **all redundant columns are dropped**, together
+  with their factor scores, gene effects, indicators and shrinkage
+  parameters (if every column is redundant, the one with the largest sum of
+  squared loadings is kept);
+* otherwise, if $m <$ `m_max`, **one column is added**: its local and global
+  shrinkage parameters, gene effects and indicators are drawn from their
+  priors, its factor scores from $N(\hat X B_{\text{new}}, 1)$, and its loadings
+  are set to 0 (`add_init = "zero"`) or drawn from the prior (`"prior"`).
+
+The stored $m$ is the number of columns at each retained draw (the
+"truncation level"); it is not itself the number of axes to interpret
+(vignette 4).
 
 ## Raw vs standardized loading cut-offs
 
@@ -131,6 +214,28 @@ The key question is *on what scale* loadings are compared with `epsilon`.
   trait $k$'s latent variance carried by factor $l$, on the same scale for
   every type. So `epsilon = 0.1` means "explains less than 1% of the
   variance" for a lab value, a diagnosis and a visit count alike.
+
+  Where the pieces come from: each phenotype is viewed as a latent continuous
+  response $y^*_{ik} = \theta_{ik} + e_{ik}$, whose residual $e_{ik}$ has
+  variance $v_k$. For a continuous trait that is $\tau_k^2$. For a binary
+  trait under the logit link, $e_{ik}$ is standard logistic, with variance
+  $\pi^2/3$. For a negative-binomial count, $v_k$ is the trigamma
+  approximation of Nakagawa, Johnson & Schielzeth (2017), with $\bar y_k$
+  the trait's mean. $\text{Var}(F_l)$ is the sample variance of the current
+  factor scores, which exceeds 1 when genes and covariates act on the factor.
+  The denominator also includes the variance of any other terms of
+  $\theta_k$ (trait-level covariates, count overdispersion). $\lambda^*$ is
+  invariant to rescaling a factor, $(\Lambda, F) \to (\Lambda D, F D^{-1})$,
+  and to the units of a continuous trait.
+
+  The **communality**
+  $$h^2_k = \frac{\text{Var}(\theta_k)}{\text{Var}(\theta_k) + v_k}$$
+  is the share of trait $k$'s latent variance explained by its whole linear
+  predictor; it is stored for every draw in `fit$draws$communality`, and
+  `fmgpt()` warns when a binary trait's $h^2_k$ exceeds 0.9 in more than 10% of
+  the draws. $h^2 > 0.9$ means $\text{sd}(\theta_k) > \sqrt{9\pi^2/3} \approx 5.4$
+  on the logit scale, so the fitted probabilities are pushed to 0 or 1: the
+  signature of quasi-separation.
 
 The true loadings of the example show how far apart the two scales are:
 
@@ -368,11 +473,18 @@ $h_{ik} = y_{ik} + r_k$ for a negative-binomial count. Binary traits always
 use the exact Devroye sampler. For counts, `pg_sampler` chooses how these
 weights are drawn:
 
-* **`"series"`** (default) draws the first four terms of the gamma-series
-  representation of $PG(h, z)$ exactly and replaces the remainder by a
-  gamma variable with the remainder's exact mean and variance. The draw is
-  not an exact Pólya–Gamma draw, but it has the exact mean and variance, and
-  it costs the same at every shape $h$, however large the counts.
+* **`"series"`** (default) uses the representation
+  $$PG(h, z) \overset{d}{=} \frac{1}{2\pi^2}\sum_{s=1}^{\infty} \frac{g_s}{(s - 1/2)^2 + z^2/(4\pi^2)},
+  \qquad g_s \overset{iid}{\sim} \text{Ga}(h, 1).$$
+  It draws the first four terms exactly and replaces the remainder
+  $\sum_{s > 4}$ by one gamma variable with the remainder's exact mean and
+  variance. Those follow from the closed forms
+  $E[PG(1, z)] = \tanh(z/2)/(2z)$ and
+  $\text{Var}[PG(1, z)] = (\sinh z - z)/\big(4 z^3 \cosh^2(z/2)\big)$ (both scale
+  linearly in $h$) minus the four exact terms. The draw is therefore not an
+  exact Pólya–Gamma draw, but it has the exact mean and variance; the
+  remainder carries about $3 \times 10^{-4}$ of the variance at $z = 0$. It
+  costs five gamma draws at every shape $h$, however large the counts.
 * **`"hybrid"`** combines the exact Devroye sampler for the integer part of
   $h$, a 20-term series for the fractional part, and a saddle-point
   approximation for $h \ge 13$. It is 5 to 10 times slower per draw and is

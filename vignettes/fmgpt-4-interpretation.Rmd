@@ -55,14 +55,86 @@ $\theta_{ik}$ is the mean of a continuous phenotype and the logit of a binary
 or negative-binomial count phenotype. Their product, the **gene → phenotype
 effect** $B\Lambda^\top$, does not depend on how the factors are rotated.
 
+# Why the factors need aligning
+
+The factor part of the model is unchanged by any orthogonal rotation $R$
+($R^\top R = I$):
+$$\Lambda F_i = (\Lambda R)(R^\top F_i), \qquad R^\top F_i = (BR)^\top \hat x_i + (\alpha R)^\top c_i + R^\top\epsilon_i, \quad
+\text{Var}(R^\top \epsilon_i) = R^\top R = I .$$
+So $(\Lambda, B, \alpha)$ and $(\Lambda R, BR, \alpha R)$ have exactly the
+same likelihood under $\Omega = I$; only the column-specific shrinkage prior
+on $\Lambda$ distinguishes them, and only weakly. Rotations include permutations
+(label switching) and sign flips. In addition, the number of columns $m_s$
+changes between draws. Averaging $\Lambda^{(s)}$ or $B^{(s)}$ entry by entry
+over draws is therefore meaningless. Three kinds of summaries avoid the
+problem:
+
+* **rotation-invariant** quantities, computed draw by draw and then averaged:
+  $\Lambda\Lambda^\top$ (the factor part of the phenotype covariance),
+  $B\Lambda^\top$ (gene → phenotype effects), $\alpha\Lambda^\top$, the PIPs,
+  the communalities and $\lVert\lambda_k\rVert$;
+* the **eigen-structure of $E[\Lambda\Lambda^\top]$**, which gives the number
+  of axes;
+* **aligned** factors (`align_factors()`), which rotate every draw onto one
+  common reference before averaging.
+
 # How many axes?
 
 The truncation level $m$ (`fit$draws$m`) is the number of columns the sampler
 is currently carrying. It can include near-empty columns. The **effective
-number of factors** is the number of eigen-directions of
-$E[\Lambda\Lambda^\top]$ that carry at least 5% of the loading variance. Use
-it, together with the phenotype correlation heatmap (vignette 1) and a scree
-plot, to decide how many axes to interpret.
+number of factors** uses the posterior mean of the rotation-invariant matrix
+$\Lambda\Lambda^\top$,
+$$M = \frac{1}{S}\sum_{s=1}^{S} \Lambda^{(s)}\Lambda^{(s)\top} = V D V^\top, \qquad
+D = \text{diag}(d_1 \ge d_2 \ge \dots \ge d_q \ge 0),$$
+and counts the eigen-directions whose share $d_l / \sum_h d_h$ is at least 5%
+(`summary(fit)$factor_variance` holds the shares, `plot_factors()` draws
+them). $\text{tr}(M) = \sum_k E\lVert\lambda_k\rVert^2$ is the total
+(latent-scale) phenotype variance carried by the factors, so the shares say
+how it divides between directions.
+
+A **scree plot** of the data gives an independent check, before any model is
+fitted. It shows the eigenvalues of the phenotype correlation matrix in
+decreasing order; the number of axes is the number of eigenvalues that stand
+out. Two reference lines help: the Kaiser rule (eigenvalue > 1) and
+**parallel analysis** (Horn, 1965), which compares each eigenvalue with the
+95th percentile of the same eigenvalue when every phenotype column is
+permuted independently, destroying all correlation between phenotypes.
+
+```{r scree, fig.width = 7, fig.height = 3.6}
+ev_obs <- eigen(cor(Y), symmetric = TRUE, only.values = TRUE)$values
+set.seed(1)
+ev_null <- replicate(100, eigen(cor(apply(Y, 2, sample)), symmetric = TRUE,
+                                only.values = TRUE)$values)
+pa95 <- apply(ev_null, 1, quantile, 0.95)
+n_pa <- sum(cumprod(ev_obs > pa95))              # leading eigenvalues above the null
+set_par(mfrow = c(1, 2), mar = c(4.5, 4.5, 3, 1))
+plot(ev_obs, type = "b", pch = 21, bg = col$blue, col = col$blue, lwd = 2,
+     ylim = c(0, max(ev_obs)), xlab = "component", ylab = "eigenvalue",
+     main = "Scree plot: phenotype correlations")
+lines(pa95, type = "b", pch = 4, lty = 2, col = col$orange)
+abline(h = 1, lty = 3, col = col$ink2)
+legend("topright", c("observed", "parallel analysis (95%)", "Kaiser (1)"), bty = "n",
+       col = c(col$blue, col$orange, col$ink2), lty = c(1, 2, 3), pch = c(21, 4, NA),
+       pt.bg = col$blue, cex = 0.75)
+fv_all <- summary(fits$A)$factor_variance
+barplot(head(fv_all, 6), names.arg = 1:6, col = ifelse(head(fv_all, 6) >= 0.05, col$blue, col$grey),
+        border = NA, ylim = c(0, 1), xlab = "eigen-direction",
+        ylab = "share of loading variance", main = "Posterior, locus A fit")
+abline(h = 0.05, lty = 2, col = col$ink2)
+```
+
+`r n_pa` eigenvalues of the phenotype correlation matrix lie above the
+parallel-analysis line (`r sum(ev_obs > 1)` above 1), and the posterior of
+the locus A fit has `r sum(fv_all >= 0.05)` directions above 5%; the
+simulation has `r ncol(ehr$truth$Lambda)` axes. The scree plot works on
+Pearson correlations of the observed 0/1 codes, counts and labs. Those
+understate the correlations of the underlying latent responses, especially
+for rare binary codes, so its eigenvalues are a conservative guide; FM-GPT's
+shares are on the latent scale. When the two disagree, prefer an adaptive
+FM-GPT fit, and look at the phenotypes each candidate axis loads on.
+
+`plot_factors()` shows the posterior of the truncation level next to the
+shares:
 
 ```{r factors, fig.width = 7, fig.height = 3}
 plot_factors(fits$A)
@@ -71,17 +143,52 @@ tab(t(setNames(fv, paste("direction", seq_along(fv)))),
     caption = "Locus A: share of loading variance by eigen-direction of E[Lambda Lambda']")
 ```
 
-At locus A, `r sum(summary(fits$A)$factor_variance >= 0.05)` eigen-directions
-carry at least 5% of the loading variance; the simulation has
-`r ncol(ehr$truth$Lambda)` axes.
-
 # Naming the axes from their loadings
 
-Factors are identified only up to rotation, and the number of factors changes
-during sampling. `align_factors()` rotates every draw onto a common varimax
-reference, so the loadings and gene effects can be summarised per factor with
-credible intervals. You then name each axis by the phenotypes it loads on, as
-in an exploratory factor analysis.
+`align_factors()` rotates every draw onto one common reference, so the
+loadings and gene effects can be summarised per factor with credible
+intervals. You then name each axis by the phenotypes it loads on, as in an
+exploratory factor analysis. Step by step:
+
+1. **Reference loadings.** From the eigendecomposition $M = VDV^\top$ above,
+   take the $k$ effective directions (or the `k` you ask for) and set
+   $$\Lambda^{*}_0 = V_k D_k^{1/2} \quad (q \times k),$$
+   so that $\Lambda^{*}_0\Lambda^{*\top}_0$ is the best rank-$k$
+   approximation of $M$. Any $\Lambda^{*}_0 T$ with $T$ orthogonal is an
+   equally good reference.
+2. **Varimax.** Choose the rotation $T$ that makes the reference easiest to
+   read: `stats::varimax()` maximizes the variance of the squared loadings
+   within each column,
+   $$\sum_{l=1}^{k}\Big[\frac{1}{q}\sum_{k'} \big(\tilde\lambda^{*}_{k'l}\big)^4 - \Big(\frac{1}{q}\sum_{k'} \big(\tilde\lambda^{*}_{k'l}\big)^2\Big)^2\Big],$$
+   where $\tilde\lambda^*$ are the rows of $\Lambda^{*}_0 T$ normalized to
+   unit length (Kaiser normalization), which pushes each phenotype towards
+   loading on few factors. `rotation = "none"` keeps the principal directions.
+3. **Order and sign.** Columns are ordered by $\sum_{k'} \lambda^{*2}_{k'l}$
+   (the share of variance each carries) and their signs are set so each
+   column sums to a positive number. The result is the reference
+   $\Lambda^{*}$ (`af$reference`), and `af$share` is
+   $\lVert\lambda^{*}_l\rVert^2 / \sum_h d_h$.
+4. **Procrustes per draw.** For every draw, find the rotation that brings
+   $\Lambda^{(s)}$ ($q \times m_s$) closest to the reference:
+   $$R_s = \arg\min_{R:\ R \text{ has orthonormal rows or columns}} \lVert \Lambda^{(s)} R - \Lambda^{*}\rVert_F = U_s W_s^\top,
+   \qquad U_s \Sigma_s W_s^\top = \text{svd}\big(\Lambda^{(s)\top}\Lambda^{*}\big).$$
+   $R_s$ is $m_s \times k$. When the draw has more columns than the
+   reference ($m_s > k$) it projects them onto $k$ directions, so a factor
+   that the sampler happens to split over two columns is merged into one.
+5. **Aligned draws and summaries.** $\Lambda^{(s)}R_s$, $B^{(s)}R_s$ and
+   (factor-level covariates) $\alpha^{(s)}R_s$. With $\Omega = I$ the aligned
+   factors $R_s^\top F$ still have unit residual variance, so the aligned
+   loadings and gene effects stay on the model's scales. Each entry is then
+   summarised over draws by its mean and 2.5% and 97.5% quantiles;
+   "significant" means the interval excludes 0.
+
+Two consequences. The intervals are computed *given* the reference, so they
+leave out the uncertainty in the reference itself and can be slightly too
+narrow (vignette 5). And when $m_s > k$ the aligned product
+$(B^{(s)}R_s)(\Lambda^{(s)}R_s)^\top = B^{(s)}R_sR_s^\top\Lambda^{(s)\top}$ is
+a projection of $B^{(s)}\Lambda^{(s)\top}$, so report gene → phenotype
+effects from `gene_trait_effects()`, which needs no alignment, rather than
+from the aligned matrices.
 
 ```{r align}
 af <- align_factors(fits$A)
@@ -152,8 +259,14 @@ scale-free gene → phenotype effects $B\Lambda^\top$. Fitting all loci with
 # Gene → factor → phenotype paths
 
 `plot_paths()` draws the selected genes, the aligned factors and the
-phenotypes. Only edges whose 95% credible interval excludes zero are shown.
-Red means a positive effect and blue a negative one.
+phenotypes. A gene → factor edge is an aligned gene effect $(BR)_{jl}$ and a
+factor → phenotype edge an aligned loading $(\Lambda R)_{kl}$; only edges
+whose 95% credible interval excludes zero are shown, with width proportional
+to the absolute posterior mean (gene effects and loadings scaled
+separately). Red means a positive effect and blue a negative one. A gene's
+effect on a phenotype is the sum over paths, $\sum_l \beta_{jl}\lambda_{kl}$:
+two paths of opposite sign through different factors can cancel, as for A3
+and hypertension.
 
 ```{r paths, fig.width = 9.5, fig.height = 5.5}
 plot_paths(fits$A, aligned = af, genes = intersect(selected, fits$A$gene_names),
@@ -164,13 +277,18 @@ plot_paths(fits$C, genes = intersect(selected, fits$C$gene_names),
 
 # Gene → phenotype effects on interpretable scales {#effects}
 
-$B\Lambda^\top$ is the change in each phenotype's linear predictor per SD
-increase in the gene's GReX, summed over the factors. It needs no alignment.
-To report it in clinical units:
+`gene_trait_effects()` computes, for every draw $s$,
+$$\big(B\Lambda^\top\big)^{(s)}_{jk} = \sum_{l=1}^{m_s} \beta^{(s)}_{jl}\lambda^{(s)}_{kl},$$
+the change in phenotype $k$'s linear predictor $\theta_{ik}$ per SD increase
+in gene $j$'s GReX, summed over the factors, and summarises it by its
+posterior mean and 2.5% and 97.5% quantiles. It is rotation invariant, so it
+needs no alignment. To report it in clinical units:
 
 * **binary** traits: $\exp(\text{effect})$ is an **odds ratio** per SD of GReX;
-* **counts**: $\exp(\text{effect})$ is a **rate ratio**;
-* **continuous** traits: the effect is in **SDs of the trait**.
+* **counts**: since $\log E[y_{ik}] = \log r_k + \theta_{ik}$, $\exp(\text{effect})$
+  is a **rate ratio**;
+* **continuous** traits: phenotypes are standardized, so the effect is in
+  **SDs of the trait**.
 
 `plot_effects(fit)` draws them with credible intervals for one locus. For all
 selected genes together:
@@ -235,7 +353,42 @@ How to read this table:
   their size as well as by the asterisks.
 
 This is the kind of summary that is hard to get from
-`r sum(!is.na(ehr$P_twas))` marginal p-values. How close these estimates are
+`r sum(!is.na(ehr$P_twas))` marginal p-values.
+
+## Conditional and population-averaged odds ratios
+
+$\theta_{ik}$ includes the person's factor residual $\lambda_k^\top\epsilon_i$,
+so the odds ratios above are **conditional** on it: they compare two people
+with the same residual liability. Averaging over $\epsilon_i \sim N(0, I)$
+gives the **population-averaged** odds ratio, which is what a marginal
+logistic regression of the trait on GReX estimates. For the logit link it is
+approximately (Zeger, Liang & Albert, 1988)
+$$\log \text{OR}_{\text{PA}} \approx \frac{\log \text{OR}_{\text{cond}}}{\sqrt{1 + c^2 \lVert\lambda_k\rVert^2}},
+\qquad c = \frac{16\sqrt3}{15\pi} \approx 0.588 .$$
+Rate ratios and effects on continuous traits need no such correction: the
+log and identity links average without changing the coefficient.
+
+```{r pa-or}
+c2 <- (16 * sqrt(3) / (15 * pi))^2
+lam2 <- function(f) {               # E ||lambda_k||^2 over draws (rotation invariant)
+  L <- f$draws$Lambda
+  colMeans(apply(L, c(1, 2), function(x) sum(x^2, na.rm = TRUE)))
+}
+bin_traits <- colnames(Y)[types == "binary"]
+atten <- 1 / sqrt(1 + c2 * lam2(fits$A)[bin_traits])
+tab(data.frame(`conditional OR` = exp(eff["A3", bin_traits]),
+               `attenuation factor` = atten,
+               `population-averaged OR` = exp(eff["A3", bin_traits] * atten),
+               row.names = bin_traits, check.names = FALSE),
+    caption = "A3: conditional and approximate population-averaged odds ratios per SD of GReX (binary traits)")
+```
+
+Here the conversion shrinks the log odds ratios by
+`r rng(100 * (1 - atten), 0)`%, more for traits with larger loadings: the
+stronger a trait's axes, the more a marginal analysis understates the
+person-level effect. Report conditional odds ratios as
+"per SD of GReX, at fixed latent liability", or convert them as above when
+comparing with marginal TWAS estimates. How close these estimates are
 to the truth is the subject of vignette 5.
 
 # A checklist for a real EHR study
