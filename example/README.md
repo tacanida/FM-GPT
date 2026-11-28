@@ -22,9 +22,6 @@ This directory contains:
   minutes on several cores.
 - `fmgpt_simulation_code.R`: one replicate of a simulation similar to
   Scenario 1 of the FM-GPT paper.
-- `FM_GPT_Tutorial.pdf`: the original tutorial for version 0.1. It uses the
-  deprecated `FMGPT()` interface and is superseded by
-  `../tutorial/FMGPT_tutorial.Rmd`.
 
 The scripts write their PDFs to the working directory. `output/` (git-ignored)
 holds copies from a local run.

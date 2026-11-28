@@ -4,6 +4,9 @@
 ^example$
 ^README\.md$
 ^\.gitignore$
-^inst/sim/results$
 ^tutorial$
-^inst/sim/compare_methods\.html$
+^inst/sim$
+^\.Rhistory$
+^\.DS_Store$
+^.*/\.DS_Store$
+^fmgpt_example_plots\.pdf$
