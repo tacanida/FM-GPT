@@ -89,7 +89,7 @@ A named list of class \code{fmgpt_priors}.
 }
 \description{
 Collects every fixed hyperparameter of the FM-GPT hierarchy. Symbols follow
-Canida et al. (2026); see \code{vignette("fmgpt")} and \code{docs/derivations.md}.
+Canida et al. (2026); see \code{vignette("fmgpt")}.
 }
 \examples{
 fmgpt_priors(s2_rate = 0.05)

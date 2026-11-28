@@ -1,7 +1,7 @@
 #' Hyperparameters for the FM-GPT model
 #'
 #' Collects every fixed hyperparameter of the FM-GPT hierarchy. Symbols follow
-#' Canida et al. (2026); see `vignette("fmgpt")` and `docs/derivations.md`.
+#' Canida et al. (2026); see `vignette("fmgpt")`.
 #'
 #' @param nu Degrees of freedom \eqn{\nu} of the local loading shrinkage
 #'   \eqn{\phi_{kl} \sim Ga(\nu/2, \nu/2)} (Bhattacharya and Dunson use 3).

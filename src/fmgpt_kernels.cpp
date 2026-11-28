@@ -1,6 +1,6 @@
 // FM-GPT Gibbs sampler kernels.
 //
-// Notation follows Canida et al. (2026) and docs/derivations.md:
+// Notation follows Canida et al. (2026):
 //   Y_tilde  augmented response (n2 x q),  psi  Polya-Gamma / precision weights (n2 x q)
 //   Lambda   loadings (q x m),  F  factor scores (n2 x m)
 //   X_hat    GReX (n2 x p),  B = b o (I_beta 1' o U_beta)  gene effects (p x m)

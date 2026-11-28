@@ -170,5 +170,3 @@ should be adjusted for expression covariates (e.g. PEER factors) beforehand.
   Bhattacharya and Dunson (2011); `Omega = "full"` estimates it but is only
   weakly identified.
 * All hyperparameters are set through `fmgpt_priors()`.
-* The derivation of every full conditional, and the corrections relative to the
-  published supplement, are in `docs/derivations.md` of the source repository.

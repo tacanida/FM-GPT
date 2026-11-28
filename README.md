@@ -57,7 +57,6 @@ Covariates such as age, sex and genetic PCs can be passed through `covariates`. 
 |---|---|
 | [`tutorial/FMGPT_tutorial.Rmd`](tutorial/FMGPT_tutorial.Rmd) | **Start here.** Start-to-finish tutorial on a simulated EHR + TWAS study with known truth: univariate TWAS, fine-mapping, convergence, BFDR selection, interpreting the disease axes and gene effects, entry-by-entry recovery of the true loadings Λ and gene effects B, a comparison of every major setting (plug-in vs joint GReX, standardized vs raw truncation, `epsilon`, fixed vs adaptive factors, covariates, `Omega`, priors) and a replicate accuracy study. Rendered copies are in `tutorial/FMGPT_tutorial.html` and `tutorial/FMGPT_tutorial.pdf`. |
 | `vignette("fmgpt")` | Short walk-through: two-stage and joint GReX, PIPs and BFDR, factors and graphics. |
-| [`docs/derivations.md`](docs/derivations.md) | The model, every full conditional of the Gibbs sampler, and the corrections to the published supplement. |
 | [`NEWS.md`](NEWS.md) | Changes since version 0.1.0. |
 | [`example/run_fmgpt_example.R`](example/run_fmgpt_example.R) | Fits the bundled example dataset, `inst/extdata/fmgpt_example.rds`, and checks every output against the known truth. |
 

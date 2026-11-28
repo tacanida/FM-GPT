@@ -109,7 +109,7 @@ from the prior as in Bhattacharya and Dunson (2011). Every other new
 parameter is drawn from its prior in both cases. Prior draws can start a
 new factor in a quasi-separated mode for a binary trait (a huge loading
 with factor scores lined up with the 0/1 outcome), from which the Gibbs
-sampler rarely escapes; see \code{docs/derivations.md}, Step 12.}
+sampler rarely escapes.}
 
 \item{n_iter, burnin, thin}{Total iterations, burn-in and thinning interval.}
 

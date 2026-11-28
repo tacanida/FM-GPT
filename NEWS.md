@@ -20,7 +20,7 @@
 * New joint move of (r_k, mu_k) along mu_k + log r_k = const for count
   phenotypes (slice sampling, no tuning). The dispersion and the intercept of
   a count phenotype used to mix very slowly (lag-1 autocorrelation of r_k
-  above 0.99). See `docs/derivations.md`, Step 1.
+  above 0.99).
 * Results for a given seed change for models with count phenotypes. Models
   with only continuous and binary phenotypes consume the random-number stream
   as before.
@@ -61,7 +61,7 @@
 * `simulate_fmgpt()` with controlled expression and factor heritability.
 * All hyperparameters exposed through `fmgpt_priors()`.
 
-## Sampler corrections (see docs/derivations.md)
+## Sampler corrections
 
 * Exact conditional for b_j with a non-diagonal Omega (cross-factor covariance).
 * Sequential (Gibbs) sweeps for b_j and for the multiplicative gamma process.
@@ -92,7 +92,7 @@
   could start a factor in a quasi-separated mode for a binary trait, with
   loadings of 20–170 on the logit scale and unreliable B Λ'. The old behaviour
   is `truncation = "raw", min_loadings = 1, add_init = "prior"`. See
-  `docs/derivations.md`, Step 12, and `example/epsilon_sensitivity.R`.
+  `example/epsilon_sensitivity.R`.
 * With the new defaults the truncation level m stays close to the effective
   number of factors, so fits are somewhat faster.
 * New draws `fit$draws$Lambda_std` (standardized loadings) and

@@ -2,7 +2,7 @@
 #
 # Each function takes the sampler state `st` (a list), the prepared data `dat`
 # and the hyperparameters `pr`, and returns the updated state. Heavy kernels
-# live in src/fmgpt_kernels.cpp. Derivations: docs/derivations.md.
+# live in src/fmgpt_kernels.cpp.
 
 rinvgamma <- function(n, shape, rate) 1 / stats::rgamma(n, shape = shape, rate = rate)
 
@@ -16,7 +16,7 @@ compute_theta <- function(st, dat, include_u = TRUE) {
   th
 }
 
-# Step 1: negative binomial dispersion r_k (drawn before psi; see derivations).
+# Step 1: negative binomial dispersion r_k (drawn before psi).
 # (a) CRT draw of r_k given theta; (b) joint move of (r_k, mu_k) along the
 # ridge mu_k + log r_k = const, on which the two are nearly unidentified
 # separately. Both integrate psi out, so update_psi() must follow.
@@ -276,7 +276,7 @@ update_Omega <- function(st, dat, pr) {
 # value. With truncation = "standardized" the loadings are first put on the
 # latent-correlation scale (standardized_loadings()); truncation = "raw" and
 # min_loadings = 1 is the rule of BD (all |lambda_kl| < epsilon). This step only
-# changes the adaptation, not the target: see docs/derivations.md, Step 12.
+# changes the adaptation, not the target.
 adapt_factors <- function(st, dat, pr, epsilon, m_max, truncation = "standardized",
                           min_loadings = 2L, add_init = "zero") {
   L <- if (truncation == "standardized") standardized_loadings(st, dat) else st$Lambda

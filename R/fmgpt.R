@@ -110,7 +110,7 @@
 #'   parameter is drawn from its prior in both cases. Prior draws can start a
 #'   new factor in a quasi-separated mode for a binary trait (a huge loading
 #'   with factor scores lined up with the 0/1 outcome), from which the Gibbs
-#'   sampler rarely escapes; see `docs/derivations.md`, Step 12.
+#'   sampler rarely escapes.
 #' @param n_iter,burnin,thin Total iterations, burn-in and thinning interval.
 #' @param priors Hyperparameters, see [fmgpt_priors()].
 #' @param verbose Print progress (every 10 percent) if `TRUE`.
@@ -214,7 +214,7 @@ fmgpt <- function(Y, response_types, X_hat = NULL,
 }
 
 # One full Gibbs sweep at a fixed number of factors (steps 1-11 of
-# docs/derivations.md). The adaptive step on m is applied separately.
+# the manuscript). The adaptive step on m is applied separately.
 gibbs_sweep <- function(st, dat, pr) {
   st <- update_r(st, dat, pr)
   st <- update_psi(st, dat)
@@ -232,7 +232,7 @@ gibbs_sweep <- function(st, dat, pr) {
 # Warn when a binary phenotype's communality h_k^2 = Var(theta_k) /
 # (Var(theta_k) + pi^2/3) is near 1 in many draws. A factor then acts as a
 # per-person random effect for that trait, which one Bernoulli observation per
-# person cannot identify (quasi-separation; docs/derivations.md, Step 12).
+# person cannot identify (quasi-separation).
 # h^2 > 0.9 means sd(theta_k) > 5.4 on the logit scale, so the fitted
 # probabilities are pushed to 0 or 1.
 check_separation <- function(communality, dat, threshold = 0.9, prop = 0.1) {
