@@ -1,7 +1,7 @@
 ---
 title: "FM-GPT from start to finish"
 subtitle: "Fine-mapping TWAS signals across an EHR phenome, interpreting the results, and choosing the settings"
-author: "FMGPT package tutorial (version 0.2.0)"
+author: "FMGPT package tutorial (version `r packageVersion('FMGPT')`)"
 date: "`r format(Sys.Date(), '%B %d, %Y')`"
 output:
   html_document:
@@ -79,7 +79,7 @@ after editing the text takes seconds. Set `refit: true` (or delete `fits/`)
 after you change a model setting.
 :::
 
-```{r packages}
+```{r packages, warning = FALSE}
 library(FMGPT)    # remotes::install_github("tacanida/fm-gpt")
 library(glmnet)   # PrediXcan-style expression weights
 library(MASS)     # negative binomial GLM for the univariate TWAS of counts
@@ -1619,7 +1619,7 @@ dataset against `r round(agg$selected[agg$method != "FM-GPT (BFDR 0.1)"], 1)`
 for the TWAS. The PIP strip chart shows that the causal genes (A3, B6, C2 and
 C5) are near 1 in every replicate. Null genes mostly stay below 0.3, and every
 gene at the null locus D stays low. Now and then an LD neighbour of a causal
-gene (C7 or C8 here) reaches 0.4–0.65 in one replicate. Those genes are the
+gene (A2, C7 or C8 here) reaches 0.45–0.7 in one replicate. Those genes are the
 source of FM-GPT's few false discoveries, and they are why the BFDR, rather
 than a single PIP, is the unit of inference.
 

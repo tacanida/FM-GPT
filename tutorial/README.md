@@ -44,8 +44,8 @@ With tinytex older than 0.62, or the default "daily" build, the download can fai
 - **Cache.** Every fitted model is saved in `fits/`, so re-knitting after a
   text edit takes seconds. After you change a model setting in the code, set
   `refit = TRUE` or delete `fits/`.
-- **Runtime.** A first run takes about 15 minutes on 20+ cores (about 50
-  fits of roughly 90 s each). It takes longer on fewer cores; `n_reps = 0`
-  skips the replicate study.
+- **Runtime.** A first run takes about 5 minutes on 20+ cores (about 50
+  fits of roughly 35 s each, with FMGPT 0.3.0). It takes longer on fewer
+  cores; `n_reps = 0` skips the replicate study.
 - **Without RStudio.** Outside RStudio, rmarkdown needs pandoc on the `PATH`,
   or `RSTUDIO_PANDOC` pointing to RStudio's bundled copy.
