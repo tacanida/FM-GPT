@@ -16,9 +16,15 @@ vignette: >
 .callout p:last-child, .callouttip p:last-child, .calloutwarn p:last-child { margin-bottom: 0; }
 </style>
 
+<script type="text/x-mathjax-config">
+// Use MathJax's TeX web fonts: with locally installed STIX fonts, MathJax 2
+// shifts accents (hats, tildes, bars) over the following subscript.
+MathJax.Hub.Config({"HTML-CSS": {availableFonts: [], preferredFont: null, webFont: "TeX"}});
+</script>
+
 ```{r setup, include = FALSE}
 knitr::opts_chunk$set(collapse = TRUE, comment = "#>", fig.width = 7, fig.height = 4.5,
-                      fig.align = "center", dpi = 96, out.width = "100%", message = FALSE)
+                      fig.align = "center", dpi = 96, fig.retina = 2, out.width = "100%", message = FALSE)
 options(knitr.kable.NA = "–")
 ```
 
