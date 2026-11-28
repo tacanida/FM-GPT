@@ -219,7 +219,8 @@ The key question is *on what scale* loadings are compared with `epsilon`.
   for continuous, binary and count traits. $\lambda^{*2}_{kl}$ is the share of
   trait $k$'s latent variance carried by factor $l$, on the same scale for
   every type. So `epsilon = 0.1` means "explains less than 1% of the
-  variance" for a lab value, a diagnosis and a visit count alike.
+  variance" for a lab value, a diagnosis and a visit count alike (see
+  [what the cut-off means](#cutoff-meaning) below).
 
   Where the pieces come from: each phenotype is viewed as a latent continuous
   response $y^*_{ik} = \theta_{ik} + e_{ik}$, whose residual $e_{ik}$ has
@@ -275,6 +276,77 @@ therefore means a different amount of signal for every trait type. A raw
 loading but `r round(100 * 0.5 / raw_l[["crp"]])`% of CRP's, and
 `r round(100 * 0.5 / raw_l[["prescriptions"]])`% of the true loading of
 prescriptions.
+
+## What `epsilon` means on the standardized scale {#cutoff-meaning}
+
+**Why 1% and not 10%.** $\lambda^*_{kl}$ is a *correlation*: the correlation
+between factor $l$ and trait $k$'s latent response $y^*_k$. (Exactly so when
+the factors are uncorrelated: the formula uses each factor's own variance and
+ignores any correlation between factors induced by shared genes or
+covariates; their residuals are uncorrelated when $\Omega = I$.) A share of variance is a squared correlation, so
+the cut-off is on $|\lambda^*_{kl}|$ but the variance it stands for is
+$\epsilon^2$:
+
+| `epsilon` | loading counts if factor $l$ explains at least … of trait $k$'s latent variance |
+|---|---|
+| 0.05 | 0.25% |
+| 0.1 (default) | 1% |
+| 0.2 | 4% |
+| 0.3 | 9% |
+| $\sqrt{0.1} \approx 0.32$ | 10% |
+
+**What the rule then does.** At each adaptive step, a column $l$ is kept
+only if at least `min_loadings` (default 2) phenotypes each have
+$|\lambda^*_{kl}| \ge \epsilon$. With the defaults, an axis survives if it
+explains at least 1% of the latent variance of at least two phenotypes. This
+is deliberately lenient: the truncation step only removes columns that are
+effectively empty. It does not decide how many axes to interpret; that is
+the 5% rule on the eigen-shares of $E[\Lambda\Lambda^\top]$ (vignette 4), a
+different quantity (the share of the *total* factor variance across all
+phenotypes, not a per-phenotype share). Weak but real columns are also
+shrunk by the multiplicative gamma process prior, so a low `epsilon` costs
+little.
+
+**Latent variance, not observed variance.** For a binary trait the latent
+variance includes the logistic residual $\pi^2/3 \approx 3.3$, so "1% of the
+latent variance" is not 1% of the variance of the 0/1 outcome. It is easiest
+to translate the cut-off back to a raw loading. For a trait that loads on
+factor $l$ only, with everything else in the latent variance collected in
+$R_k$ (here $R_k = v_k$),
+$$\lambda^{*2} = \frac{\lambda^2 \text{Var}(F_l)}{\lambda^2 \text{Var}(F_l) + R_k}
+\quad\Longleftrightarrow\quad
+|\lambda| = \epsilon \sqrt{\frac{R_k}{\text{Var}(F_l)\,(1 - \epsilon^2)}} .$$
+For the single-axis traits of the example (raw loadings on the model scale:
+SD units for continuous traits, logit for binary and count traits):
+
+```{r cutoff-raw}
+cut_raw <- function(eps) {                 # raw loading with |lambda*| = eps
+  l <- apply(Lr[one_axis, , drop = FALSE] != 0, 1, which)   # the trait's axis
+  r <- eps * sqrt(v[one_axis] / (apply(Ft, 2, var)[l] * (1 - eps^2)))
+  r * (ehr$truth$Lambda_model / ifelse(Lr == 0, 1, Lr))[cbind(which(one_axis), l)]
+}
+cr <- sapply(c(`epsilon = 0.05` = 0.05, `epsilon = 0.1` = 0.1, `epsilon = 0.3` = 0.3), cut_raw)
+tab(data.frame(type = types[one_axis], cr, `true raw loading` = raw_l,
+               `OR per SD of factor at epsilon = 0.1` = ifelse(types[one_axis] == "continuous", NA,
+                                                               exp(cr[, "epsilon = 0.1"])),
+               row.names = colnames(Y)[one_axis], check.names = FALSE),
+    digits = 2, caption = "Raw loading at which the standardized loading equals epsilon, by trait")
+```
+
+```{r cutoff-numbers, include = FALSE}
+or_rng <- rng(exp(cr[types[one_axis] == "binary", "epsilon = 0.1"]))
+```
+
+With the default `epsilon = 0.1`, a factor counts for a binary trait here
+once its loading reaches about
+`r rng(cr[types[one_axis] == "binary", "epsilon = 0.1"])` on the logit scale:
+an odds ratio of `r or_rng` per SD of the factor. For a continuous trait the
+bar is `r rng(cr[types[one_axis] == "continuous", "epsilon = 0.1"])` SD per SD
+of the factor. The true loadings of the example are
+`r rng(raw_l / cr[, "epsilon = 0.1"], 1)` times their `epsilon = 0.1`
+threshold and `r rng(raw_l / cr[, "epsilon = 0.3"], 1)` times their
+`epsilon = 0.3` threshold (9% of the latent variance), so both cut-offs keep
+the two true axes; the comparison below confirms it.
 
 ## `min_loadings` and `add_init`
 
