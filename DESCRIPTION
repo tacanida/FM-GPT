@@ -1,24 +1,43 @@
 Package: FMGPT
 Type: Package
-Title: FM-GPT
-Version: 0.1.0
-Author: Travis Canida
-Maintainer: Travis Canida <tacanida@umd.edu>
-Description: Provides R functions to implement the FM-GPT Method
-License: What license is it under?
+Title: Bayesian Fine Mapping for Phenome-Wide Transcriptome-Wide Association Studies
+Version: 0.2.0
+Authors@R: c(
+    person("Travis", "Canida", email = "tacanida@umd.edu", role = c("aut", "cre")),
+    person("Zhenyao", "Ye", role = "aut"),
+    person("Tianzhou", "Ma", role = "aut"))
+Description: Implements FM-GPT (Fine-Mapping of causal Genes for Phenome-wide
+    Transcriptome-wide association studies; Canida et al., 2026,
+    <doi:10.1371/journal.pgen.1012126>). FM-GPT links genetically regulated
+    gene expression (GReX) to latent phenotype factors with gene- and
+    factor-level indicator selection priors, uses a multiplicative gamma
+    process shrinkage prior on the factor loadings (Bhattacharya and Dunson,
+    2011, <doi:10.1093/biomet/asr013>), and accommodates continuous, binary
+    and count phenotypes through Polya-Gamma data augmentation. GReX can be
+    supplied directly or estimated jointly from an eQTL reference panel.
+License: GPL-3
+URL: https://github.com/tacanida/fm-gpt
+BugReports: https://github.com/tacanida/fm-gpt/issues
 Encoding: UTF-8
-LazyData: true
-Depends: Rcpp (>= 1.0.13),
-    RcppArmadillo,
-    RcppEigen,
+Depends: R (>= 4.0.0)
+Imports:
+    graphics,
+    grDevices,
+    Rcpp (>= 1.0.13),
     pg,
-    MASS,
-    truncnorm,
-    mvnfast,
-    LaplacesDemon,
-    mvtnorm,
-    BoomSpikeSlab
-LinkingTo: Rcpp,
-    RcppArmadillo,
-    RcppEigen
-RoxygenNote: 7.3.1
+    stats,
+    utils
+LinkingTo:
+    Rcpp,
+    RcppArmadillo
+Suggests:
+    testthat (>= 3.0.0),
+    coda,
+    knitr,
+    rmarkdown,
+    pROC,
+    glmnet
+VignetteBuilder: knitr
+Config/testthat/edition: 3
+Roxygen: list(markdown = TRUE)
+RoxygenNote: 7.3.3

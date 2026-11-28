@@ -1,0 +1,174 @@
+---
+title: "Fine mapping with FM-GPT"
+output: rmarkdown::html_vignette
+vignette: >
+  %\VignetteIndexEntry{Fine mapping with FM-GPT}
+  %\VignetteEngine{knitr::rmarkdown}
+  %\VignetteEncoding{UTF-8}
+---
+
+```{r, include = FALSE}
+knitr::opts_chunk$set(collapse = TRUE, comment = "#>")
+set.seed(1423)
+```
+
+FM-GPT (Canida et al., 2026) prioritizes putatively causal genes for many,
+possibly mixed-type phenotypes at once. Within one genomic region it
+
+1. links the genetically regulated expression (GReX) of every gene to a few
+   latent phenotype factors, with gene- and gene-by-factor selection
+   (Equation 2 of the paper),
+2. links the factors to the phenotypes through sparse, shrunken loadings
+   (Equation 3, the multiplicative gamma process prior of Bhattacharya and
+   Dunson, 2011), and
+3. handles continuous, binary and count phenotypes through Pólya–Gamma data
+   augmentation (Equation 4).
+
+GReX can be supplied (plug-in mode) or estimated jointly from an eQTL
+reference panel (joint mode, Equation 1).
+
+```{r}
+library(FMGPT)
+```
+
+## Simulated data
+
+`simulate_fmgpt()` generates a reference panel and a GWAS sample. Here: one
+region with 10 genes and 10 cis-SNPs each, 10 phenotypes (4 continuous,
+3 binary, 3 counts) driven by 2 factors, and 2 causal genes.
+
+```{r}
+sim <- simulate_fmgpt(n1 = 200, n2 = 1500, n_regions = 1, genes_per_region = 10,
+                      snps_per_gene = 10, q = 10,
+                      response_types = rep(c("continuous", "binary", "count"), c(4, 3, 3)),
+                      m = 2, n_causal_per_region = 2, h2_expr = 0.2, h2_factor = 0.15,
+                      n_covariates = 2)
+which(sim$causal)
+head(sim$Y, 3)
+```
+
+## Plug-in mode: pre-computed GReX
+
+Typical GReX come from pre-trained weights (e.g. PredictDB / PrediXcan). Here we
+impute them with FM-GPT's own Bayesian spike-and-slab fit of Equation 1 on the
+reference panel ("two-stage" analysis):
+
+```{r}
+w <- fit_grex_weights(sim$Z_ref, sim$X_ref, sim$snp_gene, Z_gwas = sim$Z_gwas,
+                      n_iter = 1000, burnin = 500)
+round(diag(cor(w$X_hat, sim$grex_gwas)), 2)  # imputation accuracy
+```
+
+```{r}
+fit <- fmgpt(sim$Y, sim$response_types, X_hat = w$X_hat,
+             covariates = sim$covariates, n_iter = 1500, burnin = 500)
+fit
+```
+
+Covariates (age, sex, genetic PCs, ...) enter the factor equation by default
+(`covariate_level = "factor"`), so gene effects are covariate-adjusted effects
+on the factors; use `covariate_level = "trait"` for covariates with strong
+trait-specific effects. They are never subject to selection.
+
+### Gene prioritization
+
+The gene PIP is the posterior probability that the gene affects at least one
+factor. Pool PIPs across all regions and select genes with the Bayesian FDR:
+
+```{r}
+p <- pip(fit)
+round(p, 3)
+thr <- bfdr(p, alpha = 0.1)
+names(p)[p >= thr]
+summary(fit)
+```
+
+### How many factors?
+
+The truncation level `m` (`fit$draws$m`) is the number of columns the sampler
+carries. A column is dropped when fewer than two of its standardized loadings
+reach `epsilon` (see `?fmgpt`), so `m` stays close to the number of factors
+that matter, but it can still include a weak or newly added column. The share
+of loading variance per eigen-direction of the posterior mean of
+\(\Lambda\Lambda^\top\) is the better guide to how many factors matter.
+
+```{r, fig.width = 8, fig.height = 3.5}
+plot_factors(fit)
+```
+
+### Convergence
+
+`plot_trace()` shows the retained draws of the number of factors, the
+gene-effect hyperparameters, phenotype-level parameters, the two largest
+gene-to-phenotype effects \(B\Lambda^\top\) (rotation invariant, so their
+traces are meaningful) and the running gene PIPs. Running PIPs that have
+levelled off indicate that gene selection has converged.
+
+```{r, fig.width = 9, fig.height = 8}
+plot_trace(fit)
+```
+
+### Effects on the phenotypes
+
+`gene_trait_effects()` and `covariate_trait_effects()` summarise the effect of
+each gene (or covariate) on each phenotype's linear predictor, transmitted
+through the factors. `plot_effects()` draws them as heatmaps; `*` marks a 95%
+credible interval that excludes zero.
+
+```{r, fig.width = 8, fig.height = 4}
+plot_effects(fit, genes = which(sim$causal | pip(fit) > 0.2))
+```
+
+### Factors, loadings and paths
+
+The factors themselves are identified only up to rotation, and their number
+changes during sampling. `align_factors()` rotates every draw onto a common
+(varimax) reference so that loadings \(\Lambda\) and gene effects \(B\) can be
+summarised per factor. `plot_paths()` draws the genes selected at Bayesian FDR
+0.1, the aligned factors and the phenotypes, keeping only the edges whose
+credible interval excludes zero; `plot_loadings()` shows the aligned matrices.
+
+```{r, fig.width = 8, fig.height = 5}
+af <- align_factors(fit)
+af
+plot_paths(fit, aligned = af)
+plot_loadings(fit, aligned = af, which = c("Lambda", "B"))
+```
+
+`fmgpt_loadings()` instead applies the paper's post-hoc unit scaling to each
+stored column without rotation.
+
+## Joint mode: estimating GReX with the reference panel
+
+In joint mode the cis-SNP weights are sampled together with the rest of the
+model, so they are informed by the reference panel *and* by the GWAS
+phenotypes, and GReX uncertainty propagates into the PIPs.
+
+```{r}
+fit_joint <- fmgpt(sim$Y, sim$response_types,
+                   Z_ref = sim$Z_ref, X_ref = sim$X_ref, Z_gwas = sim$Z_gwas,
+                   snp_gene = sim$snp_gene, covariates = sim$covariates,
+                   n_iter = 1500, burnin = 500)
+round(pip(fit_joint), 3)
+round(diag(cor(fit_joint$X_hat, sim$grex_gwas)), 2)
+```
+
+Columns of `Z_ref`/`Z_gwas` are (gene, SNP) pairs: a SNP that is cis to two
+genes appears twice, once for each gene in `snp_gene`. Expression in `X_ref`
+should be adjusted for expression covariates (e.g. PEER factors) beforehand.
+
+## Practical notes
+
+* Fit one region at a time and pool the PIPs before applying `bfdr()`.
+* Continuous phenotypes are standardized internally; loadings for discrete
+  phenotypes are on the logit scale.
+* `epsilon` (default 0.1) controls when a factor is dropped: when fewer than
+  `min_loadings` (default 2) of its standardized loadings reach `epsilon`.
+  `epsilon^2` is a share of a trait's latent variance, so the same value works
+  for every trait type.
+* `Omega = "identity"` (default) fixes the factor residual covariance as in
+  Bhattacharya and Dunson (2011); `Omega = "full"` estimates it but is only
+  weakly identified.
+* All hyperparameters are set through `fmgpt_priors()`.
+* The derivation of every full conditional, and the corrections relative to the
+  published supplement, are in `docs/derivations.md` of the source repository.

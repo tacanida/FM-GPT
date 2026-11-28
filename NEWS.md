@@ -1,0 +1,83 @@
+# FMGPT 0.2.0
+
+## Breaking changes
+
+* New main function `fmgpt()` with argument names following the manuscript
+  (`X_hat`, `n_iter`, `m_fixed`, ...). `FMGPT()` and `twas_pip()` remain as
+  deprecated wrappers.
+* Loadings are stored as q x m (manuscript orientation). Draws are in
+  `fit$draws`; use `pip()`, `fmgpt_loadings()` and `summary()`.
+* The group-level indicator (`group`) and the eQTL-informed prior on pi_1 (`A`)
+  were removed; they were not part of the published model.
+
+## New features
+
+* Joint mode: estimate the cis-SNP weights (Equation 1) jointly with the
+  factor model from an eQTL reference panel (`Z_ref`, `X_ref`, `Z_gwas`,
+  `snp_gene`).
+* `fit_grex_weights()` for two-stage GReX imputation.
+* Phenotype intercepts; covariates at the factor or trait level.
+* `Omega = c("identity", "full")`; `count_overdispersion`.
+* `gene_trait_effects()`: rotation-invariant gene-by-phenotype effects (B Lambda').
+* `covariate_trait_effects()`: covariate-by-phenotype effects.
+* `align_factors()`: aligns the factors across draws (Procrustes rotation onto a
+  varimax reference built from E[Lambda Lambda']) for per-factor summaries of
+  Lambda, B and alpha with credible intervals.
+* Graphics: `plot_trace()` (including traces of B Lambda' and running gene
+  PIPs), `plot_running_pip()`, `plot_pip()` (with the BFDR cut-off),
+  `plot_factors()` (posterior of m and effective factors), `plot_effects()`
+  (heatmaps), `plot_loadings()` (aligned loadings and gene effects),
+  `plot_paths()` (gene -> factor -> phenotype diagram restricted to selected
+  genes and credible edges) and a `plot()` method.
+* Example dataset with a known truth (`inst/extdata/fmgpt_example.rds`) and
+  `example/run_fmgpt_example.R`.
+* `simulate_fmgpt()` with controlled expression and factor heritability.
+* `inst/sim/compare_methods.R` and `inst/sim/compare_methods.Rmd`: a
+  simulation comparing FM-GPT with mvSuSIE and GIFT (gene ranking, power, FDR
+  and run time) on continuous and mixed-type phenotypes.
+* All hyperparameters exposed through `fmgpt_priors()`.
+
+## Sampler corrections (see docs/derivations.md)
+
+* Exact conditional for b_j with a non-diagonal Omega (cross-factor covariance).
+* Sequential (Gibbs) sweeps for b_j and for the multiplicative gamma process.
+* s^2 and Omega updates use all b_j and only active factors.
+* r_k drawn before the Pólya–Gamma weights; continuous residual variance
+  estimated directly; indicator probabilities on the log-odds scale.
+* Adaptive truncation drops the redundant factors themselves and draws new
+  factors from the prior.
+* No per-iteration re-centring of the factor scores.
+* All random numbers come from R's RNG (`set.seed()` reproducibility).
+
+## Performance
+
+* Gene-effect and indicator updates use sufficient statistics; faster
+  Pólya–Gamma sampling for count phenotypes; no per-iteration printing.
+  About 14x faster than 0.1.0 on the tutorial example.
+
+## Adaptive truncation (choice of the number of factors)
+
+* `fmgpt()` gains `truncation = c("standardized", "raw")`, `min_loadings = 2`
+  and `add_init = c("zero", "prior")`. A factor is now dropped when fewer than
+  two of its *standardized* loadings
+  λ*_kl = λ_kl sd(F_l) / sqrt(Σ_h λ_kh² Var F_h + v_k) reach `epsilon`. Here
+  v_k = τ²_k, π²/3 (binary) or trigamma(1/(1/ȳ_k + 1/r_k)) (count), so `epsilon`
+  means the same on every trait type: epsilon² is a share of latent variance.
+  `epsilon` must now lie in (0, 1) unless `truncation = "raw"`.
+* Added factors start with zero loadings instead of a prior draw. Prior draws
+  could start a factor in a quasi-separated mode for a binary trait, with
+  loadings of 20–170 on the logit scale and unreliable B Λ'. The old behaviour
+  is `truncation = "raw", min_loadings = 1, add_init = "prior"`. See
+  `docs/derivations.md`, Step 12, and `example/epsilon_sensitivity.R`.
+* With the new defaults the truncation level m stays close to the effective
+  number of factors, so fits are somewhat faster.
+* New draws `fit$draws$Lambda_std` (standardized loadings) and
+  `fit$draws$communality` (latent-scale h² of each trait). `fmgpt()` warns of
+  possible quasi-separation when a binary trait's communality exceeds 0.9 in
+  more than 10% of draws.
+* `fmgpt_priors(nu_discrete = )`: optional lighter-tailed local shrinkage for
+  the loadings of binary and count traits (default unchanged).
+* Draws are stored before the adaptive step, so a stored draw never contains a
+  factor added at that iteration and not yet updated.
+* `m_init` or `m_fixed` larger than the number of phenotypes no longer fails at
+  initialisation.

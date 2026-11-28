@@ -1,615 +1,505 @@
-
-update_Omega5 <- function(eta, Lambda, U, n, Q, response_types, Y, r) {
-  omat <- matrix(NA, n, Q)
-  theta <- eta %*% Lambda + U
-  for(q in 1:Q) {
-    if(response_types[q,drop = FALSE] == "continuous") {
-      omat[,q] <- 1
-    } else if(response_types[q,drop = FALSE] == "binary") {
-      omat[,q] <- pg::rpg_hybrid(rep(1,n), theta[,q,drop = FALSE])
-    } else {
-      omat[,q] <- pg::rpg_hybrid(Y[,q,drop = FALSE]+r[q,drop = FALSE], theta[,q,drop = FALSE])
-    }
-  }
-  return(omat)
-}
-
-update_Z <- function(Omega, response_types, Y, r, n, Q) {
-  zmat <- matrix(NA, n, Q)
-  for(q in 1:Q) {
-    if(response_types[q,drop = FALSE] == "continuous") {
-      zmat[,q] <- Y[,q,drop = FALSE]
-    } else if(response_types[q,drop = FALSE] == "binary") {
-      zmat[,q] <- (Y[,q,drop = FALSE] - 1/2) / Omega[,q,drop = FALSE]
-    } else {
-      zmat[,q] <- (Y[,q,drop = FALSE] - (Y[,q,drop = FALSE] + r[q,drop = FALSE])/2) / Omega[,q,drop = FALSE]
-    }
-  }
-  return(zmat)
-}
-
-
-update_a1 <- function(a1_cur,delta1){
-  a1_new <- rtruncnorm(1,a=1,b=Inf,mean=a1_cur,sd=1)
-  calc1 <- (sum(dgamma(x = delta1, shape = a1_new, rate = 1, log = TRUE))+dgamma(x = a1_new, shape = 2, rate = 1, log = TRUE)) - (sum(dgamma(x = delta1, shape = a1_cur, rate = 1, log = TRUE)) + dgamma(x = a1_cur, shape = 2, rate = 1, log = TRUE))
-  calc2 <- log(dtruncnorm(x = a1_cur, a = 1, b = Inf, mean = a1_new, sd = 1)) - log(dtruncnorm(a1_new, a = 1, b = Inf, mean = a1_cur, sd = 1))
-  acceptance_prob <- min(1, exp(calc1 + calc2))
-  if(is.na(acceptance_prob)) {
-    return(a1_cur)
-  } else {
-    sample(c(a1_new, a1_cur), 1, prob = c(acceptance_prob, 1 - acceptance_prob))
-  }
-}
-
-
-update_a2 <- function(a2_cur,deltah){
-  a2_new <- rtruncnorm(1,a=1,b=Inf,mean=a2_cur,sd=1)
-  calc1 <- (sum(dgamma(x = deltah, shape = a2_new, rate = 1, log = TRUE))+dgamma(x = a2_new, shape = 2, rate = 1, log = TRUE)) - (sum(dgamma(x = deltah, shape = a2_cur, rate = 1, log = TRUE)) + dgamma(x = a2_cur, shape = 2, rate = 1, log = TRUE))
-  calc2 <- log(dtruncnorm(x = a2_cur, a = 1, b = Inf, mean = a2_new, sd = 1)) - log(dtruncnorm(a2_new, a = 1, b = Inf, mean = a2_cur, sd = 1))
-  acceptance_prob <- min(1, exp(calc1 + calc2))
-  if(is.na(acceptance_prob)) {
-    return(a2_cur)
-  } else {
-    sample(c(a2_new, a2_cur), 1, prob = c(acceptance_prob, 1 - acceptance_prob))
-  }
-}
-
-update_phi <- function(v, tauh, Lambda, p, Q) {
-  pmat <- matrix(NA, p, Q)
-  for(k in 1:p) {
-    for(q in 1:Q) {
-      pmat[k,q] <- rgamma(n = 1, shape = (v+1)/2, rate = (v+tauh[k]*Lambda[k,q,drop = FALSE]^2)/2)
-    }
-  }
-  return(pmat)
-}
-
-update_phijh <- function(v,tauh,lambdajh){
-  return(rgamma(n=1,
-                shape=(v+1)/2,
-                rate=(v+tauh*lambdajh^2)/2))
-}
-
-update_delta1 <- function(a1,Q,p,tau1l,phi,Lambda){
-  return(rgamma(n=1,
-                shape=a1+Q*p/2,
-                rate=1+0.5*sum(tau1l*rowSums(phi*Lambda^2))))
-}
-
-
-update_deltah <- function(a2, Q, p, h, phi, Lambda, delta) {
-  tauvec <- numeric(length(h:p))
-  counter <- 1
-  for(l in h:p) {
-    tauvec[counter] <- taulh(delta, l, h)
-    counter <- counter + 1
-  }
-  return(rgamma(n = 1,
-                shape = a2 + Q/2*(p-h+1), rate = 1 + 1/2 * sum(tauvec * rowSums(phi[h:p,,drop = FALSE] * Lambda[h:p,,drop = FALSE]^2))))
-}
-
-update_lambda <- function(Omega, eta, Z, U, phi, delta1, deltah, p, Q) {
-  lmat <- matrix(NA, p, Q)
-  for(q in 1:Q) {
-    if(p == 1) {
-      invDq <- (diag(phi[1:p,q,drop = FALSE]*cumprod(c(delta1))))
-    } else {
-      invDq <- (diag(c(phi[1:p,q,drop = FALSE]*cumprod(c(delta1,deltah[1:(p-1),drop = FALSE])))))
-    }
-    V <- solve(invDq + eigenMapMatMult(t(eta), (eta * Omega[,q]))) #p x p
-    M <- eigenMapMatMult(V, eigenMapMatMult(t(eta * Omega[,q]), (Z[,q,drop = FALSE] - U[,q,drop = FALSE])))
-    lmat[,q] <- mvnfast::rmvn(n = 1, mu = M, sigma = V)
-  }
-  return(lmat)
-}
-
-update_sigma2 <- function(a_sigma, b_sigma, n, U, Q) {
-  s2mat <- numeric(Q)
-  for(q in 1:Q) {
-    s2mat[q] <- LaplacesDemon::rinvgamma(n = 1, a_sigma + n / 2, b_sigma + sum(U[,q,drop = FALSE]^2)/2)
-  }
-  return(s2mat)
-}
-
-taulh <- function(delta, l, h) {
-  tau <- prod(delta[1:l])
-  if(h <= l) {
-    tau <- tau / delta[h]
-  }
-  return(tau)
-}
-
-
-b_update <- function(X, Y, Z, beta, bsigma, Sigma, XtX, XtY) {
-  tmp_b <- matrix(nrow = ncol(X), ncol = ncol(Y))
-  for(colx in 1:ncol(X)) {
-    if(all(Z[colx,,drop = FALSE] == 0)) {
-      m_gj <- rep(0, ncol(Y))
-      sig_gj <- (bsigma * Sigma)
-    } else {
-      m_gj <- as.numeric(solve(XtX[colx,colx,drop = FALSE] + 1/bsigma)) * (as.numeric(X[,colx,drop = FALSE]) %*% (Y - eigenMapMatMult(X[,-colx,drop = FALSE], beta[-colx,,drop = FALSE])))
-      m_gj <- Z[colx,,drop = FALSE] * m_gj
-      ZZt <- Z[colx,] %*% t(Z[colx,])
-      sig_gj <- (ZZt) * (as.numeric(solve(XtX[colx,colx] + (1/bsigma)))) * Sigma + (1 - ZZt) * (bsigma * Sigma)
-      sig_gj[which(Z[colx,,drop = FALSE]==1),which(Z[colx,,drop = FALSE]!=1)] <- sqrt((1/bsigma)  * as.numeric(solve(XtX[colx,colx,drop = FALSE] + 1/bsigma))) * (bsigma * Sigma)[which(Z[colx,,drop = FALSE]==1),which(Z[colx,,drop = FALSE]!=1),drop = FALSE]
-      sig_gj[which(Z[colx,,drop = FALSE]!=1),which(Z[colx,,drop = FALSE]==1)] <- sqrt((1/bsigma)  * as.numeric(solve(XtX[colx,colx,drop = FALSE] + 1/bsigma))) * (bsigma * Sigma)[which(Z[colx,,drop = FALSE]!=1),which(Z[colx,,drop = FALSE]==1),drop = FALSE]
-    }
-    tmp_b[colx,] <- mvnfast::rmvn(n = 1, mu = m_gj, sigma = sig_gj)
-  }
-  return(tmp_b)
-}
-
-bsigma_update <- function(X, Y, b, beta, Sigma, Z, t1, t2) {
-  return(LaplacesDemon::rinvgamma(n = 1, shape = t1 + 0.5 * (sum(rowSums(Z))), scale = t2 + 0.5 * sum(eigenMapMatMult(beta, solve(Sigma)) * beta)))
-}
-
-gpi_update <- function(alpha) {
-  return(rbeta(n = 1, shape1 = 1 + sum(alpha), shape2 = 1 + sum(1-alpha)))
-}
-
-chi_update <- function(gamma, AMAT, a) {
-  mu <- c(AMAT %*% a)
-  potential_chis <- rnorm(length(gamma), mu, sd = 1)
-  return(ifelse(gamma == 0, -abs(potential_chis), abs(potential_chis)))
-}
-
-a_update <- function(AMAT, chi) {
-  return(c(MASS::mvrnorm(n = 1, mu = solve(eigenMapMatMult(t(AMAT), AMAT) + diag(2) * (1/10)) %*% (eigenMapMatMult(t(AMAT), chi) + (diag(2) * (1/10)) %*% c(0,0)), Sigma = solve(eigenMapMatMult(t(AMAT), AMAT) + diag(2) * (1/10)))))
-}
-
-spi_update <- function(AMAT, a) {
-  return(pnorm(0, mean = eigenMapMatMult(AMAT, a), sd = 1, lower.tail = FALSE))
-}
-
-tpi_update <- function(omega) {
-  return(rbeta(n = 1, shape1 = 1 + sum(omega), shape2 = 1 + sum(1-omega)))
-}
-
-
-alpha_update <- function(X, Y, b, group, pi0, alpha, gamma, omega, Sigma) {
-  gunique <- unique(group)
-  gmat <- matrix(rep(gamma, ncol(Y)), nrow = ncol(X), ncol(Y), byrow = FALSE)
-  omat <- matrix(omega, ncol = ncol(Y), byrow = FALSE)
-  SSigma <- solve(Sigma)
-  for(g in 1:length(gunique)) {
-    if(g %in% which(table(group)==1)) {
-      alpha[g] <- 1
-    } else {
-      amat <- matrix(rep(rep(alpha, times = table(group)), ncol(Y)), nrow = ncol(X), ncol = ncol(Y), byrow = FALSE)
-      gg <- which(group == g)
-      amatg <- 0 * amat
-      amatg[gg,] <- 1
-      amatng <- amat
-      amatng[gg,] <- 0
-      Zg <- amatg * gmat * omat
-      Zng <- amatng * gmat * omat
-      Yng <- Y - eigenMapMatMult(X, (Zng * b))
-      Bg <- Zg * b
-      XB <- eigenMapMatMult(X, Bg)
-      calc1 <- (-0.5) * sum(eigenMapMatMult(Yng - XB, SSigma) * (Yng - XB))
-      calc2 <- (-0.5) * sum(eigenMapMatMult(Yng, SSigma) * (Yng))
-      prob <- pi0 / (pi0 + (1-pi0) * exp(calc2 - calc1))
-      alpha[g] <- rbinom(1, 1, prob)
-    }
-  }
-  return(alpha)
-}
-
-gamma_update <- function(X, Y, b, group, pi1, alpha, gamma, omega, Sigma) {
-  amat <- matrix(rep(rep(alpha, times = table(group)), ncol(Y)), nrow = ncol(X), ncol = ncol(Y), byrow = FALSE)
-  omat <- matrix(omega, ncol = ncol(Y), byrow = FALSE)
-  SSigma <- solve(Sigma)
-  for(xcol in 1:ncol(X)) {
-    gmat <- matrix(rep(gamma, ncol(Y)), nrow = ncol(X), ncol(Y), byrow = FALSE)
-    gmats <- gmat * 0
-    gmats[xcol,] <- 1
-    gmatns <- gmat
-    gmatns[xcol,] <- 0
-    Zs <- amat * gmats * omat
-    Zns <- amat * gmatns * omat
-    Yns <- Y - eigenMapMatMult(X, (Zns * b))
-    Bs <- Zs * b
-    XB <- eigenMapMatMult(X, Bs)
-    calc1 <- (-0.5) * sum(eigenMapMatMult(Yns - XB, SSigma) * (Yns - XB))
-    calc2 <- (-0.5) * sum(eigenMapMatMult(Yns, SSigma) * (Yns))
-    prob <- pi1[xcol,drop = FALSE] / (pi1[xcol,drop = FALSE] + (1-pi1[xcol,drop = FALSE]) * exp(calc2 - calc1))
-    gamma[xcol] <- rbinom(1, 1, prob)
-  }
-  return(gamma)
-}
-
-
-omega_update <- function(X, Y, b, group, pi2, alpha, gamma, omega, Sigma) {
-  amat <- matrix(rep(rep(alpha, times = table(group)), ncol(Y)), nrow = ncol(X), ncol = ncol(Y), byrow = FALSE)
-  gmat <- matrix(rep(gamma, ncol(Y)), nrow = ncol(X), ncol(Y), byrow = FALSE)
-  SSigma <- solve(Sigma)
-  tracker <- 1
-  for(ycol in 1:ncol(Y)) {
-    for(xcol in 1:ncol(X)) {
-      omat <- matrix(omega, ncol = ncol(Y), byrow = FALSE)
-      omatt <-  0 * omat
-      omatt[xcol,ycol] <- 1
-      omatnt <- omat
-      omatnt[xcol,ycol] <- 0
-      Zt <- amat * gmat * omatt
-      Znt <- amat * gmat * omatnt
-      Ynt <- Y - eigenMapMatMult(X, (Znt * b))
-      Bt <- Zt * b
-      XB <- eigenMapMatMult(X, Bt)
-      calc1 <- (-0.5) * sum(eigenMapMatMult(Ynt - XB, SSigma) * (Ynt - XB))
-      calc2 <- (-0.5) * sum(eigenMapMatMult(Ynt, SSigma) * Ynt)
-      prob <- pi2 / (pi2 + (1-pi2) * exp(calc2 - calc1))
-      omega[tracker] <- rbinom(1,1, prob)
-      tracker <- tracker + 1
-    }
-  }
-  return(omega)
-}
-
-Z_update <- function(X, Y, group, alpha, gamma, omega) {
-  amat <- matrix(rep(rep(alpha, times = table(group)), ncol(Y)), nrow = ncol(X), ncol = ncol(Y), byrow = FALSE)
-  gmat <- matrix(rep(gamma, ncol(Y)), nrow = ncol(X), ncol(Y), byrow = FALSE)
-  omat <- matrix(omega, ncol = ncol(Y), byrow = FALSE)
-  return(amat * gmat * omat)
-}
-
-beta_update <- function(b, Z) {
-  return(Z * b)
-}
-
-
-Sigma_update <- function(X, Y, b, beta, Sigma, Z, bsigma) {
-  idx <- which(rowSums(Z)!=0)
-  return(LaplacesDemon::rinvwishart(nu = length(idx) + ncol(Y) + nrow(Y), S = diag(ncol(Y)) + eigenMapMatMult(t(Y - eigenMapMatMult(X, beta)), (Y - eigenMapMatMult(X, beta))) + (1/bsigma) * eigenMapMatMult(t(beta), beta)))
-}
-
-update_t1_bak <- function(s2, tcur, t2) {
-  tstar <- rtruncnorm(n = 1, a = 0, b = Inf, mean = tcur, sd = 1)
-  num <- sum(LaplacesDemon::dinvgamma(x=s2,shape=tstar,scale=t2, log = TRUE))+LaplacesDemon::dinvgamma(x=tstar,shape=2,scale=1, log = TRUE)
-  denom <- sum(LaplacesDemon::dinvgamma(x=s2,shape=tcur,scale=t2, log = TRUE))+LaplacesDemon::dinvgamma(x=tcur,shape=2,scale=1, log = TRUE)
-  r <- min(1,exp(num-denom))
-  if(r>runif(1)) {
-    tnew <- tstar
-  } else {
-    tnew <- tcur
-  }
-  return(tnew)
-}
-
-update_t1 <- function(s2, tcur, t2){
-  tstar <- rtruncnorm(n = 1, a = 0, b = Inf, mean = tcur, sd = 1)
-  calc1 <- (sum(LaplacesDemon::dinvgamma(x = s2, shape = tstar, scale = t2, log = TRUE)) + LaplacesDemon::dinvgamma(x = tstar, shape = 2, scale = 1, log = TRUE)) - (sum(LaplacesDemon::dinvgamma(x = s2, shape = tcur, scale = t2, log = TRUE)) + LaplacesDemon::dinvgamma(x = tcur, shape = 2, scale = 1, log = TRUE))
-  calc2 <- log(dtruncnorm(x = tcur, a = 1, b = Inf, mean = tstar, sd = 1)) - log(dtruncnorm(tstar, a = 1, b = Inf, mean = tcur, sd = 1))
-  acceptance_prob <- min(1, exp(calc1 + calc2))
-  if(is.na(acceptance_prob)) {
-    return(tcur)
-  } else {
-    sample(c(tstar, tcur), 1, prob = c(acceptance_prob, 1 - acceptance_prob))
-  }
-}
-
-update_t2_bak <- function(s2, tcur, t1) {
-  tstar <- rtruncnorm(n = 1, a = 0, b = Inf, mean = tcur, sd = 1)
-  num <- sum(LaplacesDemon::dinvgamma(x=s2,shape=t1,scale=tstar, log = TRUE))+LaplacesDemon::dinvgamma(x=tstar,shape=2,scale=1, log = TRUE)
-  denom <- sum(LaplacesDemon::dinvgamma(x=s2,shape=t1,scale=tcur, log = TRUE))+LaplacesDemon::dinvgamma(x=tcur,shape=2,scale=1, log = TRUE)
-  r <- min(1,exp(num-denom))
-  if(r>runif(1)) {
-    tnew <- tstar
-  } else {
-    tnew <- tcur
-  }
-  return(tnew)
-}
-
-update_t2 <- function(s2, tcur, t1){
-  tstar <- rtruncnorm(n = 1, a = 0, b = Inf, mean = tcur, sd = 1)
-  calc1 <- (sum(LaplacesDemon::dinvgamma(x = s2, shape = t1, scale = tstar, log = TRUE)) + LaplacesDemon::dinvgamma(x = tstar, shape = 2, scale = 1, log = TRUE)) - (sum(LaplacesDemon::dinvgamma(x = s2, shape = t1, scale = tcur, log = TRUE)) + LaplacesDemon::dinvgamma(x = tcur, shape = 2, scale = 1, log = TRUE))
-  calc2 <- log(dtruncnorm(x = tcur, a = 1, b = Inf, mean = tstar, sd = 1)) - log(dtruncnorm(tstar, a = 1, b = Inf, mean = tcur, sd = 1))
-  acceptance_prob <- min(1, exp(calc1 + calc2))
-  if(is.na(acceptance_prob)) {
-    return(tcur)
-  } else {
-    sample(c(tstar, tcur), 1, prob = c(acceptance_prob, 1 - acceptance_prob))
-  }
-}
-
+#' FM-GPT: Bayesian fine mapping for phenome-wide TWAS
 #'
-#' FM-GPT Fine Mapping Function
+#' Fits the FM-GPT model of Canida et al. (2026) to one genomic region by Gibbs
+#' sampling. Latent phenotype factors are regressed on the genetically
+#' regulated expression (GReX) of the genes in the region, with gene-level and
+#' gene-by-factor indicator selection; the factors load onto possibly
+#' mixed-type phenotypes through a multiplicative gamma process shrinkage prior
+#' (Bhattacharya and Dunson, 2011) with an adaptively chosen number of factors.
 #'
-#'@param X Covariate matrix X
-#'@param Y Output matrix Y, possible containing mixed data types
-#'@param A Indicator for eQTL status of a SNP
-#'@param group Grouping indicator
-#'@param respones_types A vector indicating the variable types in Y
-#'@param epsilon A numeric giving the cutoff for loadings before a factor is dropped
-#'@param B The total number of iterations
-#'@param burnin The total number of burnin iterations
-#'@param thin The thinning parameter
-#'@param k_fix Fixed number of factors to use
-#'@param s2.fit Logical indicating whether s^2 should be estimated
-#'@param Sigma Logical indicating whether Sigma should be estimated
-#'@param scale.eta A logical indicating whether the factor scores should be mean centered
+#' @section Model:
+#' For individual \eqn{i} in the GWAS sample (\eqn{i = 1, \dots, n_2}),
+#' phenotype \eqn{k} (\eqn{k = 1, \dots, q}), gene \eqn{j} (\eqn{j = 1, \dots, p})
+#' and factor \eqn{l} (\eqn{l = 1, \dots, m}):
+#' \deqn{x_j = Z^R_j \gamma_j + \varepsilon_j \quad (1, \textrm{joint mode only})}
+#' \deqn{F_i = B^\top \hat{x}_i + \alpha^\top c_i + \epsilon_i, \quad \epsilon_i \sim N_m(0, \Omega) \quad (2)}
+#' \deqn{\tilde{y}_{ik} = \mu_k + \lambda_k^\top F_i + e_{ik}, \quad e_{ik} \sim N(0, 1/\psi_{ik}) \quad (3)}
+#' where \eqn{\tilde{y}_{ik}} is the observed value for continuous phenotypes
+#' (\eqn{\psi_{ik} = 1/\tau_k^2}) and the Polya-Gamma augmented response
+#' \eqn{(y_{ik} - \xi_{ik}/2)/\psi_{ik}} for binary (\eqn{\xi_{ik} = 1}) and
+#' negative binomial count (\eqn{\xi_{ik} = y_{ik} + r_k}) phenotypes (4).
+#' Gene effects are \eqn{\beta_{jl} = I^{(\beta)}_j U^{(\beta)}_{jl} b_{jl}} with
+#' \eqn{b_j \sim N_m(0, s^2 \Omega)}, \eqn{I^{(\beta)}_j \sim Ber(\pi^{(\beta)}_1)},
+#' \eqn{U^{(\beta)}_{jl} \sim Ber(\pi^{(\beta)}_2)}. Loadings follow
+#' \eqn{\lambda_{kl} \sim N(0, \phi_{kl}^{-1}\eta_l^{-1})},
+#' \eqn{\eta_l = \prod_{h \le l} \vartheta_h}.
 #'
-#'@return A list containing the kept iterations for the loading matrix, number of factors,
-#'beta, a1 and a2, sigma2, sigma_beta, count data parameter r, adjustment effect for eQTL SNPs
-#'@export
-FMGPT <- function(X, Y, A, group, response_types, epsilon, B, burnin, thin = 1, k_fix = NULL, s2.fit = TRUE, Sigma.fit = TRUE, scale.eta = FALSE) {
-  X <- scale(X, scale = TRUE)
-  Q <- length(response_types)
-  n <- nrow(Y)
-  xp <- ncol(X)
-  AMAT <- cbind(1, A)
-  ngroup <- length(unique(group))
-  post_inds <- seq(1+burnin,B,by=thin)
-  store_length <- length(post_inds)
-
-  v <- 3
-  a_sigma <- 1
-  b_sigma <- 0.3
-  if(is.null(k_fix)) {
-    kstore <- kstar <- Q
-  } else {
-    kstore <- kstar <- k_fix
+#' By default \eqn{\Omega = I_m}, as in Bhattacharya and Dunson (2011): the factor
+#' scale is then identified and only the loadings carry scale. `Omega = "full"`
+#' estimates an unstructured \eqn{\Omega \sim IW}, which is only weakly identified
+#' (it trades off against \eqn{\Lambda} and \eqn{B}).
+#'
+#' @section Symbols and argument names:
+#' \tabular{lll}{
+#'   Manuscript \tab Code \tab Meaning \cr
+#'   \eqn{\hat{X}} \tab `X_hat` \tab GReX in the GWAS sample (\eqn{n_2 \times p}) \cr
+#'   \eqn{Z^R, Z^G, x_j} \tab `Z_ref`, `Z_gwas`, `X_ref` \tab genotypes and reference expression \cr
+#'   \eqn{F} \tab `F_mat` \tab latent factor scores \cr
+#'   \eqn{\Lambda} \tab `Lambda` \tab \eqn{q \times m} loadings \cr
+#'   \eqn{B, b} \tab `B`, `b` \tab gene effects on factors \cr
+#'   \eqn{I^{(\beta)}, U^{(\beta)}} \tab `I_beta`, `U_beta` \tab gene / gene-by-factor indicators \cr
+#'   \eqn{s^2} \tab `s2` \tab gene-effect scale \cr
+#'   \eqn{\Omega} \tab `Omega` \tab factor residual covariance \cr
+#'   \eqn{\tau_k^2} \tab `tau2` \tab residual variance of continuous phenotypes \cr
+#'   \eqn{\psi, \xi, r_k} \tab `psi`, `xi`, `r` \tab Polya-Gamma weights, counts, NB dispersion \cr
+#'   \eqn{\phi, \vartheta, \eta} \tab `phi`, `vartheta`, `eta` \tab loading shrinkage \cr
+#'   \eqn{\gamma_j, I^{(\gamma)}} \tab `gamma`, `I_gamma` \tab cis-SNP weights and indicators \cr
+#' }
+#'
+#' @param Y \eqn{n_2 \times q} matrix of phenotypes.
+#' @param response_types Length-`q` character vector with entries
+#'   `"continuous"`, `"binary"` (coded 0/1) or `"count"` (non-negative integers,
+#'   negative binomial). Multinomial phenotypes are not implemented.
+#' @param X_hat \eqn{n_2 \times p} matrix of pre-computed GReX for the genes in
+#'   the region (plug-in mode). Columns are standardized internally.
+#' @param Z_ref,X_ref,Z_gwas,snp_gene Joint mode: reference-panel genotypes
+#'   (\eqn{n_1 \times G}), reference expression (\eqn{n_1 \times p}), GWAS
+#'   genotypes (\eqn{n_2 \times G}, same columns as `Z_ref`), and the gene each
+#'   SNP column belongs to. The cis-SNP weights \eqn{\gamma} are then sampled
+#'   jointly with the rest of the model, conditioning on both the reference
+#'   panel and the GWAS phenotypes. Supply either `X_hat` or all four of these.
+#' @param covariates Optional \eqn{n_2 \times d} matrix of covariates (e.g. age,
+#'   sex, genetic PCs); standardized internally and never subject to selection.
+#' @param covariate_level Where covariates enter: `"factor"` (default; Equation 2,
+#'   so gene effects are covariate-adjusted effects on the factors) or `"trait"`
+#'   (each phenotype gets its own covariate effects in Equation 3).
+#' @param Omega `"identity"` (default) or `"full"`; see Details.
+#' @param count_overdispersion If `TRUE`, count phenotypes get an extra
+#'   observation-level random effect \eqn{u_{ik} \sim N(0, }`u_var`\eqn{_k)}.
+#' @param m_init Initial number of factors (default \eqn{\lfloor 3\log q \rfloor}).
+#' @param m_fixed If not `NULL`, the number of factors is fixed at this value.
+#' @param m_max Maximum number of factors (default `q`).
+#' @param epsilon,truncation,min_loadings Rule for dropping factors in the
+#'   adaptive step (Bhattacharya and Dunson, 2011, section 3.2). A factor is
+#'   redundant, and is dropped, when fewer than `min_loadings` of its loadings
+#'   reach `epsilon` in absolute value.
+#'
+#'   With `truncation = "standardized"` (the default) the loadings are compared
+#'   on the latent correlation scale,
+#'   \eqn{\lambda^*_{kl} = \lambda_{kl}\,sd(F_l) / \sqrt{\sum_h \lambda_{kh}^2 Var(F_h) + v_k}}.
+#'   Here \eqn{v_k} is \eqn{\tau_k^2} for continuous traits, \eqn{\pi^2/3}
+#'   for binary traits, and \eqn{\psi_1(1/(1/\bar y_k + 1/r_k))} for counts.
+#'   Then \eqn{\lambda^{*2}_{kl}} is the share of trait \eqn{k}'s latent variance
+#'   carried by factor \eqn{l}, whatever the trait type, so `epsilon` must lie
+#'   in (0, 1). The default `epsilon = 0.1` means "explains less than 1% of
+#'   the latent variance".
+#'
+#'   With `truncation = "raw"` the loadings themselves are compared. They are on
+#'   the scale of the standardized continuous traits and on the logit scale for
+#'   binary and count traits.
+#'
+#'   `min_loadings = 2` (the default) also drops factors that load on a single
+#'   trait. Such a factor is redundant with a continuous trait's residual, and
+#'   for a binary trait it is a per-person random effect that the likelihood
+#'   does not identify. `truncation = "raw"`, `min_loadings = 1` and
+#'   `add_init = "prior"` reproduce the original rule of Bhattacharya and
+#'   Dunson (2011), which earlier versions of this package used.
+#' @param add_init How a factor added by the adaptive step is started: `"zero"`
+#'   (default) sets its loadings to 0, the prior mean, and `"prior"` draws them
+#'   from the prior as in Bhattacharya and Dunson (2011). Every other new
+#'   parameter is drawn from its prior in both cases. Prior draws can start a
+#'   new factor in a quasi-separated mode for a binary trait (a huge loading
+#'   with factor scores lined up with the 0/1 outcome), from which the Gibbs
+#'   sampler rarely escapes; see `docs/derivations.md`, Step 12.
+#' @param n_iter,burnin,thin Total iterations, burn-in and thinning interval.
+#' @param priors Hyperparameters, see [fmgpt_priors()].
+#' @param verbose Print progress (every 10 percent) if `TRUE`.
+#'
+#' @return An object of class `fmgpt`. Posterior draws (after burn-in and
+#'   thinning) are in `draws`: `Lambda` (\eqn{S \times q \times m_{max}}, padded
+#'   with `NA` for inactive factors), `B` (\eqn{S \times p \times m_{max}}),
+#'   `I_beta`, `m`, `mu`, `tau2`, `r`, `s2`, `pi1_beta`, `pi2_beta`, `a1`, `a2`,
+#'   `alpha` and (joint mode) `gamma`. `draws$m` is the number of factors at each
+#'   retained draw (trace plot: `plot(fit$draws$m, type = "s")`).
+#'   `draws$Lambda_std` holds the standardized loadings \eqn{\lambda^*} (same
+#'   layout as `Lambda`, values in (-1, 1)). `draws$communality`
+#'   (\eqn{S \times q}) holds the share of each trait's latent variance
+#'   explained by its linear predictor, \eqn{h^2_k = Var(\theta_k)/(Var(\theta_k) + v_k)}.
+#'   `fmgpt()` warns of possible quasi-separation when a binary trait's
+#'   communality exceeds 0.9 in more than 10% of the draws.
+#'   Use [pip()], [fmgpt_loadings()], [gene_trait_effects()] and `summary()` to
+#'   summarise. The final sampler state is in `state`.
+#'
+#' @references Canida T, Ye Z, et al. (2026). FM-GPT: Bayesian fine mapping for
+#'   phenome-wide transcriptome-wide association studies. PLoS Genetics 22(9):
+#'   e1012126.
+#'
+#'   Bhattacharya A, Dunson DB (2011). Sparse Bayesian infinite factor models.
+#'   Biometrika 98(2), 291-306.
+#'
+#'   Wang S-H, Bai R, Huang H-H (2025). Two-step mixed-type multivariate Bayesian
+#'   sparse variable selection with shrinkage priors. Electronic Journal of
+#'   Statistics 19, 397-457.
+#' @seealso [fit_grex_weights()], [simulate_fmgpt()], [pip()], [bfdr()],
+#'   [fmgpt_loadings()]
+#' @examples
+#' set.seed(1)
+#' sim <- simulate_fmgpt(n1 = 100, n2 = 300, n_regions = 1, genes_per_region = 4,
+#'                       snps_per_gene = 5, q = 6, m = 1)
+#' fit <- fmgpt(sim$Y, sim$response_types, X_hat = sim$grex_gwas,
+#'              n_iter = 300, burnin = 100)
+#' pip(fit)
+#' @export
+fmgpt <- function(Y, response_types, X_hat = NULL,
+                  Z_ref = NULL, X_ref = NULL, Z_gwas = NULL, snp_gene = NULL,
+                  covariates = NULL, covariate_level = c("factor", "trait"),
+                  Omega = c("identity", "full"), count_overdispersion = FALSE,
+                  m_init = NULL, m_fixed = NULL, m_max = NULL, epsilon = 0.1,
+                  truncation = c("standardized", "raw"), min_loadings = 2L,
+                  add_init = c("zero", "prior"),
+                  n_iter = 5000, burnin = floor(n_iter / 2), thin = 1,
+                  priors = fmgpt_priors(), verbose = FALSE) {
+  call <- match.call()
+  covariate_level <- match.arg(covariate_level)
+  Omega <- match.arg(Omega)
+  truncation <- match.arg(truncation)
+  add_init <- match.arg(add_init)
+  check_truncation(epsilon, truncation, min_loadings)
+  if (!inherits(priors, "fmgpt_priors")) stop("`priors` must come from fmgpt_priors().", call. = FALSE)
+  check_iterations(n_iter, burnin, thin)
+  dat <- prepare_data(Y, response_types, X_hat, Z_ref, X_ref, Z_gwas, snp_gene,
+                      covariates, covariate_level, Omega, count_overdispersion)
+  q <- dat$q
+  if (is.null(m_max)) m_max <- q
+  if (!is.null(m_fixed)) {
+    m_fixed <- as.integer(m_fixed)
+    if (m_fixed < 1 || m_fixed > m_max) stop("`m_fixed` must be between 1 and `m_max`.", call. = FALSE)
+    m_init <- m_fixed
   }
-  r.store <- matrix(NA, store_length, Q)
-  sigma2.store <- matrix(NA,store_length,Q)
-  a1.store <- a2.store <- rep(NA,store_length)
-  Lambda.store <- array(NA,dim=c(store_length,kstore,Q))
-  bsigma.store <- rep(NA,store_length)
-  pi0.store <- rep(NA,store_length)
-  pi1.store <- matrix(NA,store_length,xp)
-  pi2.store <- rep(NA,store_length)
-  Z2.store <- array(NA,dim=c(store_length,xp,kstore))
-  beta.store <- array(NA, dim = c(store_length, xp, kstore))
-  a.store <- matrix(NA,store_length,2)
-  t1.store <- t2.store <- rep(NA, store_length)
-  mt.store <- rep(NA, store_length)
-  kstar.store <- rep(NA, store_length)
-  ut.store <- rep(NA, store_length)
-  pt.store <- rep(NA, store_length)
-  mt.store <- rep(NA, store_length)
+  if (is.null(m_init)) m_init <- max(1L, min(m_max, floor(3 * log(q))))
+  if (m_init < 1 || m_init > m_max) stop("`m_init` must be between 1 and `m_max`.", call. = FALSE)
 
-  Omega.init <- matrix(0, n, Q)
-  U.init <- matrix(0, n, Q)
-  Z.init <- matrix(0, n, Q)
-  r.init <- rep(10,Q)
-  sigma2.init <- rep(1,Q)
-  eta.init <- MASS::mvrnorm(n = n, mu = rep(0, kstore), Sigma = diag(kstore))
-  a1.init <- rgamma(1,shape=2,scale=1)
-  a2.init <- 3
-  delta1.init <- rgamma(1,a1.init,1)
-  deltah.init <- rgamma(kstore-1,a2.init,1)
-  phi.init <- matrix(rgamma(Q*kstore,shape=v/2,rate=v/2),kstore,Q)
-  Lambda.init <- matrix(1,kstore,Q)
-  Sigma.init <- LaplacesDemon::rinvwishart(nu = kstore, S = diag(kstore))
-  bsigma.init <- runif(1,0,1)
-  effb.init <- MASS::mvrnorm(n = xp, mu = rep(0,kstore), Sigma = Sigma.init)
-  pi0.init <- runif(1,0,1)
-  pi1.init <- runif(xp,0,1)
-  pi2.init <- runif(1,0,1)
-  alpha.init <- rbinom(ngroup,1,pi0.init)
-  gamma.init <- rbinom(xp,1,pi1.init)
-  omega.init <- rbinom(xp*kstore,1,pi2.init)
-  Z2.init <- matrix(rep(rep(alpha.init, times = table(group)), kstore), nrow = xp, ncol = kstore, byrow = FALSE) *
-    matrix(rep(gamma.init, kstore), nrow = xp, ncol = kstore, byrow = FALSE) *
-    matrix(omega.init, ncol = kstore, byrow = FALSE)
-  beta.init <- effb.init * Z2.init
-  chi.init <- rnorm(xp, 0, 1); chi.init <- ifelse(A == 1, abs(chi.init), -abs(chi.init))
-  a.init <- rnorm(2,0,1)
-  t1.init <- rgamma(n = 1, 2, 1)
-  t2.init <- rgamma(n = 1, 2, 1)
-
-  Omega <- Omega.init
-  U <- U.init
-  Z <- Z.init
-  r <- r.init
-  sigma2 <- sigma2.init
-  eta <- eta.init
-  a1 <- a1.init
-  a2 <- a2.init
-  delta1 <- delta1.init
-  deltah <- deltah.init
-  phi <- phi.init
-  Lambda <- Lambda.init
-  Sigma <- Sigma.init
-  bsigma <- bsigma.init
-  effb <- effb.init
-  pi0 <- pi0.init
-  pi1 <- pi1.init
-  pi2 <- pi2.init
-  alpha <- alpha.init
-  gamma <- gamma.init
-  omega <- omega.init
-  Z2 <- Z2.init
-  beta <- beta.init
-  chi <- chi.init
-  a <- a.init
-  t1 <- t1.init
-  t2 <- t2.init
-  XtX <- eigenMapMatMult(t(X), X)
-
-  if(is.null(k_fix)) {
-    kstore <- kstar <- floor(log(Q)*3)
+  st <- init_state(dat, priors, as.integer(m_init))
+  keep <- seq(burnin + 1, n_iter, by = thin)
+  store <- init_store(dat, length(keep), m_max, Omega)
+  s <- 0L
+  t0 <- proc.time()[["elapsed"]]
+  for (t in seq_len(n_iter)) {
+    st <- gibbs_sweep(st, dat, priors)
+    # Store before adapting, so every draw is a state after a full sweep (a
+    # column added at this iteration is first updated by the next sweep).
+    if (s < length(keep) && t == keep[s + 1L]) {
+      s <- s + 1L
+      store <- store_draw(store, s, st, dat)
+    }
+    if (is.null(m_fixed) && t > priors$adapt_start &&
+        stats::runif(1) < exp(priors$adapt_alpha0 + priors$adapt_alpha1 * t)) {
+      st <- adapt_factors(st, dat, priors, epsilon, m_max, truncation, min_loadings,
+                          add_init)
+    }
+    if (verbose && t %% max(1L, n_iter %/% 10L) == 0L) {
+      message(sprintf("iteration %d/%d  m = %d  (%.1fs)", t, n_iter, ncol(st$Lambda),
+                      proc.time()[["elapsed"]] - t0))
+    }
   }
-
-  counter <- 1
-  for(b in 2:B) {
-    print(b)
-    start <- proc.time()
-
-    U <- update_U_cpp(Z = Z, Omega = Omega, Sigma = diag(sigma2), eta = eta[,1:kstar,drop = FALSE], Lambda = Lambda[1:kstar,,drop = FALSE], n = n, Q = Q)
-    Omega <- update_Omega5(eta = eta[,1:kstar,drop = FALSE], Lambda = Lambda[1:kstar,,drop = FALSE], U = U, n = n, Q = Q, response_types = response_types, Y = Y, r = r)
-    Z <- update_Z(Omega = Omega, response_types = response_types, Y = Y, r = r, n = n,  Q = Q)
-    r <- update_R_cpp(response_types = as.numeric(factor(response_types, c("continuous", "binary", "count"))), Y = Y, eta = eta[,1:kstar,drop = FALSE], Lambda = Lambda[1:kstar,,drop = FALSE], U = U, Q = Q, n = n, r = r)
-    sigma2 <- update_sigma2(a_sigma = a_sigma, b_sigma = b_sigma, n = n, U = U, Q = Q)
-    eta[,1:kstar] <- scale(update_eta_cpp2(Omega = Omega, Lambda = Lambda[1:kstar,,drop = FALSE], Z = Z, p = kstar, U = U, Sigma = Sigma[1:kstar,1:kstar,drop = FALSE], B = beta[,1:kstar,drop = FALSE], n = n, X = X, rand_mat = MASS::mvrnorm(n, mu = rep(0, kstar), Sigma = diag(kstar))), scale = scale.eta)
-    a1 <- update_a1(a1_cur=a1,delta1=delta1)
-    if(kstar > 1) {
-      a2 <- update_a2(a2_cur=a2,deltah=deltah[1:(kstar-1),drop = FALSE])
-
-    }
-    for(j in 1:Q){
-      for(h in 1:kstar){
-        phi[h,j] <-
-          update_phijh(v=v,tauh=cumprod(c(delta1,deltah[1:(kstar-1)]))[h],
-                       lambdajh=Lambda[h,j])
-      }
-    }
-
-    if(kstar == 1) {
-      delta1 <-
-        update_delta1(a1=a1,Q = Q, p = kstar,
-                      tau1l=cumprod(c(delta1))/delta1,
-                      phi=phi[1:kstar,,drop = FALSE],Lambda=Lambda[1:kstar,,drop = FALSE])
-    } else {
-      delta1 <-
-        update_delta1(a1=a1,Q = Q, p = kstar,
-                      tau1l=cumprod(c(delta1,deltah[1:(kstar-1),drop = FALSE]))/delta1,
-                      phi=phi[1:kstar,,drop = FALSE],Lambda=Lambda[1:kstar,,drop = FALSE])
-    }
-
-    if(kstar > 1) {
-      deltatmp <- numeric(kstar-1)
-      for(h in 2:kstar) {
-        deltatmp[h-1] <-
-          update_deltah(a2 = a2, Q = Q, p = kstar, h = h, delta = c(delta1, deltah),
-                        phi=phi[1:kstar,,drop = FALSE],Lambda=Lambda[1:kstar,,drop = FALSE])
-      }
-      deltah[1:(kstar-1)] <- deltatmp
-    }
-
-    Lambda[1:kstar,] <- update_lambda(Omega = Omega, eta = eta[,1:kstar,drop = FALSE], Z = Z, U = U, phi = phi, delta1 = delta1, deltah = deltah, p = kstar, Q = Q)
-
-    effb[,1:kstar] <- b_update(X = X, Y = eta[,1:kstar,drop = FALSE], Z = Z2[,1:kstar,drop = FALSE], beta = beta[,1:kstar,drop = FALSE], bsigma = bsigma, Sigma = Sigma[1:kstar,1:kstar,drop = FALSE], XtX = XtX, XtY = eigenMapMatMult(t(X), eta[,1:kstar,drop = FALSE]))
-    if(s2.fit) {
-      bsigma <- bsigma_update(X = X, Y = eta[,1:kstar,drop = FALSE], b = effb[,1:kstar,drop = FALSE], Sigma = Sigma[1:kstar,1:kstar,drop = FALSE], t1 = 2, t2 = 0.1, Z = Z2, beta = beta[,1:kstar,drop = FALSE])
-    } else {
-      bsigma <- 1
-    }
-
-    pi0 <- gpi_update(alpha)
-    chi <- chi_update(gamma = gamma, AMAT = AMAT, a = a)
-    a <- a_update(AMAT, chi)
-    pi1 <- spi_update(AMAT, a)
-    pi2 <- tpi_update(omega[1:(xp*kstar),drop = FALSE])
-    alpha <- alpha_update(X = X, Y = eta[,1:kstar,drop = FALSE], b = effb[,1:kstar,drop = FALSE], group = group, pi0 = pi0, alpha = alpha, gamma = gamma, omega = omega[1:(xp*kstar),drop = FALSE], Sigma = Sigma[1:kstar,1:kstar,drop = FALSE])
-    gamma <- gamma_updateC2(X = X, Y = eta[,1:kstar,drop = FALSE], b = effb[,1:kstar,drop = FALSE],
-                                               group = group, pi1 = pi1,
-                                               amat = matrix(rep(rep(alpha, times = table(group)), kstar), nrow = xp, ncol = kstar, byrow = FALSE),
-                                               gmat = matrix(rep(gamma, kstar), nrow = xp, kstar, byrow = FALSE),
-                                               omat = matrix(omega[1:(xp*kstar),drop = FALSE], ncol = kstar, byrow = FALSE),
-                                               Sigma = solve(Sigma[1:kstar,1:kstar,drop = FALSE]), ncolY = kstar, ncolX = xp)
-    omega[1:(xp*kstar)] <- omega_updateC2(X = X, Y = eta[,1:kstar,drop = FALSE], b = effb[,1:kstar,drop = FALSE],
-                                                                         group = group, pi2 = pi2,
-                                                                         amat = matrix(rep(rep(alpha, times = table(group)), kstar), nrow = xp, ncol = kstar, byrow = FALSE),
-                                                                         gmat = matrix(rep(gamma, kstar), nrow = xp, kstar, byrow = FALSE),
-                                                                         omat =  matrix(omega[1:(xp*kstar),drop = FALSE], ncol = kstar, byrow = FALSE), Sigma = solve(Sigma[1:kstar,1:kstar,drop = FALSE]), ncolY = kstar, ncolX = xp)
-    Z2[,1:kstar] <- Z_update(X = X, Y = eta[,1:kstar,drop = FALSE], group = group, alpha = alpha, gamma = gamma, omega = omega[1:(xp*kstar),drop = FALSE])
-    beta[,1:kstar] <- beta_update(b = effb[,1:kstar,drop = FALSE], Z = Z2[,1:kstar,drop = FALSE])
-    if(Sigma.fit) {
-      Sigma[1:kstar,1:kstar] <- Sigma_update(X = X, Y = eta[,1:kstar,drop = FALSE], beta = beta[,1:kstar,drop = FALSE], b = effb[,1:kstar,drop = FALSE], bsigma = bsigma, Z = Z2[,1:kstar,drop = FALSE])
-    } else {
-      Sigma[1:kstar,1:kstar] <-  diag(kstar)
-    }
-
-
-
-    if(b %in% post_inds) {
-      r.store[counter,] <- r
-      sigma2.store[counter,] <- sigma2
-      a1.store[counter] <- a1
-      if(kstar > 1) {
-        a2.store[counter] <- a2
-      }
-      for(j in 1:Q){
-        for(h in 1:kstar){
-        }
-      }
-
-
-      if(kstar > 1) {
-      }
-
-      Lambda.store[counter,1:kstar,] <- Lambda[1:kstar,]
-
-      if(s2.fit) {
-        bsigma.store[counter] <- bsigma
-      } else {
-        bsigma.store[counter] <- 1
-      }
-      pi0.store[counter] <- pi0
-      a.store[counter,] <- a
-      pi1.store[counter,] <- pi1
-      pi2.store[counter] <- pi2
-      beta.store[counter,,1:kstar] <- beta[,1:kstar]
-      if(Sigma.fit) {
-      } else {
-      }
-    }
-
-    lambda.max <- apply(Lambda,1,function(x) max(abs(x)))
-
-    ut <- runif(1,0,1)
-    pt <- exp(-1-0.0005*b)
-    mt <- sum(lambda.max[1:kstar,drop = FALSE] <= epsilon)
-    if(is.null(k_fix)) {
-      if(ut <= pt & b > 20) {
-        if(mt == 0) {
-          kstar <- kstar + 1
-          if(kstar > Q) {
-            kstar <- Q
-            deltah[is.na(deltah)] <- rgamma(sum(is.na(deltah)), a2.init, 1)
-          } else {
-            deltah[is.na(deltah)] <- rgamma(sum(is.na(deltah)), a2.init, 1)
-            Sigma2 <- matrix(NA, nrow = kstar, ncol = kstar)
-            Sigma2[1:(kstar-1),1:(kstar-1)] <- Sigma[1:(kstar-1),1:(kstar-1),drop=FALSE]
-            Sigma <- Sigma2
-            Sigma[kstar,] <- 0
-            Sigma[,kstar] <- 0
-            Sigma[kstar,kstar] <- 1
-            eta[,kstar] <- rnorm(n = nrow(eta), 0, Sigma[kstar,kstar,drop = FALSE])
-            phi[kstar,] <- rgamma(n = ncol(phi), shape = v/2, rate = v/2)
-            Lambda[kstar,] <- rnorm(n = Q, mean = 0, sd = sqrt(1/(phi[kstar,]*prod(c(delta1,deltah[1:(kstar-1)])))))
-          }
-
-        } else {
-          kstar <- kstar - mt
-          deltah[is.na(deltah)] <- rgamma(sum(is.na(deltah)), a2.init, 1)
-        }
-        if(kstar < 1) {
-          kstar <- 1
-          deltah[is.na(deltah)] <- rgamma(sum(is.na(deltah)), a2.init, 1)
-        }
-      } else {
-        deltah[is.na(deltah)] <- rgamma(sum(is.na(deltah)), a2.init, 1)
-      }
-    } else {
-      kstar <- k_fix
-    }
-
-    if(b %in% post_inds) {
-      kstar.store[counter] <- kstar
-      counter <- counter + 1
-    }
-
-    print(kstar)
-    print(mean(kstar.store, na.rm = TRUE))
-    end <- proc.time()
-    print(end - start)
-  }
-  post_inds <- seq(1+burnin,B,by=thin)
-  return(list(lambda = Lambda.store[,,,drop = FALSE], kstar = kstar.store[,drop = FALSE],
-              beta = beta.store[,,,drop = FALSE], a = a.store[,,drop = FALSE],
-              sigma2 = sigma2.store[,,drop = FALSE], bsigma = bsigma.store[,drop = FALSE], r = r.store[,,drop = FALSE],
-              a2 = a2.store, a1 = a1.store))
+  check_separation(store$communality, dat)
+  finish_fit(store, st, dat, call, list(n_iter = n_iter, burnin = burnin, thin = thin,
+                                         epsilon = epsilon, truncation = truncation,
+                                         min_loadings = min_loadings, add_init = add_init,
+                                         m_max = m_max,
+                                         m_fixed = m_fixed, priors = priors,
+                                         runtime = proc.time()[["elapsed"]] - t0))
 }
 
-twas_pip <- function(samps, kstar) {
-  if(kstar == 1) {
-    pip <- apply(abs(samps$beta[,,1]), 2, FUN = function(x) mean(x>0))
-  } else {
-    indsums <- apply(abs(samps$beta[,,1:kstar]), 1, rowSums, na.rm = TRUE)
-    pip <- apply(indsums, 1, FUN = function(x) mean(x>0, na.rm = TRUE))
-  }
-  return(pip)
+# One full Gibbs sweep at a fixed number of factors (steps 1-11 of
+# docs/derivations.md). The adaptive step on m is applied separately.
+gibbs_sweep <- function(st, dat, pr) {
+  st <- update_r(st, dat, pr)
+  st <- update_psi(st, dat)
+  st <- update_u(st, dat, pr)
+  st <- update_tau2(st, dat, pr)
+  st <- update_mu_alpha(st, dat, pr)
+  st <- update_factor_block(st, dat, pr)
+  if (dat$mode == "joint") st <- update_grex_joint(st, dat, pr)
+  st <- update_alpha_factor(st, dat, pr)
+  st <- update_gene_block(st, dat, pr)
+  st <- update_Omega(st, dat, pr)
+  st
 }
+
+# Warn when a binary phenotype's communality h_k^2 = Var(theta_k) /
+# (Var(theta_k) + pi^2/3) is near 1 in many draws. A factor then acts as a
+# per-person random effect for that trait, which one Bernoulli observation per
+# person cannot identify (quasi-separation; docs/derivations.md, Step 12).
+# h^2 > 0.9 means sd(theta_k) > 5.4 on the logit scale, so the fitted
+# probabilities are pushed to 0 or 1.
+check_separation <- function(communality, dat, threshold = 0.9, prop = 0.1) {
+  if (!length(dat$idx_bin) || !nrow(communality)) return(invisible(character()))
+  frac <- colMeans(communality[, dat$idx_bin, drop = FALSE] > threshold)
+  bad <- dat$idx_bin[frac > prop]
+  nms <- (dat$phen_names %||% paste0("y", seq_len(dat$q)))[bad]
+  if (length(bad)) {
+    warning("Possible quasi-separation: the latent-scale communality of binary phenotype(s) ",
+            paste(nms, collapse = ", "), " exceeds ", threshold, " in more than ",
+            100 * prop, "% of retained draws (fit$draws$communality). Their loadings and ",
+            "B Lambda' are unreliable; use a smaller `epsilon` and compare several chains.",
+            call. = FALSE)
+  }
+  invisible(nms)
+}
+
+check_truncation <- function(epsilon, truncation, min_loadings) {
+  if (!is.numeric(epsilon) || length(epsilon) != 1L || !(epsilon > 0)) {
+    stop("`epsilon` must be a single positive number.", call. = FALSE)
+  }
+  if (truncation == "standardized" && epsilon >= 1) {
+    stop("With truncation = \"standardized\", `epsilon` must be below 1 ",
+         "(standardized loadings lie in (-1, 1)).", call. = FALSE)
+  }
+  if (!is.numeric(min_loadings) || length(min_loadings) != 1L || min_loadings < 1 ||
+      min_loadings != round(min_loadings)) {
+    stop("`min_loadings` must be a positive integer.", call. = FALSE)
+  }
+  invisible(TRUE)
+}
+
+check_iterations <- function(n_iter, burnin, thin) {
+  if (!is.numeric(n_iter) || n_iter < 1 || !is.numeric(burnin) || burnin < 0 ||
+      burnin >= n_iter || !is.numeric(thin) || thin < 1) {
+    stop("Need n_iter >= 1, 0 <= burnin < n_iter and thin >= 1.", call. = FALSE)
+  }
+  invisible(TRUE)
+}
+
+prepare_data <- function(Y, response_types, X_hat, Z_ref, X_ref, Z_gwas, snp_gene,
+                         covariates, covariate_level, Omega, count_overdispersion) {
+  Y <- as.matrix(Y)
+  storage.mode(Y) <- "double"
+  n2 <- nrow(Y)
+  q <- ncol(Y)
+  if (anyNA(Y)) stop("`Y` contains missing values.", call. = FALSE)
+  response_types <- as.character(response_types)
+  if (length(response_types) != q) stop("`response_types` must have length ncol(Y).", call. = FALSE)
+  bad <- setdiff(unique(response_types), c("continuous", "binary", "count"))
+  if (length(bad)) {
+    stop("Unsupported response type(s): ", paste(bad, collapse = ", "),
+         ". Use \"continuous\", \"binary\" or \"count\".", call. = FALSE)
+  }
+  idx_cont <- which(response_types == "continuous")
+  idx_bin <- which(response_types == "binary")
+  idx_count <- which(response_types == "count")
+  if (length(idx_bin) && any(!Y[, idx_bin] %in% c(0, 1))) {
+    stop("Binary phenotypes must be coded 0/1.", call. = FALSE)
+  }
+  if (length(idx_count) && any(Y[, idx_count] < 0 | Y[, idx_count] != round(Y[, idx_count]))) {
+    stop("Count phenotypes must be non-negative integers.", call. = FALSE)
+  }
+  y_center <- rep(0, q)
+  y_scale <- rep(1, q)
+  if (length(idx_cont)) {
+    y_center[idx_cont] <- colMeans(Y[, idx_cont, drop = FALSE])
+    y_scale[idx_cont] <- apply(Y[, idx_cont, drop = FALSE], 2, stats::sd)
+    if (any(y_scale[idx_cont] == 0)) stop("A continuous phenotype is constant.", call. = FALSE)
+    Y[, idx_cont] <- sweep(sweep(Y[, idx_cont, drop = FALSE], 2, y_center[idx_cont]), 2,
+                           y_scale[idx_cont], `/`)
+  }
+  for (k in c(idx_bin, idx_count)) {
+    if (length(unique(Y[, k])) < 2) stop("Phenotype ", k, " has no variation.", call. = FALSE)
+  }
+  idx_disc <- c(idx_bin, idx_count)
+  idx_disc <- sort(idx_disc)
+  xi_base <- matrix(0, n2, q)
+  if (length(idx_bin)) xi_base[, idx_bin] <- 1
+  if (length(idx_count)) xi_base[, idx_count] <- Y[, idx_count]
+
+  dat <- list(Y = Y, response_types = response_types, n2 = n2, q = q,
+              idx_cont = idx_cont, idx_bin = idx_bin, idx_count = idx_count,
+              idx_disc = idx_disc, xi_base = xi_base, y_center = y_center,
+              y_scale = y_scale, count_od = isTRUE(count_overdispersion) && length(idx_count) > 0,
+              Omega_type = Omega, phen_names = colnames(Y))
+  dat$shared_psi <- length(idx_disc) == 0
+  dat$const_psi <- response_types == "continuous"
+
+  joint_args <- !vapply(list(Z_ref, X_ref, Z_gwas, snp_gene), is.null, TRUE)
+  if (!is.null(X_hat) && any(joint_args)) {
+    stop("Supply either `X_hat` (plug-in mode) or `Z_ref`, `X_ref`, `Z_gwas`, `snp_gene` (joint mode), not both.",
+         call. = FALSE)
+  }
+  if (!is.null(X_hat)) {
+    X_hat <- as.matrix(X_hat)
+    if (nrow(X_hat) != n2) stop("`X_hat` must have nrow(Y) rows.", call. = FALSE)
+    dat$mode <- "plugin"
+    dat$X_hat <- standardize_cols(X_hat, "X_hat")
+    dat$XtX <- crossprod(dat$X_hat)
+    dat$p <- ncol(X_hat)
+    dat$gene_names <- colnames(X_hat)
+  } else if (all(joint_args)) {
+    gx <- prepare_grex(Z_ref, X_ref, snp_gene, Z_gwas)
+    if (nrow(gx$Z_gwas) != n2) stop("`Z_gwas` must have nrow(Y) rows.", call. = FALSE)
+    dat$mode <- "joint"
+    dat$gx <- gx
+    dat$Z_gwas <- gx$Z_gwas
+    dat$ZGtZG <- gx$ZGtZG
+    dat$gx$Z_gwas <- dat$gx$ZGtZG <- NULL
+    dat$p <- gx$p
+    dat$gene_names <- gx$gene_names
+  } else {
+    stop("Supply `X_hat`, or all of `Z_ref`, `X_ref`, `Z_gwas` and `snp_gene`.", call. = FALSE)
+  }
+
+  dat$has_cov <- !is.null(covariates)
+  dat$cov_level <- covariate_level
+  if (dat$has_cov) {
+    C <- as.matrix(covariates)
+    if (nrow(C) != n2) stop("`covariates` must have nrow(Y) rows.", call. = FALSE)
+    dat$C <- standardize_cols(C, "covariates")
+    dat$CtC <- crossprod(dat$C)
+    dat$d <- ncol(C)
+    dat$cov_names <- colnames(covariates)
+  }
+  dat
+}
+
+init_state <- function(dat, pr, m) {
+  n2 <- dat$n2
+  q <- dat$q
+  p <- dat$p
+  Y <- dat$Y
+  st <- list()
+  # intercepts and dispersion
+  st$r <- rep(NA_real_, q)
+  st$mu <- numeric(q)
+  for (k in dat$idx_bin) st$mu[k] <- stats::qlogis(min(max(mean(Y[, k]), 0.01), 0.99))
+  for (k in dat$idx_count) {
+    mk <- mean(Y[, k])
+    vk <- stats::var(Y[, k])
+    st$r[k] <- if (vk > mk) min(max(mk^2 / (vk - mk), 1), 100) else 50
+    st$mu[k] <- log(max(mk, 0.01) / st$r[k])
+  }
+  st$tau2 <- rep(NA_real_, q)
+  st$tau2[dat$idx_cont] <- 0.5
+  # spectral initialisation of F and Lambda
+  Ys <- Y
+  for (k in dat$idx_count) Ys[, k] <- log1p(Y[, k])
+  Ys <- scale(Ys)
+  m_sv <- min(m, q)
+  sv <- svd(Ys, nu = m_sv, nv = m_sv)
+  st$F_mat <- sqrt(n2) * sv$u[, seq_len(m_sv), drop = FALSE]
+  st$Lambda <- sv$v[, seq_len(m_sv), drop = FALSE] %*% diag(sv$d[seq_len(m_sv)] / sqrt(n2), m_sv)
+  if (m > m_sv) {  # more factors than phenotypes: extra columns start at zero loadings
+    st$F_mat <- cbind(st$F_mat, matrix(stats::rnorm(n2 * (m - m_sv)), n2))
+    st$Lambda <- cbind(st$Lambda, matrix(0, q, m - m_sv))
+  }
+  st$phi <- matrix(1, q, m)
+  st$vartheta <- rep(1, m)
+  st$a1 <- 2
+  st$a2 <- 3
+  st$psi <- matrix(1, n2, q)
+  st$psi[, dat$idx_cont] <- rep(1 / st$tau2[dat$idx_cont], each = n2)
+  st$Y_tilde <- Y
+  st$u <- matrix(0, n2, q)
+  st$u_var <- rep(NA_real_, q)
+  st$u_var[dat$idx_count] <- 0.1
+  # gene effects
+  st$s2 <- pr$s2_rate / pr$s2_shape * 2
+  st$pi1 <- 0.5
+  st$pi2 <- 0.5
+  st$b <- matrix(stats::rnorm(p * m, 0, sqrt(st$s2)), p, m)
+  st$I_beta <- rep(0, p)
+  st$U_beta <- matrix(1, p, m)
+  st$B <- matrix(0, p, m)
+  st$Omega <- st$Omega_inv <- diag(m)
+  if (dat$has_cov) {
+    st$alpha <- if (dat$cov_level == "factor") matrix(0, dat$d, m) else matrix(0, q, dat$d)
+  }
+  if (dat$mode == "joint") {
+    st$grex <- init_grex_state(dat$gx, pr)
+    st$Gamma <- gamma_matrix(st$grex$gamma, dat$gx$snp_gene, p)
+    st$S_xx <- crossprod(st$Gamma, dat$ZGtZG %*% st$Gamma)
+  }
+  st
+}
+
+init_store <- function(dat, S, m_max, Omega) {
+  q <- dat$q
+  p <- dat$p
+  out <- list(
+    Lambda = array(NA_real_, c(S, q, m_max)),
+    Lambda_std = array(NA_real_, c(S, q, m_max)),
+    communality = matrix(NA_real_, S, q),
+    B = array(NA_real_, c(S, p, m_max)),
+    I_beta = matrix(NA_real_, S, p),
+    m = integer(S),
+    mu = matrix(NA_real_, S, q),
+    tau2 = matrix(NA_real_, S, q),
+    r = matrix(NA_real_, S, q),
+    s2 = numeric(S), pi1_beta = numeric(S), pi2_beta = numeric(S),
+    a1 = numeric(S), a2 = numeric(S)
+  )
+  if (dat$count_od) out$u_var <- matrix(NA_real_, S, q)
+  if (dat$has_cov) {
+    out$alpha <- if (dat$cov_level == "factor") array(NA_real_, c(S, dat$d, m_max)) else array(NA_real_, c(S, q, dat$d))
+  }
+  if (Omega == "full") out$Omega <- array(NA_real_, c(S, m_max, m_max))
+  if (dat$mode == "joint") {
+    out$gamma <- matrix(NA_real_, S, dat$gx$G)
+    out$I_gamma <- matrix(NA_real_, S, dat$gx$G)
+  }
+  out
+}
+
+store_draw <- function(store, s, st, dat) {
+  m <- ncol(st$Lambda)
+  store$Lambda[s, , seq_len(m)] <- st$Lambda
+  lv <- latent_variance(st, dat)
+  store$Lambda_std[s, , seq_len(m)] <- standardized_loadings(st, dat, lv)
+  store$communality[s, ] <- communality(st, dat, lv)
+  store$B[s, , seq_len(m)] <- st$B
+  store$I_beta[s, ] <- st$I_beta
+  store$m[s] <- m
+  store$mu[s, ] <- st$mu
+  store$tau2[s, ] <- st$tau2
+  store$r[s, ] <- st$r
+  store$s2[s] <- st$s2
+  store$pi1_beta[s] <- st$pi1
+  store$pi2_beta[s] <- st$pi2
+  store$a1[s] <- st$a1
+  store$a2[s] <- st$a2
+  if (dat$count_od) store$u_var[s, ] <- st$u_var
+  if (dat$has_cov) {
+    if (dat$cov_level == "factor") store$alpha[s, , seq_len(m)] <- st$alpha else store$alpha[s, , ] <- st$alpha
+  }
+  if (!is.null(store$Omega)) store$Omega[s, seq_len(m), seq_len(m)] <- st$Omega
+  if (dat$mode == "joint") {
+    store$gamma[s, ] <- st$grex$gamma
+    store$I_gamma[s, ] <- st$grex$I_gamma
+  }
+  store
+}
+
+finish_fit <- function(store, st, dat, call, settings) {
+  gnames <- dat$gene_names %||% paste0("gene", seq_len(dat$p))
+  pnames <- dat$phen_names %||% paste0("y", seq_len(dat$q))
+  dimnames(store$Lambda) <- dimnames(store$Lambda_std) <- list(NULL, pnames, NULL)
+  dimnames(store$B) <- list(NULL, gnames, NULL)
+  colnames(store$I_beta) <- gnames
+  colnames(store$communality) <- colnames(store$mu) <- colnames(store$tau2) <- colnames(store$r) <- pnames
+  fit <- list(draws = store, state = st, call = call, settings = settings,
+              response_types = dat$response_types, mode = dat$mode,
+              covariate_level = if (dat$has_cov) dat$cov_level else NA_character_,
+              Omega = dat$Omega_type, y_center = dat$y_center, y_scale = dat$y_scale,
+              gene_names = gnames, phenotype_names = pnames)
+  if (dat$has_cov) {
+    fit$covariate_names <- dat$cov_names %||% paste0("cov", seq_len(dat$d))
+    if (dat$cov_level == "factor") {
+      dimnames(store$alpha) <- list(NULL, fit$covariate_names, NULL)
+    } else {
+      dimnames(store$alpha) <- list(NULL, pnames, fit$covariate_names)
+    }
+    fit$draws$alpha <- store$alpha
+  }
+  if (dat$mode == "joint") {
+    gx <- dat$gx
+    g_mean <- colMeans(store$gamma)
+    fit$gamma <- numeric(gx$G)
+    fit$gamma[gx$snp_order] <- g_mean
+    fit$pip_snp <- numeric(gx$G)
+    fit$pip_snp[gx$snp_order] <- colMeans(store$I_gamma)
+    fit$X_hat <- dat$Z_gwas %*% gamma_matrix(g_mean, gx$snp_gene, gx$p)
+    colnames(fit$X_hat) <- gnames
+    fit$snp_order <- gx$snp_order
+  }
+  structure(fit, class = "fmgpt")
+}
+
+`%||%` <- function(a, b) if (is.null(a)) b else a

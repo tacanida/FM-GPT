@@ -1,0 +1,746 @@
+# Graphics for FM-GPT fits (base R graphics only).
+#
+# Style: the colours follow one reference palette (categorical slots in a
+# fixed order, a blue-grey-red diverging scale for signed effects, grey for
+# "not selected"). Multi-panel functions set and restore par(mfrow); single
+# panel functions draw into the current device so they can be combined.
+
+.fm_col <- list(
+  ink = "#0b0b0b", ink2 = "#52514e", muted = "#898781", grid = "#e1e0d9",
+  surface = "#fcfcfb", neutral = "#f0efec", neg = "#2a78d6", pos = "#e34948",
+  other = "#b8b7b1", factor = "#1baf7a",
+  series = c("#2a78d6", "#eb6834", "#1baf7a", "#eda100", "#e87ba4", "#008300",
+             "#6250d6", "#e34948")
+)
+
+.fm_par <- function(...) {
+  graphics::par(bg = .fm_col$surface, fg = .fm_col$ink2, col.axis = .fm_col$ink2,
+                col.lab = .fm_col$ink2, col.main = .fm_col$ink, font.main = 1,
+                cex.main = 1, las = 1, tcl = -0.2, mgp = c(2, 0.5, 0), bty = "n", ...)
+}
+
+.diverging <- function(n = 101) {
+  grDevices::colorRampPalette(c(.fm_col$neg, .fm_col$neutral, .fm_col$pos))(n)
+}
+
+# Genes to display: explicit `genes`, else those selected at BFDR `alpha`.
+.pick_genes <- function(fit, genes, alpha, fallback_all = 0L) {
+  p <- pip(fit)
+  if (!is.null(genes)) {
+    if (is.numeric(genes)) genes <- names(p)[genes]
+    bad <- setdiff(genes, names(p))
+    if (length(bad)) stop("Unknown genes: ", paste(bad, collapse = ", "), call. = FALSE)
+    return(genes)
+  }
+  if (length(p) <= fallback_all) return(names(p))
+  sel <- names(p)[p >= bfdr(p, alpha)]
+  if (!length(sel)) {
+    stop(sprintf("No gene passes the BFDR %.2f threshold; supply `genes` or raise `alpha`.", alpha),
+         call. = FALSE)
+  }
+  sel
+}
+
+.pick_traits <- function(fit, traits) {
+  if (is.null(traits)) return(fit$phenotype_names)
+  if (is.numeric(traits)) traits <- fit$phenotype_names[traits]
+  bad <- setdiff(traits, fit$phenotype_names)
+  if (length(bad)) stop("Unknown phenotypes: ", paste(bad, collapse = ", "), call. = FALSE)
+  traits
+}
+
+# Draws of one entry of B Lambda' (gene j -> phenotype k).
+.gte_draws <- function(fit, gene, trait) {
+  B <- fit$draws$B
+  L <- fit$draws$Lambda
+  vapply(seq_along(fit$draws$m), function(s) {
+    m <- fit$draws$m[s]
+    sum(B[s, gene, seq_len(m)] * L[s, trait, seq_len(m)])
+  }, numeric(1))
+}
+
+# Heatmap panel with a diverging scale centred at 0; `star` marks cells.
+.heat_panel <- function(M, main, zlim = NULL, star = NULL, values = TRUE, cex = 0.75) {
+  nr <- nrow(M)
+  nc <- ncol(M)
+  if (is.null(zlim)) zlim <- max(abs(M), 1e-8, na.rm = TRUE)
+  graphics::image(seq_len(nc), seq_len(nr), t(M[nr:1, , drop = FALSE]), col = .diverging(),
+                  zlim = c(-zlim, zlim), axes = FALSE, xlab = "", ylab = "", main = main)
+  graphics::abline(h = seq(0.5, nr + 0.5), v = seq(0.5, nc + 0.5), col = .fm_col$surface, lwd = 2)
+  graphics::axis(1, seq_len(nc), colnames(M), tick = FALSE, line = -0.5, cex.axis = 0.85)
+  graphics::axis(2, seq_len(nr), rev(rownames(M)), tick = FALSE, line = -0.5, cex.axis = 0.85)
+  if (values) {
+    lab <- sprintf("%.2f", M)
+    lab[abs(M) < 0.005] <- "0"
+    if (!is.null(star)) lab[star] <- paste0(lab[star], "*")
+    graphics::text(rep(seq_len(nc), each = nr), rep(nr:1, times = nc), lab, cex = cex,
+                   col = .fm_col$ink)
+  } else if (!is.null(star) && any(star)) {
+    idx <- which(star, arr.ind = TRUE)
+    graphics::text(idx[, 2], nr + 1 - idx[, 1], "*", cex = 1.2, col = .fm_col$ink)
+  }
+  invisible(zlim)
+}
+
+.trace_panel <- function(x, main, ylim = NULL, step = FALSE) {
+  if (is.null(ylim)) ylim <- range(x, na.rm = TRUE)
+  graphics::plot(x, type = if (step) "s" else "l", col = .fm_col$series[1], lwd = 1,
+                 xlab = "retained draw", ylab = "", main = main, ylim = ylim,
+                 yaxt = if (step) "n" else "s")
+  if (step) graphics::axis(2, at = sort(unique(x)))
+}
+
+# Spread label positions so that neighbours are at least `gap` apart.
+.spread <- function(y, gap) {
+  o <- order(y)
+  z <- y[o]
+  for (i in seq_along(z)[-1]) z[i] <- max(z[i], z[i - 1] + gap)
+  over <- max(0, z[length(z)] - max(y))
+  z <- z - over / 2
+  out <- numeric(length(y))
+  out[o] <- z
+  out
+}
+
+# ---------------------------------------------------------------------------
+# Factor alignment
+# ---------------------------------------------------------------------------
+
+#' Align the latent factors across posterior draws
+#'
+#' The loadings \eqn{\Lambda} and gene effects \eqn{B} are identified only up
+#' to an orthogonal rotation of the factors (which includes their order and
+#' sign), and the number of factors changes during sampling. To summarise them
+#' per factor, every draw is rotated onto a common reference:
+#'
+#' 1. The reference loadings are the leading `k` eigen-directions of the
+#'    posterior mean of \eqn{\Lambda\Lambda^\top} (which is rotation invariant),
+#'    \eqn{\Lambda^* = V_k D_k^{1/2}}, optionally varimax-rotated for
+#'    interpretability, and oriented so that each factor's loadings sum to a
+#'    positive number. By default `k` is the number of directions carrying at
+#'    least `threshold` of the loading variance (the "effective factors" of
+#'    [summary.fmgpt()]).
+#' 2. Each draw \eqn{\Lambda^{(s)}} (\eqn{q \times m_s}) is matched to the
+#'    reference by orthogonal Procrustes: \eqn{R_s = U V^\top}, where
+#'    \eqn{U D V^\top} is the SVD of \eqn{\Lambda^{(s)\top}\Lambda^*}.
+#' 3. The aligned draws are \eqn{\Lambda^{(s)} R_s}, \eqn{B^{(s)} R_s} and (for
+#'    factor-level covariates) \eqn{\alpha^{(s)} R_s}. With
+#'    \eqn{\Omega = I} the aligned factors \eqn{R_s^\top F} again have unit
+#'    variance, so the gene effects and loadings stay on the model's scales.
+#'
+#' Redundant columns (factor splitting) are absorbed by the projection, so a
+#' true factor that the sampler spreads over two columns appears as one aligned
+#' factor. The chain itself is not modified. Rotation-free summaries such as
+#' [gene_trait_effects()] need no alignment.
+#'
+#' @param fit An `fmgpt` object.
+#' @param k Number of aligned factors (default: effective factors).
+#' @param threshold Minimum share of loading variance for a direction to count
+#'   as an effective factor (used when `k = NULL`).
+#' @param rotation `"varimax"` (default) or `"none"` (principal directions).
+#' @param probs Quantiles for the credible intervals.
+#' @return An object of class `fmgpt_factors`: lists `Lambda`, `B` and (when
+#'   available) `alpha`, each with posterior `mean`, `lower`, `upper` and
+#'   `significant` (credible interval excludes 0) matrices; the aligned `draws`;
+#'   the `reference` loadings; `k`; `share`, the share of loading variance of
+#'   each aligned factor; and `probs`.
+#' @seealso [plot_paths()], [plot_loadings()]
+#' @examples
+#' set.seed(1)
+#' sim <- simulate_fmgpt(n1 = 100, n2 = 300, n_regions = 1, genes_per_region = 4,
+#'                       snps_per_gene = 5, q = 6, m = 1)
+#' fit <- fmgpt(sim$Y, sim$response_types, X_hat = sim$grex_gwas,
+#'              n_iter = 300, burnin = 100)
+#' af <- align_factors(fit)
+#' round(af$Lambda$mean, 2)
+#' @export
+align_factors <- function(fit, k = NULL, threshold = 0.05, rotation = c("varimax", "none"),
+                          probs = c(0.025, 0.975)) {
+  stopifnot(inherits(fit, "fmgpt"))
+  rotation <- match.arg(rotation)
+  L <- fit$draws$Lambda
+  B <- fit$draws$B
+  S <- dim(L)[1]
+  q <- dim(L)[2]
+  p <- dim(B)[2]
+  mvec <- fit$draws$m
+  LL <- matrix(0, q, q)
+  for (s in seq_len(S)) LL <- LL + tcrossprod(matrix(L[s, , seq_len(mvec[s])], q))
+  e <- eigen(LL / S, symmetric = TRUE)
+  ev <- pmax(e$values, 0)
+  share_all <- ev / sum(ev)
+  if (is.null(k)) k <- max(1L, sum(share_all >= threshold))
+  k <- as.integer(min(k, q, max(mvec)))
+  ref <- e$vectors[, seq_len(k), drop = FALSE] %*% diag(sqrt(ev[seq_len(k)]), k)
+  if (rotation == "varimax" && k > 1) ref <- ref %*% stats::varimax(ref)$rotmat
+  ref <- ref[, order(-colSums(ref^2)), drop = FALSE]
+  # Sign convention: loadings of each factor sum to a positive number (the
+  # usual EFA convention); the largest loading decides near-balanced columns.
+  sgn <- sign(colSums(ref))
+  tie <- abs(colSums(ref)) < 1e-8 * sqrt(colSums(ref^2))
+  sgn[tie] <- sign(ref[cbind(apply(abs(ref), 2, which.max), seq_len(k))])[tie]
+  ref <- sweep(ref, 2, sgn, `*`)
+  fac <- paste0("F", seq_len(k))
+  dimnames(ref) <- list(fit$phenotype_names, fac)
+
+  has_alpha <- !is.null(fit$draws$alpha) && identical(fit$covariate_level, "factor")
+  La <- array(NA_real_, c(S, q, k))
+  Ba <- array(NA_real_, c(S, p, k))
+  if (has_alpha) {
+    d <- dim(fit$draws$alpha)[2]
+    Aa <- array(NA_real_, c(S, d, k))
+  }
+  for (s in seq_len(S)) {
+    ms <- seq_len(mvec[s])
+    Ls <- matrix(L[s, , ms], q)
+    sv <- svd(crossprod(Ls, ref))
+    R <- sv$u %*% t(sv$v)
+    La[s, , ] <- Ls %*% R
+    Ba[s, , ] <- matrix(B[s, , ms], p) %*% R
+    if (has_alpha) Aa[s, , ] <- matrix(fit$draws$alpha[s, , ms], d) %*% R
+  }
+  summarise <- function(A, rn) {
+    out <- list(mean = apply(A, c(2, 3), mean),
+                lower = apply(A, c(2, 3), stats::quantile, probs[1]),
+                upper = apply(A, c(2, 3), stats::quantile, probs[2]))
+    out <- lapply(out, function(x) {
+      x <- matrix(x, length(rn))
+      dimnames(x) <- list(rn, fac)
+      x
+    })
+    out$significant <- out$lower > 0 | out$upper < 0
+    out
+  }
+  dimnames(La) <- list(NULL, fit$phenotype_names, fac)
+  dimnames(Ba) <- list(NULL, fit$gene_names, fac)
+  out <- list(Lambda = summarise(La, fit$phenotype_names), B = summarise(Ba, fit$gene_names),
+              draws = list(Lambda = La, B = Ba), reference = ref, k = k,
+              share = stats::setNames(colSums(ref^2) / sum(ev), fac), probs = probs)
+  if (has_alpha) {
+    cn <- fit$covariate_names %||% paste0("cov", seq_len(d))
+    dimnames(Aa) <- list(NULL, cn, fac)
+    out$alpha <- summarise(Aa, cn)
+    out$draws$alpha <- Aa
+  }
+  structure(out, class = "fmgpt_factors")
+}
+
+#' @export
+print.fmgpt_factors <- function(x, digits = 2, ...) {
+  cat(sprintf("FM-GPT factors aligned across draws: k = %d (%s of the loading variance)\n",
+              x$k, paste(sprintf("%.0f%%", 100 * x$share), collapse = ", ")))
+  cat("Posterior mean loadings (* = credible interval excludes 0):\n")
+  M <- matrix(sprintf(paste0("%.", digits, "f%s"), x$Lambda$mean, ifelse(x$Lambda$significant, "*", " ")),
+              nrow(x$Lambda$mean), dimnames = dimnames(x$Lambda$mean))
+  print(M, quote = FALSE, right = TRUE)
+  invisible(x)
+}
+
+# ---------------------------------------------------------------------------
+# Trace plots
+# ---------------------------------------------------------------------------
+
+#' Trace plots of an FM-GPT fit
+#'
+#' Plots the retained (post burn-in, thinned) draws of selected parameters, one
+#' panel each.
+#'
+#' Available entries for `which`:
+#' - `"m"`: the number of factors (truncation level), as a step plot;
+#' - `"s2"`, `"pi1_beta"`, `"pi2_beta"`, `"a1"`, `"a2"`: scalar parameters;
+#' - `"tau2"` (continuous phenotypes), `"mu"` (all), `"r"` (count phenotypes):
+#'   one panel per phenotype in `traits`;
+#' - `"effects"`: gene \eqn{\to} phenotype effects \eqn{B\Lambda^\top} (rotation
+#'   invariant, so their traces are meaningful even though the factors are not
+#'   identified), chosen by `effects`;
+#' - `"running_pip"`: see [plot_running_pip()].
+#'
+#' Individual loadings or gene effects are not traced because they are not
+#' identified (see [align_factors()]).
+#'
+#' @param fit An `fmgpt` object.
+#' @param which Parameters to plot, in order.
+#' @param traits Phenotypes for `"tau2"`, `"mu"` and `"r"` (names or indices).
+#'   By default the first phenotype of each response type is used.
+#' @param effects Gene-phenotype pairs for `"effects"`: a number `n` (the `n`
+#'   pairs with the largest posterior mean \eqn{|B\Lambda^\top|}), a character
+#'   vector such as `c("gene2:y3", "gene5:y4")`, or a two-column matrix of gene
+#'   and phenotype names.
+#' @param alpha BFDR level for the running PIP panel.
+#' @param layout If `TRUE`, arrange the panels in a grid (and restore the
+#'   previous layout afterwards); if `FALSE`, draw into the current layout.
+#' @return The plotted traces, invisibly, as a named list.
+#' @export
+plot_trace <- function(fit, which = c("m", "s2", "pi1_beta", "tau2", "mu", "r", "effects",
+                                      "running_pip"),
+                       traits = NULL, effects = 2, alpha = 0.1, layout = TRUE) {
+  stopifnot(inherits(fit, "fmgpt"))
+  allowed <- c("m", "s2", "pi1_beta", "pi2_beta", "a1", "a2", "tau2", "mu", "r", "effects",
+               "running_pip")
+  bad <- setdiff(which, allowed)
+  if (length(bad)) stop("Unknown `which`: ", paste(bad, collapse = ", "), call. = FALSE)
+  types <- stats::setNames(fit$response_types, fit$phenotype_names)
+  if (is.null(traits)) {
+    traits <- fit$phenotype_names[!duplicated(fit$response_types)]
+  } else {
+    traits <- .pick_traits(fit, traits)
+  }
+  labels <- c(m = "Number of factors m", s2 = "Gene-effect scale s2",
+              pi1_beta = "Gene inclusion probability pi1", pi2_beta = "Factor inclusion probability pi2",
+              a1 = "Shrinkage shape a1", a2 = "Shrinkage shape a2")
+  panels <- list()
+  for (w in which) {
+    if (w %in% names(labels)) {
+      panels[[w]] <- list(x = fit$draws[[w]], main = labels[[w]], step = w == "m",
+                          ylim = if (w %in% c("pi1_beta", "pi2_beta")) c(0, 1))
+    } else if (w %in% c("tau2", "mu", "r")) {
+      keep <- switch(w, tau2 = traits[types[traits] == "continuous"],
+                     r = traits[types[traits] == "count"], mu = traits)
+      for (k in keep) {
+        main <- switch(w, tau2 = sprintf("Residual variance tau2 (%s)", k),
+                       mu = sprintf("Intercept mu (%s, %s)", k, types[[k]]),
+                       r = sprintf("NB dispersion r (%s)", k))
+        panels[[paste0(w, ":", k)]] <- list(x = fit$draws[[w]][, k], main = main)
+      }
+    } else if (w == "effects") {
+      pairs <- .effect_pairs(fit, effects)
+      for (i in seq_len(nrow(pairs))) {
+        panels[[paste0("effect:", pairs[i, 1], ":", pairs[i, 2])]] <-
+          list(x = .gte_draws(fit, pairs[i, 1], pairs[i, 2]),
+               main = sprintf("Effect %s -> %s (B Lambda')", pairs[i, 1], pairs[i, 2]))
+      }
+    } else if (w == "running_pip") {
+      panels[["running_pip"]] <- list(running_pip = TRUE)
+    }
+  }
+  if (!length(panels)) stop("Nothing to plot for these `which` and `traits`.", call. = FALSE)
+  if (layout) {
+    op <- .fm_par(mfrow = grDevices::n2mfrow(length(panels)), mar = c(3.2, 3.2, 2.4, 0.8))
+  } else {
+    op <- .fm_par()
+  }
+  on.exit(graphics::par(op), add = TRUE)
+  out <- list()
+  for (nm in names(panels)) {
+    pn <- panels[[nm]]
+    if (isTRUE(pn$running_pip)) {
+      out[[nm]] <- plot_running_pip(fit, alpha = alpha)
+    } else {
+      .trace_panel(pn$x, pn$main, ylim = pn$ylim, step = isTRUE(pn$step))
+      out[[nm]] <- pn$x
+    }
+  }
+  invisible(out)
+}
+
+.effect_pairs <- function(fit, effects) {
+  if (is.numeric(effects) && length(effects) == 1) {
+    if (effects < 1) return(matrix(character(0), 0, 2))
+    g <- gene_trait_effects(fit)$mean
+    o <- order(-abs(g))[seq_len(min(effects, length(g)))]
+    idx <- arrayInd(o, dim(g))
+    return(cbind(rownames(g)[idx[, 1]], colnames(g)[idx[, 2]]))
+  }
+  if (is.character(effects) && is.null(dim(effects))) {
+    effects <- do.call(rbind, strsplit(effects, ":", fixed = TRUE))
+  }
+  effects <- as.matrix(effects)
+  if (ncol(effects) != 2) stop("`effects` must give gene and phenotype pairs.", call. = FALSE)
+  bad <- setdiff(effects[, 1], fit$gene_names)
+  if (length(bad)) stop("Unknown genes: ", paste(bad, collapse = ", "), call. = FALSE)
+  .pick_traits(fit, effects[, 2])
+  effects
+}
+
+#' Running posterior inclusion probabilities
+#'
+#' Plots, for each gene, the PIP computed from the first \eqn{s} retained draws
+#' against \eqn{s}. Curves that have levelled off indicate that the selection
+#' has converged; curves still drifting suggest running the chain longer.
+#' Genes selected at BFDR level `alpha` (or those in `genes`) are coloured; up
+#' to eight genes get their own colour, the rest are grey.
+#'
+#' @param fit An `fmgpt` object.
+#' @param genes Genes to highlight (default: selected at BFDR `alpha`).
+#' @param alpha BFDR level.
+#' @param main Plot title.
+#' @return The \eqn{S \times p} matrix of running PIPs, invisibly.
+#' @export
+plot_running_pip <- function(fit, genes = NULL, alpha = 0.1, main = "Running gene PIP") {
+  stopifnot(inherits(fit, "fmgpt"))
+  B <- fit$draws$B
+  nz <- apply(B != 0 & !is.na(B), c(1, 2), any)
+  run <- apply(nz, 2, cumsum) / seq_len(nrow(nz))
+  run <- matrix(run, nrow(nz), dimnames = list(NULL, fit$gene_names))
+  final <- run[nrow(run), ]
+  hi <- tryCatch(.pick_genes(fit, genes, alpha), error = function(e) character(0))
+  hi <- hi[order(-final[hi])]
+  col_hi <- stats::setNames(rep(.fm_col$other, length(hi)), hi)
+  col_hi[seq_len(min(8, length(hi)))] <- .fm_col$series[seq_len(min(8, length(hi)))]
+  op <- .fm_par()
+  on.exit(graphics::par(op), add = TRUE)
+  S <- nrow(run)
+  graphics::plot(c(1, S), c(0, 1), type = "n", xlab = "retained draw", ylab = "PIP", main = main)
+  lo <- setdiff(fit$gene_names, hi)
+  for (g in lo) graphics::lines(run[, g], col = .fm_col$other, lwd = 1)
+  # Highlighted genes are drawn from the top PIP down with decreasing width, so
+  # curves that coincide (e.g. several genes at PIP 1) stay visible.
+  lw <- stats::setNames(seq(3.5, 1.5, length.out = max(2, length(hi)))[seq_along(hi)], hi)
+  for (g in hi) graphics::lines(run[, g], col = col_hi[[g]], lwd = lw[[g]])
+  if (length(hi)) {
+    shown <- hi[seq_len(min(8, length(hi)))]
+    leg <- c(shown, if (length(lo) || length(hi) > 8) "other genes")
+    graphics::legend("bottomright", leg, col = c(col_hi[shown], if (length(leg) > length(shown)) .fm_col$other),
+                     lwd = c(rep(2, length(shown)), if (length(leg) > length(shown)) 1),
+                     bty = "n", text.col = .fm_col$ink2, cex = 0.8, ncol = if (length(leg) > 5) 2 else 1)
+  }
+  invisible(run)
+}
+
+# ---------------------------------------------------------------------------
+# PIPs and number of factors
+# ---------------------------------------------------------------------------
+
+#' Bar plot of gene PIPs with the Bayesian FDR threshold
+#'
+#' @param fit An `fmgpt` object, or a list of them (one per region), in which
+#'   case the PIPs are pooled and a single BFDR threshold is applied.
+#' @param alpha BFDR level for the dashed threshold line.
+#' @param top Show only the `top` genes with the largest PIP (default: all genes
+#'   if there are at most 50, otherwise the top 50).
+#' @param sort Order bars by decreasing PIP (default when `top` is used);
+#'   otherwise genes keep their input order.
+#' @param main Plot title.
+#' @return A data frame of genes, PIPs and selection status, invisibly.
+#' @export
+plot_pip <- function(fit, alpha = 0.1, top = NULL, sort = NULL, main = "Gene PIPs") {
+  p <- pip(fit)
+  thr <- bfdr(p, alpha)
+  if (is.null(top) && length(p) > 50) top <- 50
+  if (is.null(sort)) sort <- !is.null(top)
+  idx <- seq_along(p)
+  if (sort) idx <- order(-p)
+  if (!is.null(top)) idx <- idx[seq_len(min(top, length(idx)))]
+  pp <- p[idx]
+  sel <- pp >= thr
+  op <- .fm_par(mar = c(5, 4, 3, 1))
+  on.exit(graphics::par(op), add = TRUE)
+  bp <- graphics::barplot(pp, col = ifelse(sel, .fm_col$series[1], .fm_col$other), border = NA,
+                          ylim = c(0, 1.15), main = main, ylab = "posterior inclusion probability",
+                          yaxt = "n", las = 2, cex.names = if (length(pp) > 20) 0.6 else 0.85)
+  graphics::axis(2, at = seq(0, 1, 0.2))
+  if (thr <= 1) {
+    graphics::abline(h = thr, lty = 2, col = .fm_col$ink2)
+    graphics::text(graphics::par("usr")[2], thr, sprintf("BFDR %.2g cut-off (PIP %.2f)", alpha, thr),
+                   adj = c(1, -0.4), cex = 0.75, col = .fm_col$ink2)
+  }
+  if (length(pp) <= 30) graphics::text(bp, pp, sprintf("%.2f", pp), pos = 3, cex = 0.7, col = .fm_col$ink)
+  graphics::legend("topleft", c("selected", "not selected"), fill = c(.fm_col$series[1], .fm_col$other),
+                   border = NA, bty = "n", horiz = TRUE, text.col = .fm_col$ink2, cex = 0.8)
+  invisible(data.frame(gene = names(pp), pip = unname(pp), selected = unname(sel)))
+}
+
+#' How many factors? Truncation level and effective factors
+#'
+#' Two bar plots: the posterior distribution of the truncation level \eqn{m}
+#' (`fit$draws$m`), and the share of loading variance carried by each
+#' eigen-direction of the posterior mean of \eqn{\Lambda\Lambda^\top}. The
+#' truncation level can exceed the number of factors that matter: a column is
+#' kept while at least `min_loadings` of its loadings reach `epsilon` (see
+#' [fmgpt()]), and the retained draws may mix over several values of \eqn{m}.
+#' The directions above `threshold` (coloured) are the effective factors.
+#'
+#' @param fit An `fmgpt` object.
+#' @param which `"m"`, `"variance"` or both.
+#' @param threshold Share of loading variance that defines an effective factor.
+#' @param layout If `TRUE`, place the panels side by side (restoring the layout
+#'   afterwards).
+#' @return A list with `m` (table) and `variance` (shares), invisibly.
+#' @export
+plot_factors <- function(fit, which = c("m", "variance"), threshold = 0.05, layout = TRUE) {
+  stopifnot(inherits(fit, "fmgpt"))
+  which <- match.arg(which, c("m", "variance"), several.ok = TRUE)
+  op <- if (layout) .fm_par(mfrow = c(1, length(which)), mar = c(4, 4, 3, 1)) else .fm_par()
+  on.exit(graphics::par(op), add = TRUE)
+  tab <- table(factor(fit$draws$m, levels = seq_len(max(fit$draws$m))))
+  fv <- factor_variance(fit)
+  if ("m" %in% which) {
+    pr <- tab / sum(tab)
+    bp <- graphics::barplot(pr, col = .fm_col$series[1], border = NA, ylim = c(0, min(1, max(pr) * 1.2)),
+                            main = "Posterior of the truncation level m", xlab = "m",
+                            ylab = "proportion of draws")
+    graphics::text(bp, pr, sprintf("%.2f", pr), pos = 3, cex = 0.75, col = .fm_col$ink)
+  }
+  if ("variance" %in% which) {
+    k <- sum(fv >= threshold)
+    bp <- graphics::barplot(fv, names.arg = seq_along(fv), border = NA, ylim = c(0, 1.1),
+                            col = ifelse(fv >= threshold, .fm_col$series[1], .fm_col$other),
+                            main = sprintf("Effective factors: %d (share >= %.2g)", k, threshold),
+                            xlab = "eigen-direction of E[Lambda Lambda']", ylab = "share of loading variance")
+    graphics::abline(h = threshold, lty = 2, col = .fm_col$ink2)
+    graphics::text(bp, fv, sprintf("%.2f", fv), pos = 3, cex = 0.75, col = .fm_col$ink)
+  }
+  invisible(list(m = tab, variance = fv))
+}
+
+# ---------------------------------------------------------------------------
+# Heatmaps
+# ---------------------------------------------------------------------------
+
+#' Heatmap of gene or covariate effects on the phenotypes
+#'
+#' Shows the rotation-invariant effects on each phenotype's linear predictor:
+#' \eqn{B\Lambda^\top} for genes ([gene_trait_effects()]) or the covariate
+#' effects ([covariate_trait_effects()]). Cells whose credible interval excludes
+#' zero are marked with `*`. Blue is negative, red positive; continuous
+#' phenotypes are standardized, binary and count phenotypes are on the logit
+#' scale.
+#'
+#' @param fit An `fmgpt` object.
+#' @param type `"gene"` or `"covariate"`.
+#' @param genes Genes to show (names or indices). By default all genes if there
+#'   are at most 25, otherwise those selected at BFDR `alpha`.
+#' @param traits Phenotypes to show (default: all).
+#' @param alpha BFDR level used when `genes = NULL`.
+#' @param probs Credible interval used for the `*` marks.
+#' @param values Print the posterior means in the cells.
+#' @param main Plot title.
+#' @return The list returned by [gene_trait_effects()] or
+#'   [covariate_trait_effects()], restricted to the plotted rows and columns,
+#'   invisibly.
+#' @export
+plot_effects <- function(fit, type = c("gene", "covariate"), genes = NULL, traits = NULL,
+                         alpha = 0.1, probs = c(0.025, 0.975), values = TRUE, main = NULL) {
+  stopifnot(inherits(fit, "fmgpt"))
+  type <- match.arg(type)
+  traits <- .pick_traits(fit, traits)
+  if (type == "gene") {
+    eff <- gene_trait_effects(fit, probs)
+    rows <- .pick_genes(fit, genes, alpha, fallback_all = 25L)
+    main <- main %||% "Gene -> phenotype effects B Lambda'"
+  } else {
+    eff <- covariate_trait_effects(fit, probs)
+    rows <- rownames(eff$mean)
+    main <- main %||% "Covariate -> phenotype effects"
+  }
+  eff <- lapply(eff, function(x) x[rows, traits, drop = FALSE])
+  star <- eff$lower > 0 | eff$upper < 0
+  op <- .fm_par(mar = c(4, 6, 3, 1))
+  on.exit(graphics::par(op), add = TRUE)
+  z <- .heat_panel(eff$mean, main, star = star, values = values && length(eff$mean) <= 400)
+  graphics::mtext(sprintf("blue < 0 < red (scale +/- %.2f); * = %g%% credible interval excludes 0",
+                          z, 100 * diff(probs)), side = 1, line = 2.5, cex = 0.7, col = .fm_col$ink2)
+  invisible(eff)
+}
+
+#' Heatmaps of the aligned loadings and gene effects
+#'
+#' Per-factor summaries after aligning the factors across draws with
+#' [align_factors()]: the loadings \eqn{\Lambda} (phenotypes by factors), the
+#' gene effects \eqn{B} (genes by factors) and, for factor-level covariates,
+#' \eqn{\alpha}. Cells whose credible interval excludes zero are marked `*`.
+#'
+#' @param fit An `fmgpt` object.
+#' @param which Any of `"Lambda"`, `"B"`, `"alpha"`.
+#' @param genes Genes shown in the `B` panel (default: all if at most 25,
+#'   otherwise those selected at BFDR `alpha`).
+#' @param alpha BFDR level used when `genes = NULL`.
+#' @param aligned Output of [align_factors()]; computed with `...` if `NULL`.
+#' @param layout If `TRUE`, place the panels side by side.
+#' @param ... Passed to [align_factors()] (e.g. `k`, `rotation`, `probs`).
+#' @return The `fmgpt_factors` object, invisibly.
+#' @export
+plot_loadings <- function(fit, which = c("Lambda", "B", "alpha"), genes = NULL, alpha = 0.1,
+                          aligned = NULL, layout = TRUE, ...) {
+  stopifnot(inherits(fit, "fmgpt"))
+  which <- match.arg(which, c("Lambda", "B", "alpha"), several.ok = TRUE)
+  af <- aligned %||% align_factors(fit, ...)
+  if (is.null(af$alpha)) which <- setdiff(which, "alpha")
+  op <- if (layout) .fm_par(mfrow = c(1, length(which)), mar = c(4, 6, 3, 1)) else .fm_par()
+  on.exit(graphics::par(op), add = TRUE)
+  fac_lab <- sprintf("%s (%.0f%%)", names(af$share), 100 * af$share)
+  for (w in which) {
+    x <- af[[w]]
+    rows <- if (w == "B") .pick_genes(fit, genes, alpha, fallback_all = 25L) else rownames(x$mean)
+    M <- x$mean[rows, , drop = FALSE]
+    colnames(M) <- fac_lab
+    main <- switch(w, Lambda = "Loadings Lambda", B = "Gene effects B", alpha = "Covariate effects alpha")
+    .heat_panel(M, main, star = x$significant[rows, , drop = FALSE], values = length(M) <= 300)
+  }
+  graphics::mtext(sprintf("Factors aligned across draws (varimax reference); * = %g%% credible interval excludes 0",
+                          100 * diff(af$probs)), side = 1, line = -1.2, outer = layout, cex = 0.7,
+                  col = .fm_col$ink2)
+  invisible(af)
+}
+
+# ---------------------------------------------------------------------------
+# Path diagram
+# ---------------------------------------------------------------------------
+
+#' Path diagram: genes to factors to phenotypes
+#'
+#' Draws the estimated paths from genes (left) through the aligned latent
+#' factors (middle) to the phenotypes (right). Edge width is proportional to
+#' the absolute posterior mean (gene effects \eqn{B} and loadings
+#' \eqn{\Lambda} after [align_factors()]); red edges are positive, blue
+#' negative. By default only the genes selected at BFDR `alpha` are shown, and
+#' an edge is drawn only when its credible interval excludes zero.
+#'
+#' @param fit An `fmgpt` object.
+#' @param genes Genes to show (names or indices; default: selected at BFDR
+#'   `alpha`).
+#' @param alpha BFDR level used when `genes = NULL`.
+#' @param traits Phenotypes to show (default: all).
+#' @param hide_nonsignificant If `TRUE` (default), omit edges whose credible
+#'   interval includes zero; if `FALSE`, draw them faintly.
+#' @param drop_unconnected Omit factors without a drawn gene (or covariate)
+#'   edge, and phenotypes without a drawn loading edge.
+#' @param covariates Also show factor-level covariates as nodes on the left.
+#' @param aligned Output of [align_factors()]; computed with `...` if `NULL`.
+#' @param main Plot title.
+#' @param ... Passed to [align_factors()] (e.g. `k`, `probs`).
+#' @return A list of two data frames, `gene_factor` and `factor_trait` (and
+#'   `covariate_factor` if requested), with the posterior mean, credible
+#'   interval and whether each edge was drawn, invisibly.
+#' @examples
+#' set.seed(1)
+#' sim <- simulate_fmgpt(n1 = 100, n2 = 300, n_regions = 1, genes_per_region = 4,
+#'                       snps_per_gene = 5, q = 6, m = 1)
+#' fit <- fmgpt(sim$Y, sim$response_types, X_hat = sim$grex_gwas,
+#'              n_iter = 300, burnin = 100)
+#' plot_paths(fit, genes = 1:4)
+#' @export
+plot_paths <- function(fit, genes = NULL, alpha = 0.1, traits = NULL, hide_nonsignificant = TRUE,
+                       drop_unconnected = TRUE, covariates = FALSE, aligned = NULL,
+                       main = "Gene -> factor -> phenotype paths", ...) {
+  stopifnot(inherits(fit, "fmgpt"))
+  genes <- .pick_genes(fit, genes, alpha)
+  traits <- .pick_traits(fit, traits)
+  af <- aligned %||% align_factors(fit, ...)
+  if (covariates && is.null(af$alpha)) {
+    warning("No factor-level covariates in this fit; `covariates` ignored.", call. = FALSE)
+    covariates <- FALSE
+  }
+  edges <- function(x, rows, from, to) {
+    d <- expand.grid(from = rows, to = colnames(x$mean), stringsAsFactors = FALSE)
+    idx <- cbind(match(d$from, rownames(x$mean)), match(d$to, colnames(x$mean)))
+    d$estimate <- x$mean[idx]
+    d$lower <- x$lower[idx]
+    d$upper <- x$upper[idx]
+    d$significant <- x$significant[idx]
+    names(d)[1:2] <- c(from, to)
+    d
+  }
+  gf <- edges(af$B, genes, "gene", "factor")
+  ft <- edges(af$Lambda, traits, "trait", "factor")[, c("factor", "trait", "estimate", "lower", "upper", "significant")]
+  cf <- if (covariates) edges(af$alpha, rownames(af$alpha$mean), "covariate", "factor") else NULL
+  # A gene that is in the model in only part of the draws has many exact zeros;
+  # treat edges with posterior mean 0 as absent.
+  gf$drawn <- (gf$significant | !hide_nonsignificant) & gf$estimate != 0
+  ft$drawn <- ft$significant | !hide_nonsignificant
+  if (!is.null(cf)) cf$drawn <- cf$significant | !hide_nonsignificant
+  facs <- colnames(af$B$mean)
+  if (drop_unconnected) {
+    used_f <- unique(c(gf$factor[gf$drawn], if (!is.null(cf)) cf$factor[cf$drawn]))
+    if (length(used_f)) facs <- facs[facs %in% used_f]
+    ft$drawn <- ft$drawn & ft$factor %in% facs
+    traits <- traits[traits %in% ft$trait[ft$drawn]]
+    if (!length(traits)) traits <- unique(ft$trait)
+  }
+  left <- c(genes, if (!is.null(cf)) rownames(af$alpha$mean))
+  is_cov <- c(rep(FALSE, length(genes)), rep(TRUE, length(left) - length(genes)))
+  pos_y <- function(n) {
+    if (n == 1) return(0.5)
+    step <- min(0.84 / (n - 1), 0.22)
+    0.5 + step * ((n - 1) / 2 - seq_len(n) + 1)
+  }
+  y_left <- stats::setNames(pos_y(length(left)), left)
+  y_fac <- stats::setNames(pos_y(length(facs)), facs)
+  y_tr <- stats::setNames(pos_y(length(traits)), traits)
+  x_left <- 0.3
+  x_fac <- 1.5
+  x_tr <- 2.6
+  op <- .fm_par(mar = c(2.5, 1, 3, 1))
+  on.exit(graphics::par(op), add = TRUE)
+  graphics::plot.new()
+  graphics::plot.window(xlim = c(-0.35, 3.45), ylim = c(0, 1))
+  graphics::title(main = main)
+  cex_lab <- if (max(length(left), length(traits)) > 15) 0.6 else 0.8
+  draw <- function(d, from, x0, y0, x1, y1, wmax) {
+    for (i in which(d$drawn & d[[from]] %in% names(y0) & d$factor %in% names(y1))) {
+      faint <- !d$significant[i]
+      col <- if (d$estimate[i] > 0) .fm_col$pos else .fm_col$neg
+      graphics::segments(x0, y0[[d[[from]][i]]], x1, y1[[d$factor[i]]],
+                         lwd = 1 + 9 * abs(d$estimate[i]) / wmax,
+                         col = grDevices::adjustcolor(col, if (faint) 0.25 else 0.85),
+                         lty = if (faint) 2 else 1)
+    }
+  }
+  wl <- max(abs(c(gf$estimate[gf$drawn], if (!is.null(cf)) cf$estimate[cf$drawn])), 1e-8)
+  draw(gf, "gene", x_left + 0.05, y_left, x_fac - 0.05, y_fac, wl)
+  if (!is.null(cf)) draw(cf, "covariate", x_left + 0.05, y_left, x_fac - 0.05, y_fac, wl)
+  ft2 <- ft[ft$trait %in% traits, ]
+  wt <- max(abs(ft2$estimate[ft2$drawn]), 1e-8)
+  for (i in which(ft2$drawn)) {
+    faint <- !ft2$significant[i]
+    col <- if (ft2$estimate[i] > 0) .fm_col$pos else .fm_col$neg
+    graphics::segments(x_fac + 0.05, y_fac[[ft2$factor[i]]], x_tr - 0.05, y_tr[[ft2$trait[i]]],
+                       lwd = 1 + 6 * abs(ft2$estimate[i]) / wt,
+                       col = grDevices::adjustcolor(col, if (faint) 0.25 else 0.85),
+                       lty = if (faint) 2 else 1)
+  }
+  pips <- pip(fit)
+  graphics::points(rep(x_left, length(left)), y_left, pch = ifelse(is_cov, 23, 21), cex = 2.6,
+                   bg = ifelse(is_cov, .fm_col$neutral, .fm_col$series[1]), col = .fm_col$surface)
+  lab_left <- ifelse(is_cov, left, sprintf("%s  PIP %.2f", left, pips[left]))
+  graphics::text(x_left - 0.12, y_left, lab_left, adj = 1, cex = cex_lab, col = .fm_col$ink)
+  graphics::points(rep(x_fac, length(facs)), y_fac, pch = 22, cex = 4, bg = .fm_col$factor,
+                   col = .fm_col$surface)
+  flab <- sprintf("%s (%.0f%%)", facs, 100 * af$share[facs])
+  fw <- graphics::strwidth(flab, cex = 0.85) / 2 + 0.03
+  fh <- graphics::strheight("F", cex = 0.85)
+  graphics::rect(x_fac - fw, y_fac + 0.065 - fh, x_fac + fw, y_fac + 0.065 + fh,
+                 col = .fm_col$surface, border = NA)
+  graphics::text(x_fac, y_fac + 0.065, flab, cex = 0.85, col = .fm_col$ink)
+  types <- stats::setNames(fit$response_types, fit$phenotype_names)
+  graphics::points(rep(x_tr, length(traits)), y_tr, pch = 21, cex = 2.6, bg = .fm_col$neutral,
+                   col = .fm_col$ink2)
+  graphics::text(x_tr + 0.12, y_tr, sprintf("%s (%s)", traits, types[traits]), adj = 0, cex = cex_lab,
+                 col = .fm_col$ink)
+  rule <- if (hide_nonsignificant) {
+    sprintf("edges shown when the %g%% credible interval excludes 0", 100 * diff(af$probs))
+  } else {
+    sprintf("dashed = %g%% credible interval includes 0", 100 * diff(af$probs))
+  }
+  graphics::mtext(paste0("Width = |posterior mean| (gene effects and loadings scaled separately); red +, blue -; ",
+                         rule, ". Factor % = share of loading variance."),
+                  side = 1, line = 1, cex = 0.7, col = .fm_col$ink2)
+  out <- list(gene_factor = gf, factor_trait = ft)
+  if (!is.null(cf)) out$covariate_factor <- cf
+  invisible(out)
+}
+
+# ---------------------------------------------------------------------------
+# plot method
+# ---------------------------------------------------------------------------
+
+#' Plot an FM-GPT fit
+#'
+#' Dispatches to the plotting functions of the package.
+#'
+#' @param x An `fmgpt` object.
+#' @param type One of `"trace"` ([plot_trace()]), `"pip"` ([plot_pip()]),
+#'   `"running_pip"` ([plot_running_pip()]), `"factors"` ([plot_factors()]),
+#'   `"effects"` ([plot_effects()]), `"loadings"` ([plot_loadings()]) or
+#'   `"paths"` ([plot_paths()]).
+#' @param ... Passed to the chosen function.
+#' @return The value of the chosen function, invisibly.
+#' @export
+plot.fmgpt <- function(x, type = c("paths", "pip", "trace", "running_pip", "factors", "effects",
+                                   "loadings"), ...) {
+  type <- match.arg(type)
+  f <- switch(type, trace = plot_trace, pip = plot_pip, running_pip = plot_running_pip,
+              factors = plot_factors, effects = plot_effects, loadings = plot_loadings,
+              paths = plot_paths)
+  invisible(f(x, ...))
+}

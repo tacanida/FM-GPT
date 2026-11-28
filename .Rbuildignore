@@ -1,0 +1,9 @@
+^.*\.Rproj$
+^\.Rproj\.user$
+^docs$
+^example$
+^README\.md$
+^\.gitignore$
+^inst/sim/results$
+^tutorial$
+^inst/sim/compare_methods\.html$

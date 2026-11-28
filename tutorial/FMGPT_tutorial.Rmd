@@ -1,0 +1,1793 @@
+---
+title: "FM-GPT from start to finish"
+subtitle: "Fine-mapping TWAS signals across an EHR phenome, interpreting the results, and choosing the settings"
+author: "FMGPT package tutorial (version 0.2.0)"
+date: "`r format(Sys.Date(), '%B %d, %Y')`"
+output:
+  html_document:
+    toc: true
+    toc_float: true
+    toc_depth: 3
+    number_sections: true
+    code_folding: show
+    df_print: kable
+    fig_width: 9
+    fig_height: 5
+  pdf_document:
+    toc: true
+    toc_depth: 2
+    number_sections: true
+    latex_engine: xelatex
+    df_print: kable
+    fig_width: 9
+    fig_height: 5
+    includes:
+      in_header: preamble.tex
+mainfont: "STIX Two Text"
+monofont: "Menlo"
+monofontoptions: "Scale=0.82"
+geometry: "margin=0.9in"
+fontsize: 11pt
+linkcolor: blue
+urlcolor: blue
+params:
+  n_iter: 3000        # MCMC iterations per fit
+  burnin: 1000        # burn-in iterations
+  cores: 0            # parallel workers; 0 = all cores but one (always 1 on Windows)
+  n_reps: 10          # replicates in the accuracy study; 0 skips it
+  refit: false        # TRUE ignores the saved fits in cache_dir and refits everything
+  cache_dir: "fits"   # where fitted models are saved (relative to this file)
+---
+
+<style>
+.callout, .callouttip, .calloutwarn { border-left: 4px solid #2a78d6; background: #f0efec; padding: 0.7em 1em; margin: 1em 0; border-radius: 4px; }
+.callouttip { border-color: #1baf7a; }
+.calloutwarn { border-color: #eda100; }
+.callout p:last-child, .callouttip p:last-child, .calloutwarn p:last-child { margin-bottom: 0; }
+table { font-size: 0.92em; }
+</style>
+
+```{r setup, include = FALSE}
+pdf_out <- knitr::is_latex_output()
+knitr::opts_chunk$set(collapse = TRUE, comment = "#>", fig.align = "center",
+                      dev = if (pdf_out) "pdf" else "png", dpi = 110,
+                      message = FALSE, out.width = if (pdf_out) "100%")
+options(width = if (pdf_out) 84 else 80, knitr.kable.NA = "–")
+```
+
+::: {.callout data-latex=""}
+**What this tutorial covers.** It runs FM-GPT end to end on a simulated
+"EHR + TWAS" study where the truth is known:
+
+1. run the usual first step, a univariate TWAS of every gene against every
+   clinical phenotype, and see why its hits are hard to interpret;
+2. fine-map each TWAS locus with FM-GPT;
+3. check convergence;
+4. pick putatively causal genes with a Bayesian FDR;
+5. interpret the latent disease axes and each gene's effects on the
+   phenotypes, and check that the estimated loadings $\Lambda$ and gene
+   effects $B$ match the truth entry by entry;
+6. compare every major setting of `fmgpt()` (plug-in vs joint GReX,
+   standardized vs raw truncation, `epsilon`, fixed vs adaptive number of
+   factors, covariate handling, `Omega`, priors) and say when to use each;
+7. measure FM-GPT's accuracy over replicate datasets.
+
+Everything is reproducible. Change the `params` in the YAML header, or call
+`rmarkdown::render("FMGPT_tutorial.Rmd", params = list(n_iter = 5000))`, to
+re-run with other settings. Fitted models are saved in `fits/`, so re-knitting
+after editing the text takes seconds. Set `refit: true` (or delete `fits/`)
+after you change a model setting.
+:::
+
+```{r packages}
+library(FMGPT)    # remotes::install_github("tacanida/fm-gpt")
+library(glmnet)   # PrediXcan-style expression weights
+library(MASS)     # negative binomial GLM for the univariate TWAS of counts
+library(parallel)
+
+n_iter <- params$n_iter
+burnin <- params$burnin
+n_cores <- if (.Platform$OS.type == "windows") 1L else
+  if (params$cores > 0) params$cores else max(1L, detectCores() - 1L)
+cache_dir <- params$cache_dir
+dir.create(cache_dir, showWarnings = FALSE)
+
+# Run a named list of jobs in parallel. Every fitted model is saved to
+# cache_dir/<name>.rds and read back on the next knit, unless params$refit
+# is TRUE. Each job sets its own seed, so results do not depend on the number
+# of cores.
+run_jobs <- function(jobs) {
+  path <- file.path(cache_dir, paste0(names(jobs), ".rds"))
+  todo <- which(params$refit | !file.exists(path))
+  if (length(todo)) {
+    res <- mclapply(jobs[todo], function(f) f(), mc.cores = n_cores, mc.preschedule = FALSE)
+    for (i in seq_along(todo)) {
+      if (inherits(res[[i]], "try-error")) stop("Job ", names(jobs)[todo[i]], " failed: ", res[[i]])
+      saveRDS(res[[i]], path[todo[i]])
+    }
+  }
+  setNames(lapply(path, readRDS), names(jobs))
+}
+
+# Show a result as a formatted table (works for both HTML and PDF output)
+tab <- function(x, caption = NULL, digits = 3, ...) knitr::kable(x, digits = digits, caption = caption, ...)
+
+# Colours of the package's plots (blue = negative / first series, red = positive)
+col <- list(ink = "#0b0b0b", ink2 = "#52514e", grid = "#e1e0d9", surface = "#fcfcfb",
+            neutral = "#f0efec", blue = "#2a78d6", orange = "#eb6834", aqua = "#1baf7a",
+            yellow = "#eda100", violet = "#6250d6", red = "#e34948", grey = "#b8b7b1")
+set_par <- function(...) par(bg = col$surface, fg = col$ink2, col.axis = col$ink2,
+                             col.lab = col$ink2, font.main = 1, cex.main = 1, las = 1,
+                             tcl = -0.2, mgp = c(2, 0.5, 0), bty = "n", ...)
+```
+
+# The problem FM-GPT solves
+
+Biobanks link genotypes to **electronic health records** (EHR) with hundreds
+of clinical phenotypes. Most are binary diagnoses (ICD-10 codes or phecodes),
+some are counts (visits, prescriptions) and some are continuous (labs, BMI). A
+phenome-wide **TWAS** predicts each gene's genetically regulated expression
+(GReX) from an eQTL reference panel such as GTEx, then tests every gene
+against every phenotype. That produces three problems:
+
+* **LD and co-regulation spread the signal.** Genes near a causal gene share
+  eQTLs, so their GReX are correlated and they are TWAS-significant too. A
+  locus often has several "hits" and only one or two of them are causal.
+* **Correlated phenotypes multiply the tests.** Atrial fibrillation,
+  myocardial infarction and CRP partly measure the same thing. Testing them
+  one at a time costs power, and the many separate results are hard to
+  combine.
+* **Mixed outcome types.** Single-trait and Gaussian multi-trait
+  fine-mapping methods cannot use binary diagnoses and visit counts together.
+
+FM-GPT addresses all three in one Bayesian model, fitted one TWAS locus at a time:
+
+$$
+\underbrace{x_j = Z_j^R\gamma_j + \varepsilon_j}_{\text{(1) expression model, joint mode only}}
+\qquad
+\underbrace{F_i = B^\top \hat x_i + \alpha^\top c_i + \epsilon_i}_{\text{(2) genes} \to \text{latent factors}}
+\qquad
+\underbrace{\theta_{ik} = \mu_k + \lambda_k^\top F_i}_{\text{(3) factors} \to \text{phenotypes}}
+$$
+
+* **Equation (2)** regresses a few latent **factors** (disease axes) on the
+  GReX of the locus's genes. Each gene has an inclusion indicator, so the
+  **posterior inclusion probability (PIP)** of a gene is the probability that
+  it affects *at least one* factor. LD between genes is handled because all
+  genes of the locus compete in one regression.
+* **Equation (3)** links the factors to all phenotypes through sparse
+  loadings $\Lambda$. A multiplicative gamma process shrinkage prior chooses
+  how many factors are needed. $\theta_{ik}$ is the mean of a continuous trait
+  and the logit of a binary or negative-binomial count trait (Pólya–Gamma
+  augmentation), so the types are fitted together.
+* The **gene → phenotype effect** $B\Lambda^\top$ says which conditions a
+  gene affects, and in which direction. It does not depend on how the factors
+  are rotated.
+
+# A reproducible EHR + TWAS example
+
+We simulate a biobank-like study with a known truth. It has 4 TWAS loci (A–D),
+each with 8 genes and 8 cis-SNPs per gene. LD is strong (latent genotype
+correlation 0.7 within a gene and 0.5 between genes of a locus), so the genes'
+GReX are correlated. A reference panel of $n_1 = 300$ individuals has
+expression data, as in GTEx. A GWAS/EHR cohort of $n_2 = 3000$ individuals has
+12 phenotypes:
+
+* 7 binary diagnoses;
+* 2 counts (cardiology visits, number of prescriptions);
+* 3 continuous measures (CRP, BMI, HbA1c).
+
+The phenotypes are driven by two disease axes, similar to the two axes found in
+the UK Biobank EHR application of the FM-GPT paper:
+
+* a **cardio-inflammatory** axis (AFib, MI, ulcerative colitis, CRP,
+  cardiology visits);
+* a **metabolic** axis (BMI, HbA1c, hypothyroidism, gallstones, prescriptions).
+
+*Hypertension* loads on both axes, and *migraine* on neither (a negative
+control). Age and sex affect the axes and are adjusted for.
+
+| Locus | Causal gene | Acts on | Why it is in the example |
+|---|---|---|---|
+| A | **A3** | cardio-inflammatory (+) *and* metabolic (−) | pleiotropic "trade-off" gene whose effects cancel on hypertension |
+| B | **B6** | cardio-inflammatory | single causal gene in strong LD |
+| C | **C2**, **C5** | metabolic; cardio-inflammatory | two causal genes in one locus |
+| D | none | – | null locus: nothing should be selected |
+
+```{r simulate}
+make_ehr_example <- function(seed = 2026, n1 = 300, n2 = 3000, genes_per_locus = 8,
+                             snps_per_gene = 8, h2_expr = 0.2, effect = 1) {
+  set.seed(seed)
+  loci <- c("A", "B", "C", "D")
+  # Genotypes, cis-SNP weights and expression (Equation 1) from the package simulator
+  geno <- simulate_fmgpt(n1 = n1, n2 = n2, n_regions = length(loci),
+                         genes_per_region = genes_per_locus, snps_per_gene = snps_per_gene,
+                         rho_within = 0.7, rho_between = 0.5, h2_expr = h2_expr, q = 2, m = 1)
+  genes <- paste0(rep(loci, each = genes_per_locus), seq_len(genes_per_locus))
+  colnames(geno$X_ref) <- colnames(geno$grex_gwas) <- genes
+  snp_gene <- genes[geno$snp_gene]
+  colnames(geno$Z_ref) <- colnames(geno$Z_gwas) <- sprintf("rs%04d", seq_along(snp_gene))
+
+  types <- c(afib = "binary", mi = "binary", ulcerative_colitis = "binary",
+             crp = "continuous", cardiology_visits = "count",
+             bmi = "continuous", hba1c = "continuous", hypothyroidism = "binary",
+             gallstones = "binary", prescriptions = "count",
+             hypertension = "binary", migraine = "binary")
+  traits <- names(types)
+  # Loadings: two disease axes (Equation 3)
+  Lambda <- matrix(0, length(traits), 2, dimnames = list(traits, c("cardio_inflam", "metabolic")))
+  Lambda[c("afib", "mi", "ulcerative_colitis", "crp", "cardiology_visits", "hypertension"), 1] <-
+    c(1.0, 1.1, 0.8, 0.9, 0.6, 0.7)
+  Lambda[c("bmi", "hba1c", "hypothyroidism", "gallstones", "prescriptions", "hypertension"), 2] <-
+    c(0.9, 0.8, 1.0, 0.9, 0.5, 0.6)
+  # Gene effects on the axes, per SD of GReX (Equation 2)
+  B <- matrix(0, length(genes), 2, dimnames = list(genes, colnames(Lambda)))
+  B["A3", ] <- c(0.30, -0.30)
+  B["B6", 1] <- 0.35
+  B["C2", 2] <- 0.35
+  B["C5", 1] <- 0.25
+  B <- B * effect
+  # Covariates act on the axes
+  covariates <- cbind(age = rnorm(n2, 58, 8), sex = rbinom(n2, 1, 0.5))
+  alpha <- rbind(age = c(0.4, 0.1), sex = c(0.2, -0.3))
+  F_mat <- scale(geno$grex_gwas) %*% B + scale(covariates) %*% alpha +
+    matrix(rnorm(n2 * 2), n2, 2)
+  # Intercepts: prevalences, count means and NB dispersions
+  prev <- c(afib = 0.12, mi = 0.10, ulcerative_colitis = 0.08, hypothyroidism = 0.12,
+            gallstones = 0.10, hypertension = 0.30, migraine = 0.15)
+  r <- c(cardiology_visits = 2, prescriptions = 4)
+  mu <- setNames(numeric(length(traits)), traits)
+  mu[names(prev)] <- qlogis(prev)
+  mu[names(r)] <- log(c(1.5, 6) / r)
+  theta <- tcrossprod(F_mat, Lambda) + rep(mu, each = n2)
+  Y <- sapply(traits, function(k) switch(types[[k]],
+    continuous = theta[, k] + rnorm(n2, 0, sqrt(0.6)),
+    binary = rbinom(n2, 1, plogis(theta[, k])),
+    count = rnbinom(n2, size = r[[k]], prob = 1 - plogis(theta[, k]))))
+
+  # Truth on the scale fmgpt() reports: continuous phenotypes are standardized,
+  # binary and count phenotypes stay on the logit scale.
+  Lambda_model <- Lambda
+  cont <- types == "continuous"
+  Lambda_model[cont, ] <- Lambda[cont, ] / apply(Y[, cont], 2, sd)
+  list(Y = Y, response_types = unname(types), covariates = covariates,
+       Z_ref = geno$Z_ref, X_ref = geno$X_ref, Z_gwas = geno$Z_gwas, snp_gene = snp_gene,
+       locus = setNames(rep(loci, each = genes_per_locus), genes),
+       truth = list(B = B, Lambda = Lambda, Lambda_model = Lambda_model,
+                    gene_trait = B %*% t(Lambda_model), causal = rowSums(B != 0) > 0,
+                    grex_gwas = geno$grex_gwas, F_mat = F_mat, r = r, mu = mu))
+}
+
+ehr <- make_ehr_example()
+Y <- ehr$Y
+types <- ehr$response_types
+loci <- unique(ehr$locus)
+inputs <- c(Y = "phenotypes of the EHR cohort", Z_ref = "reference-panel genotypes (0/1/2)",
+            X_ref = "reference-panel expression", Z_gwas = "EHR-cohort genotypes (same SNPs as Z_ref)",
+            covariates = "age and sex")
+tab(data.frame(rows = sapply(ehr[names(inputs)], nrow), columns = sapply(ehr[names(inputs)], ncol),
+               contents = inputs), caption = "Inputs of the example")
+```
+
+The inputs FM-GPT needs are the same objects you would have in a real study:
+
+* the phenotype matrix `Y`, with a vector of phenotype types;
+* covariates;
+* either imputed GReX (**plug-in mode**), or reference-panel genotypes and
+  expression plus GWAS genotypes (**joint mode**).
+
+```{r pheno-summary}
+tab(data.frame(type = types, `prevalence / mean` = colMeans(Y), check.names = FALSE),
+    digits = 2, caption = "Phenotypes: type and prevalence (binary) or mean (continuous, count)")
+```
+
+The phenotypic correlation matrix shows the two blocks of conditions. In a
+real study this heatmap, together with a scree plot, is the first check that a
+factor model fits.
+
+```{r pheno-cor, fig.width = 7, fig.height = 6}
+heat <- function(M, main, zlim = c(-1, 1), digits = 2, star = NULL, cex = 0.7,
+                 mar = c(8, 9, 3, 1), legend = NULL, sequential = FALSE) {
+  set_par(mar = mar)
+  pal <- if (sequential) colorRampPalette(c(col$neutral, col$red))(101) else
+    colorRampPalette(c(col$blue, col$neutral, col$red))(101)
+  image(seq_len(ncol(M)), seq_len(nrow(M)), t(M[nrow(M):1, , drop = FALSE]), zlim = zlim,
+        col = pal, axes = FALSE, xlab = "", ylab = "", main = main)
+  axis(1, seq_len(ncol(M)), colnames(M), las = 2, lwd = 0, cex.axis = 0.8)
+  axis(2, seq_len(nrow(M)), rev(rownames(M)), lwd = 0, cex.axis = 0.8)
+  lab <- formatC(M, format = "f", digits = digits)
+  if (!is.null(star)) lab <- paste0(lab, ifelse(star, "*", ""))
+  text(rep(seq_len(ncol(M)), each = nrow(M)), rep(nrow(M):1, ncol(M)), lab, cex = cex,
+       col = ifelse(abs(M) > 0.6 * max(abs(zlim)), "white", col$ink))
+  if (!is.null(legend)) mtext(legend, side = 1, line = mar[1] - 1.2, cex = 0.75, col = col$ink2)
+}
+heat(cor(Y), "Phenotypic correlation of the 12 EHR phenotypes")
+```
+
+# Step 1 – the usual starting point: a univariate TWAS
+
+## Expression weights from the reference panel
+
+In practice you would download pre-trained weights, for example PredictDB
+elastic-net models for a GTEx tissue. Here we train the same kind of model:
+an elastic net ($\alpha = 0.5$) with 10-fold cross-validation on each gene's
+cis-SNPs in the reference panel. We then impute GReX in the EHR cohort.
+
+```{r predixcan}
+predixcan_grex <- function(Z_ref, X_ref, Z_gwas, snp_gene, seed = 1) {
+  set.seed(seed)
+  Zr <- scale(Z_ref)
+  Zg <- scale(Z_gwas, center = attr(Zr, "scaled:center"), scale = attr(Zr, "scaled:scale"))
+  sapply(setNames(colnames(X_ref), colnames(X_ref)), function(g) {
+    S <- which(snp_gene == g)
+    cv <- cv.glmnet(Zr[, S], X_ref[, g], alpha = 0.5, nfolds = 10)
+    drop(predict(cv, Zg[, S], s = "lambda.min"))
+  })
+}
+X_en <- predixcan_grex(ehr$Z_ref, ehr$X_ref, ehr$Z_gwas, ehr$snp_gene)
+has_model <- apply(X_en, 2, sd) > 1e-8     # PredictDB has no model for some genes either
+r_en <- diag(cor(X_en, ehr$truth$grex_gwas))
+tab(data.frame(`genes with a model` = tapply(has_model, ehr$locus, sum),
+               `mean cor(imputed, true GReX)` = tapply(r_en[has_model], ehr$locus[has_model], mean),
+               check.names = FALSE), digits = 2, caption = "Elastic-net GReX imputation, by locus")
+```
+
+Imputation is imperfect, as it is with real reference panels: the imputed
+GReX correlate with the true GReX at well below 1.
+
+## Gene-by-phenotype association tests
+
+Each gene is tested against each phenotype with a GLM adjusted for age and
+sex: linear for continuous traits, logistic for binary traits and negative
+binomial for counts. That is $32 \times 12 = 384$ tests.
+
+```{r twas}
+twas_scan <- function(Y, types, X, covariates) {
+  P <- sapply(seq_len(ncol(Y)), function(k) apply(X, 2, function(x) {
+    if (sd(x) < 1e-8) return(NA)
+    d <- data.frame(y = Y[, k], x = as.vector(scale(x)), covariates)
+    f <- switch(types[k],
+                continuous = lm(y ~ ., d),
+                binary = glm(y ~ ., binomial, d),
+                count = MASS::glm.nb(y ~ ., d))
+    summary(f)$coefficients["x", 4]
+  }))
+  dimnames(P) <- list(colnames(X), colnames(Y))
+  P
+}
+P_twas <- twas_scan(Y, types, X_en, ehr$covariates)
+bonf <- 0.05 / sum(!is.na(P_twas))                 # Bonferroni over all tests
+twas_hit <- apply(P_twas < bonf, 1, any, na.rm = TRUE)
+# Meta-TWAS across phenotypes with Fisher's method (as in the FM-GPT paper)
+fisher_p <- apply(P_twas, 1, function(p) pchisq(-2 * sum(log(p), na.rm = TRUE),
+                                                 2 * sum(!is.na(p)), lower.tail = FALSE))
+```
+
+```{r twas-heat, fig.width = 10, fig.height = 8.5}
+L10 <- pmin(-log10(P_twas), 30)
+heat(L10, sprintf("Univariate TWAS: -log10 p (capped at 30); * = Bonferroni significant (p < %.1e)", bonf),
+     zlim = c(0, 30), digits = 0, star = P_twas < bonf, cex = 0.6, mar = c(9, 4, 3, 1),
+     sequential = TRUE)
+```
+
+```{r twas-table}
+twas_by_locus <- t(sapply(loci, function(L) {
+  g <- names(ehr$locus)[ehr$locus == L]
+  c(`TWAS-significant genes` = sum(twas_hit[g]),
+    `of which causal` = sum(twas_hit[g] & ehr$truth$causal[g]),
+    `causal genes` = sum(ehr$truth$causal[g]),
+    `smallest Fisher meta-TWAS p` = min(fisher_p[g]))
+}))
+tab(data.frame(twas_by_locus[, 1:3], check.names = FALSE,
+               `smallest Fisher meta-TWAS p` = formatC(twas_by_locus[, 4], format = "e", digits = 1)),
+    caption = "Univariate TWAS hits by locus (Bonferroni over all gene x phenotype tests)")
+```
+
+The TWAS shows the problem:
+
+* **Spread.** At locus C, 2 genes are causal but `r sum(twas_hit[ehr$locus == "C"])`
+  are Bonferroni significant, because their GReX are correlated with C2 or C5.
+  The TWAS selects `r sum(twas_hit)` genes in total, of which only
+  `r sum(twas_hit & ehr$truth$causal)` are causal.
+* **Fragmentation.** Each gene has a separate p-value for each of the 12
+  conditions. Nothing in the output tells you that AFib, MI and CRP hits are
+  the same biology.
+* **Cancellation.** A3 raises cardio-inflammatory risk and lowers metabolic
+  risk. Its association with hypertension, which loads on both axes, is close
+  to zero (p = `r signif(P_twas["A3", "hypertension"], 2)`), so a TWAS of
+  hypertension would miss it.
+
+We now fine-map each locus. In a real analysis, the loci are the regions
+around TWAS or Fisher meta-TWAS hits, which here are all four loci (locus D
+has only chance-level signal and is kept as a negative control).
+
+# Step 2 – fit FM-GPT to each locus
+
+One call per locus. The arguments that matter most are:
+
+* `Y`, `response_types`: all phenotypes and their types, with no
+  pre-processing needed. Binary traits are coded 0/1, counts are non-negative
+  integers, and continuous traits are standardized internally.
+* `X_hat`: the imputed GReX of the locus's genes (**plug-in mode**). Genes
+  without an expression model are left out.
+* `covariates`: age and sex. They are never selected. With
+  `covariate_level = "factor"` (the default) they act on the disease axes.
+* `n_iter`, `burnin`: `r n_iter` iterations, of which `r burnin` are burn-in.
+  Every other setting is left at its default; [Choosing the settings](#settings) explains each one.
+
+```{r fit-main}
+locus_genes <- function(L, X = X_en) {
+  g <- names(ehr$locus)[ehr$locus == L]
+  g[apply(X[, g, drop = FALSE], 2, sd) > 1e-8]
+}
+fit_locus <- function(L, X = X_en, seed = 1, ...) {
+  function() {
+    set.seed(seed)
+    fmgpt(Y, types, X_hat = X[, locus_genes(L, X), drop = FALSE],
+          covariates = ehr$covariates, n_iter = n_iter, burnin = burnin, ...)
+  }
+}
+fits <- run_jobs(setNames(lapply(loci, fit_locus), paste0("main_", loci)))
+names(fits) <- loci
+# print(fits$C) gives a compact console overview; here are the same numbers as tables
+pm <- prop.table(table(fits$C$draws$m))
+tab(matrix(pm, 1, dimnames = list("share of draws", paste("m =", names(pm)))), digits = 2,
+    caption = "Locus C: posterior of the number of factors m")
+tab(t(sort(pip(fits$C), decreasing = TRUE)), caption = "Locus C: gene PIPs")
+```
+
+The tables show the posterior of the number of factors $m$ and the gene
+PIPs. At locus C, C2 and C5 have PIP ≈ 1 even though four other genes were
+TWAS significant.
+
+# Step 3 – check convergence before interpreting
+
+Three checks, in increasing order of importance:
+
+1. **`plot_trace()`.** Look at the traces of $m$, the hyperparameters, the
+   gene → phenotype effects $B\Lambda^\top$ (individual loadings are not
+   identified, so they are not traced) and the **running PIPs**. Running PIPs
+   that have flattened mean that gene selection has converged.
+2. **Several chains.** Refit with different seeds. PIPs and $B\Lambda^\top$
+   should agree between chains. Individual loadings need not, because the
+   factors can rotate.
+3. **Warnings.** `fmgpt()` warns when a binary trait's latent communality
+   exceeds 0.9 in many draws, a sign of quasi-separation (see [the truncation settings](#truncation)).
+
+```{r trace, fig.width = 10, fig.height = 8}
+plot_trace(fits$C)
+```
+
+```{r chains}
+chains_C <- run_jobs(list(chain2_C = fit_locus("C", seed = 2), chain3_C = fit_locus("C", seed = 3)))
+chains_C <- c(list(chain1 = fits$C), unname(chains_C))
+names(chains_C) <- paste0("chain", 1:3)
+pip_chains <- sapply(chains_C, pip)
+gte_chains <- sapply(chains_C, function(f) gene_trait_effects(f)$mean["C2", ])
+tab(pip_chains, caption = "Locus C: gene PIPs in three chains")
+tab(gte_chains, digits = 2, caption = "Locus C: effect of C2 on each phenotype (B Lambda') in three chains")
+```
+
+All three chains agree on the PIPs and on the gene → phenotype effects.
+
+# Step 4 – which genes are putatively causal?
+
+Pool the PIPs of all loci and select genes with the **Bayesian FDR** (BFDR):
+the largest set of genes whose average posterior probability of being null
+is at most $\alpha$. Pooling first matters, because the BFDR is a statement
+about the whole set of selected genes.
+
+```{r bfdr}
+pips <- pip(unname(fits))            # pip() on a list of fits concatenates the regions
+thr <- bfdr(pips, alpha = 0.1)
+selected <- names(pips)[pips >= thr]
+```
+
+At a Bayesian FDR of 0.1 the PIP threshold is `r round(thr, 3)`, which selects
+**`r paste(selected, collapse = ", ")`**.
+
+```{r pip-plot, fig.width = 10, fig.height = 4.5}
+set_par(mfrow = c(1, 2), mar = c(4, 4.5, 3, 1))
+gcol <- ifelse(ehr$truth$causal[names(pips)], col$blue, col$grey)
+barplot(pips, col = gcol, border = NA, las = 2, cex.names = 0.7, ylim = c(0, 1.05),
+        main = "FM-GPT gene PIPs (blue = truly causal)", ylab = "PIP")
+abline(h = thr, lty = 2, col = col$ink2)
+lp <- -log10(fisher_p[names(pips)])
+plot(lp, pips, pch = 21, cex = 1.4, bg = gcol, col = col$surface, ylim = c(-0.05, 1.08),
+     xlab = "Fisher meta-TWAS -log10 p", ylab = "FM-GPT PIP",
+     main = "Strong TWAS signal is not the same as causal")
+abline(h = thr, lty = 2, col = col$ink2)
+abline(v = -log10(0.05 / length(pips)), lty = 3, col = col$ink2)
+lab <- which(pips > 0.5)
+lab <- lab[order(lp[lab])]
+text(lp[lab], pips[lab], names(pips)[lab], pos = rep(c(3, 1), length.out = length(lab)),
+     cex = 0.7, col = col$ink2)
+```
+
+Because the truth is known, we can score both approaches:
+
+```{r accuracy-main}
+score <- function(sel, causal) c(selected = sum(sel), true_positives = sum(sel & causal),
+                                 power = mean(sel[causal]),
+                                 FDR = if (any(sel)) mean(!causal[sel]) else 0)
+causal <- ehr$truth$causal[names(pips)]
+tab(rbind(`univariate TWAS (Bonferroni)` = score(twas_hit[names(pips)], causal),
+          `FM-GPT (BFDR 0.1)` = score(names(pips) %in% selected, causal)),
+    digits = 2, caption = "Gene selection compared with the truth (4 causal genes among 32)")
+```
+
+The scatter plot shows why fine-mapping is needed. The TWAS p-values of LD
+neighbours such as C1, C6 and C7 (and A4, A7 and A8 at locus A) are tiny, yet FM-GPT gives them low PIPs:
+once the causal genes are in the model, the neighbours add nothing.
+
+::: {.callouttip data-latex=""}
+**Reading PIPs.** A PIP is the posterior probability that the gene affects
+*at least one* disease axis. It is an omnibus probability across the whole
+phenome, so there is one number per gene rather than 12 p-values.
+`pip(fit, by_factor = TRUE)` breaks it down by factor, but factor labels can
+switch during sampling, so the aligned summaries in Step 5 are usually
+easier to read.
+:::
+
+# Step 5 – what are the disease axes? {#axes}
+
+## How many factors?
+
+The truncation level $m$ (`fit$draws$m`) is the number of columns the sampler
+is currently carrying. It can include near-empty columns. The **effective
+number of factors** is the number of eigen-directions of
+$E[\Lambda\Lambda^\top]$ that carry at least 5% of the loading variance. Use
+it, together with the phenotype correlation heatmap and a scree plot, to
+decide how many axes to interpret.
+
+```{r factors, fig.width = 10, fig.height = 3.8}
+plot_factors(fits$A)
+fv <- head(summary(fits$A)$factor_variance, 4)
+tab(t(setNames(fv, paste("direction", seq_along(fv)))),
+    caption = "Locus A: share of loading variance by eigen-direction of E[Lambda Lambda']")
+```
+
+The model finds two axes, as in the truth.
+
+## Naming the axes from their loadings
+
+Factors are identified only up to rotation, and the number of factors changes
+during sampling. `align_factors()` rotates every draw onto a common varimax
+reference, so the loadings and gene effects can be summarised per factor with
+credible intervals. You then name each axis by the phenotypes it loads on, as
+in an exploratory factor analysis.
+
+```{r align}
+af <- align_factors(fits$A)
+star_fmt <- function(m, sig, digits = 2)   # posterior mean, with \* when the 95% CrI excludes 0
+  matrix(paste0(formatC(m, format = "f", digits = digits), ifelse(sig, "\\*", "")),
+         nrow(m), dimnames = dimnames(m))
+tab(star_fmt(af$Lambda$mean, af$Lambda$significant),
+    caption = sprintf("Locus A: aligned loadings (posterior means; * = 95%% CrI excludes 0). Share of loading variance: %s",
+                      paste(sprintf("%s %.0f%%", names(af$share), 100 * af$share), collapse = ", ")))
+```
+
+```{r loadings, fig.width = 10, fig.height = 5}
+plot_loadings(fits$A, aligned = af, which = c("Lambda", "B"))
+```
+
+* **F1** loads on AFib, MI, ulcerative colitis, CRP, cardiology visits and
+  hypertension: the **cardio-inflammatory** axis.
+* **F2** loads on BMI, HbA1c, hypothyroidism, gallstones, prescriptions and
+  hypertension: the **metabolic** axis.
+* Migraine has small loadings, as it should.
+
+Factor order and sign are arbitrary. `align_factors()` makes each factor's
+loadings sum to a positive number, so "up" on an axis means higher risk for
+most of its conditions.
+
+::: {.calloutwarn data-latex=""}
+**Scales of the loadings.** Loadings of continuous traits are per SD of the
+trait. Loadings of binary and count traits are on the logit / log-rate scale.
+A loading of 1.0 on AFib is therefore *not* "larger" than 0.9 on CRP in any
+meaningful sense. `fit$draws$Lambda_std` has the standardized loadings, where
+$\lambda^{*2}$ is the share of the trait's latent variance carried by the
+factor, on a common scale for all types. See [the truncation settings](#truncation).
+:::
+
+The axes are the same at every locus, because they come from the phenotypes,
+not the genes. A quick check is to compare the aligned loadings from the four
+separate fits:
+
+```{r axes-across-loci}
+axes <- lapply(fits, function(f) align_factors(f, k = 2)$Lambda$mean)
+ref <- axes$A
+tab(sapply(axes, function(a) {   # |correlation| of the matched loading columns with locus A
+  cc <- abs(cor(ref, a)); c(F1 = max(cc[1, ]), F2 = max(cc[2, ]))
+}), caption = "Correlation of each axis's loadings with the locus A fit, by locus")
+```
+
+# Step 6 – how does each gene act on the phenome?
+
+## Gene → factor → phenotype paths
+
+`plot_paths()` draws the selected genes, the aligned factors and the
+phenotypes. Only edges whose 95% credible interval excludes zero are shown.
+Red means a positive effect and blue a negative one.
+
+```{r paths, fig.width = 10, fig.height = 5.5}
+plot_paths(fits$A, aligned = af, genes = intersect(selected, fits$A$gene_names),
+           main = "Locus A: A3 pushes the cardio-inflammatory and metabolic axes in opposite directions")
+plot_paths(fits$C, genes = intersect(selected, fits$C$gene_names),
+           main = "Locus C: two causal genes, each acting on a different axis")
+```
+
+## Gene → phenotype effects on interpretable scales {#effects}
+
+$B\Lambda^\top$ is the change in each phenotype's linear predictor per SD
+increase in the gene's GReX, summed over the factors. It needs no alignment.
+To report it in clinical units:
+
+* **binary** traits: $\exp(\text{effect})$ is an **odds ratio** per SD of GReX;
+* **counts**: $\exp(\text{effect})$ is a **rate ratio**;
+* **continuous** traits: the effect is in **SDs of the trait**.
+
+```{r effects}
+gte_all <- lapply(fits, gene_trait_effects)
+eff <- do.call(rbind, lapply(gte_all, function(e) e$mean[intersect(selected, rownames(e$mean)), , drop = FALSE]))
+lo  <- do.call(rbind, lapply(gte_all, function(e) e$lower[intersect(selected, rownames(e$lower)), , drop = FALSE]))
+hi  <- do.call(rbind, lapply(gte_all, function(e) e$upper[intersect(selected, rownames(e$upper)), , drop = FALSE]))
+```
+
+```{r effects-heat, fig.width = 10, fig.height = 4.2}
+heat(eff, "Gene -> phenotype effects B Lambda' of the selected genes",
+     zlim = c(-0.5, 0.5), star = lo > 0 | hi < 0, mar = c(9, 4, 3, 1),
+     legend = "logit / log-rate scale for binary and count traits, SD units for continuous; * = 95% CrI excludes 0")
+```
+
+```{r odds-ratios}
+clinical <- function(gene, k) {
+  e <- c(eff[gene, k], lo[gene, k], hi[gene, k])
+  t <- types[match(k, colnames(Y))]
+  if (t == "continuous") sprintf("%+.2f SD [%+.2f, %+.2f]", e[1], e[2], e[3]) else
+    sprintf("%s %.2f [%.2f, %.2f]", if (t == "binary") "OR" else "RR", exp(e[1]), exp(e[2]), exp(e[3]))
+}
+tab(sapply(setNames(selected, selected), function(g) sapply(colnames(Y), function(k) clinical(g, k))),
+    caption = "Effects of the selected genes per SD of GReX, with 95% CrI: odds ratio (OR), rate ratio (RR) or change in SD units")
+```
+
+How to read this table:
+
+* **A3 is a pleiotropic trade-off gene.** Higher A3 expression raises the
+  odds of AFib, MI and ulcerative colitis and raises CRP. It lowers BMI,
+  HbA1c, hypothyroidism and gallstones. Its effect on hypertension is null
+  because the two paths cancel. The single-trait TWAS of hypertension missed
+  it, but FM-GPT finds it through the factors.
+* **B6 and C5** act on the cardio-inflammatory axis only, and **C2** on the
+  metabolic axis only. Their effects on the other axis's conditions are
+  credibly null.
+* **Migraine**, the negative control, gets only tiny effects (an OR of about
+  1.05 or 0.95). They come from its small residual loading, and some
+  credible intervals just exclude zero because $n_2$ is large. Judge effects
+  by their size as well as by the asterisks.
+
+This is the kind of summary that is hard to get from 384 marginal p-values.
+
+## How accurate are the effect estimates?
+
+```{r effects-vs-truth, fig.width = 10, fig.height = 4.8}
+gte_mean <- do.call(rbind, lapply(gte_all, `[[`, "mean"))
+gte_lo <- do.call(rbind, lapply(gte_all, `[[`, "lower"))
+gte_hi <- do.call(rbind, lapply(gte_all, `[[`, "upper"))
+tv <- ehr$truth$gene_trait[rownames(gte_mean), ]
+set_par(mfrow = c(1, 2), mar = c(4.5, 4.5, 3, 1))
+cc <- ifelse(rep(ehr$truth$causal[rownames(gte_mean)], ncol(tv)), col$blue, col$grey)
+lim <- range(c(tv, gte_lo, gte_hi))
+plot(tv, gte_mean, type = "n", xlim = lim, ylim = lim, xlab = "true effect",
+     ylab = "posterior mean (95% CrI)", main = "All gene x phenotype effects, plug-in GReX")
+abline(0, 1, col = col$grid, lwd = 2); abline(h = 0, v = 0, col = col$grid)
+segments(tv, gte_lo, tv, gte_hi, col = cc)
+points(tv, gte_mean, pch = 21, bg = cc, col = col$surface, cex = 1.1)
+legend("topleft", c("causal gene", "null gene"), pch = 21, pt.bg = c(col$blue, col$grey),
+       col = col$surface, bty = "n")
+fac <- ehr$truth$gene_trait[rownames(eff), ]
+plot(fac, eff, pch = 21, bg = col$blue, col = col$surface, cex = 1.3, xlab = "true effect",
+     ylab = "posterior mean", main = "Selected genes only")
+abline(0, 1, col = col$grid, lwd = 2)
+```
+
+The estimates track the truth closely: over all `r length(tv)` gene ×
+phenotype pairs they correlate `r round(cor(as.vector(tv), as.vector(gte_mean)), 3)`
+with the truth, and `r round(100 * mean(tv >= gte_lo & tv <= gte_hi))`% of the
+true values lie inside the 95% credible intervals. They are slightly shrunk towards zero,
+for two reasons: the GReX are imputed with error (attenuation), and the prior
+shrinks small effects. [Joint mode](#grex-mode) reduces the first.
+
+# Step 7 – does FM-GPT recover the true loadings and gene effects? {#recovery}
+
+$B\Lambda^\top$ is what you report, but FM-GPT's interpretation rests on its
+two parts:
+
+* the **loadings** $\Lambda$ ($q \times m$), which define the disease axes;
+* the **gene effects** $B$ ($p \times m$), which say which axis each gene acts
+  on.
+
+Because the truth is known here, we can check each of them entry by entry.
+
+**How the comparison is made.** A factor model is identified only up to a
+rotation of the factors. For example, $(\Lambda R, B R)$ with $R$ orthogonal
+fits the data exactly as well as $(\Lambda, B)$. So the estimates must be put
+in the same orientation as the truth before they can be compared. We do this
+in two steps, and only the second one uses the truth:
+
+1. `align_factors()` rotates every posterior draw onto a common varimax
+   solution. This is exactly what you would do with real data.
+2. Each aligned factor is matched to a true factor by **permutation and sign
+   only**, choosing the assignment that maximizes the agreement of the
+   loadings.
+
+We never rotate the estimates *towards* the truth, so any agreement is earned
+by the model and the varimax criterion.
+
+**What is the truth for a single-locus fit?** One more subtlety matters for
+interpretation:
+
+* In the simulation, each axis has residual variance 1 given *all* the causal
+  genes and the covariates.
+* A locus fit sees only the genes of that locus, through imputed GReX.
+* The genetic variance it cannot see stays in the axis's residual. That
+  variance comes from causal genes at other loci and from imputation error.
+* FM-GPT fixes the residual variance of each axis at 1 ($\Omega = I$), so
+  each axis $l$ is re-expressed in units that are larger by a factor
+  $c_l = \sqrt{1 + \text{unseen genetic variance}_l}$.
+
+Loadings are therefore multiplied by $c_l$, and gene effects divided by it.
+Their product $B\Lambda^\top$ is unchanged, which is why it needed no
+adjustment in [Step 6](#effects).
+
+The **target** of a locus fit is the simulated truth on that scale:
+
+* $\Lambda_{\text{target}} = \Lambda\,\mathrm{diag}(c)$;
+* $B_{\text{target}}$ is the regression of each axis's true genetic
+  component on the GReX of the locus's causal genes, as the fit was given
+  them, divided by $c$. With imputed GReX this includes the attenuation from
+  imputation error. Null genes stay exactly 0.
+
+`target_truth()` computes this from the genotypes and the true effects alone,
+using none of the phenotype data. Scales are per SD of each continuous trait
+(logit scale for binary and count traits) for $\Lambda$, and per SD of GReX
+for $B$.
+
+```{r recovery-helpers}
+# Truth on the scale of a locus fit (see the text). X_model is the GReX the
+# fit was given; genes are the genes of the locus. Uses no phenotype data.
+target_truth <- function(dat, X_model, genes) {
+  S <- scale(dat$truth$grex_gwas) %*% dat$truth$B     # true genetic part of each axis
+  B <- matrix(0, length(genes), ncol(S), dimnames = list(genes, colnames(S)))
+  c_l <- setNames(numeric(ncol(S)), colnames(S))
+  for (l in seq_len(ncol(S))) {   # regress each axis on the genes that truly act on it
+    on <- genes[dat$truth$B[genes, l] != 0]
+    Z <- cbind(1, scale(X_model[, on, drop = FALSE]), scale(dat$covariates))
+    ls <- lm.fit(Z, S[, l])
+    B[on, l] <- ls$coefficients[1 + seq_along(on)]
+    c_l[l] <- sqrt(1 + var(ls$residuals))             # axis scale factor
+  }
+  list(Lambda = sweep(dat$truth$Lambda_model, 2, c_l, `*`), B = sweep(B, 2, c_l, `/`),
+       scale = c_l)
+}
+# All permutations of 1..n (n is the number of factors, so small)
+perms <- function(n) {
+  if (n == 1) return(list(1L))
+  unlist(lapply(seq_len(n), function(i)
+    lapply(perms(n - 1), function(p) c(i, setdiff(seq_len(n), i)[p]))), recursive = FALSE)
+}
+# Take the varimax-aligned factors of a fit (align_factors(); no truth used) and
+# match them to the true factors by permutation and sign only. B_scale rescales
+# rows of B (joint mode, whose GReX are not standardized).
+match_to_truth <- function(af, target, B_scale = NULL) {
+  L_true <- target$Lambda
+  ip <- crossprod(L_true, af$Lambda$mean)               # true x estimated factors
+  P <- perms(ncol(L_true))
+  best <- P[[which.max(sapply(P, function(p) sum(abs(ip[cbind(seq_along(p), p)]))))]]
+  sg <- sign(ip[cbind(seq_along(best), best)])
+  genes <- rownames(af$B$mean)
+  fix <- function(x, rows, scale = 1) {
+    a <- sweep(x$lower[rows, best, drop = FALSE], 2, sg, `*`) * scale
+    b <- sweep(x$upper[rows, best, drop = FALSE], 2, sg, `*`) * scale
+    out <- list(mean = sweep(x$mean[rows, best, drop = FALSE], 2, sg, `*`) * scale,
+                lower = pmin(a, b), upper = pmax(a, b))
+    lapply(out, function(z) { colnames(z) <- colnames(L_true); z })
+  }
+  list(Lambda = fix(af$Lambda, rownames(L_true)),
+       B = fix(af$B, genes, if (is.null(B_scale)) 1 else B_scale[genes]),
+       Lambda_true = L_true, B_true = target$B[genes, , drop = FALSE])
+}
+# Stack the B estimates of several loci
+stack_B <- function(recs) {
+  out <- lapply(c(mean = "mean", lower = "lower", upper = "upper"),
+                function(s) do.call(rbind, lapply(recs, function(r) r$B[[s]])))
+  out$true <- do.call(rbind, lapply(recs, `[[`, "B_true"))
+  out
+}
+# Accuracy and support recovery of an estimated matrix
+recovery <- function(est, true) {
+  nz <- true != 0
+  sig <- est$lower > 0 | est$upper < 0                 # 95% CrI excludes 0
+  c(correlation = cor(as.vector(est$mean), as.vector(true)),
+    RMSE = sqrt(mean((est$mean - true)^2)),
+    `95% CrI coverage` = mean(true >= est$lower & true <= est$upper),
+    `non-zeros detected` = sum(sig & nz), `of` = sum(nz),
+    `zeros flagged` = sum(sig & !nz), `of ` = sum(!nz),
+    `max abs(est.) at a zero` = max(abs(est$mean[!nz])),
+    `correct sign` = mean(sign(est$mean[nz]) == sign(true[nz])))
+}
+# Format recovery() results (one row per estimate) for display
+show_recovery <- function(r) {
+  r <- rbind(r)
+  cnt <- function(x) prettyNum(round(x, 1))
+  out <- data.frame(
+    correlation = sprintf("%.3f", r[, "correlation"]),
+    RMSE = sprintf("%.3f", r[, "RMSE"]),
+    `95% CrI coverage` = sprintf("%.0f%%", 100 * r[, "95% CrI coverage"]),
+    `true non-zeros detected` = paste(cnt(r[, "non-zeros detected"]), "of", cnt(r[, "of"])),
+    `true zeros flagged` = paste(cnt(r[, "zeros flagged"]), "of", cnt(r[, "of "])),
+    `largest estimate at a true zero` = sprintf("%.3f", r[, "max abs(est.) at a zero"]),
+    `correct sign` = sprintf("%.0f%%", 100 * r[, "correct sign"]),
+    check.names = FALSE)
+  rownames(out) <- rownames(r)
+  t(out)
+}
+targets <- lapply(fits, function(f) target_truth(ehr, X_en, f$gene_names))
+rec <- lapply(loci, function(L) match_to_truth(align_factors(fits[[L]], k = 2), targets[[L]]))
+names(rec) <- loci
+Bs <- stack_B(rec)
+tab(t(sapply(targets, `[[`, "scale")), caption = "Axis scale factors c_l of each locus fit")
+```
+
+## Loadings $\Lambda$
+
+Every locus fit estimates the whole loading matrix, because the phenotypes are
+the same at every locus. Here is the fit at locus A next to the truth:
+
+```{r recovery-lambda}
+ci_fmt <- function(e, i, j) sprintf("%.2f [%.2f, %.2f]", e$mean[i, j], e$lower[i, j], e$upper[i, j])
+rA <- rec$A
+tab(data.frame(type = types,
+           `target (cardio)` = round(rA$Lambda_true[, 1], 2),
+           `estimate [95% CrI] (cardio)` = sapply(seq_len(nrow(rA$Lambda$mean)), ci_fmt, e = rA$Lambda, j = 1),
+           `target (metab.)` = round(rA$Lambda_true[, 2], 2),
+           `estimate [95% CrI] (metab.)` = sapply(seq_len(nrow(rA$Lambda$mean)), ci_fmt, e = rA$Lambda, j = 2),
+           row.names = rownames(rA$Lambda$mean), check.names = FALSE),
+    caption = "Locus A fit: loadings, target and estimate")
+```
+
+## Gene effects $B$
+
+$B$ has one row per gene, and each locus fit estimates the rows of its own
+genes. The table shows the four causal genes, with every other gene
+summarized below it. *Simulated* is the effect per SD of the true GReX.
+*Target* is that effect on the fit's scale, using the imputed GReX the fit
+was given.
+
+```{r recovery-B}
+causal_genes <- names(which(ehr$truth$causal))
+tab(data.frame(`simulated (cardio)` = ehr$truth$B[causal_genes, 1],
+           `target (cardio)` = round(Bs$true[causal_genes, 1], 3),
+           `estimate [95% CrI] (cardio)` = sapply(match(causal_genes, rownames(Bs$mean)), ci_fmt, e = Bs, j = 1),
+           `simulated (metab.)` = ehr$truth$B[causal_genes, 2],
+           `target (metab.)` = round(Bs$true[causal_genes, 2], 3),
+           `estimate [95% CrI] (metab.)` = sapply(match(causal_genes, rownames(Bs$mean)), ci_fmt, e = Bs, j = 2),
+           row.names = causal_genes, check.names = FALSE),
+    caption = "Gene effects of the causal genes: simulated, target and estimate")
+null_B <- Bs$mean[!ehr$truth$causal[rownames(Bs$mean)], ]
+```
+
+The other `r nrow(null_B)` genes have `r length(null_B)` gene-by-axis effects,
+all truly 0. Their largest posterior mean, in absolute value, is
+`r sprintf("%.3f", max(abs(null_B)))`.
+
+```{r recovery-plot, fig.width = 10, fig.height = 4.8}
+set_par(mfrow = c(1, 2), mar = c(4.5, 4.5, 3, 1))
+tcol <- c(continuous = col$blue, binary = col$orange, count = col$aqua)
+Lt <- do.call(rbind, lapply(rec, `[[`, "Lambda_true"))
+Le <- lapply(c("mean", "lower", "upper"), function(s) do.call(rbind, lapply(rec, function(r) r$Lambda[[s]])))
+lc <- rep(tcol[rep(types, length(rec))], 2)
+lim <- range(c(Lt, unlist(Le)))
+plot(Lt, Le[[1]], type = "n", xlim = lim, ylim = lim, xlab = "target loading",
+     ylab = "posterior mean (95% CrI)", main = "Loadings: 4 locus fits x 12 phenotypes x 2 axes")
+abline(0, 1, col = col$grid, lwd = 2); abline(h = 0, v = 0, col = col$grid)
+segments(Lt, Le[[2]], Lt, Le[[3]], col = lc)
+points(Lt, Le[[1]], pch = 21, bg = lc, col = col$surface, cex = 1.1)
+legend("topleft", names(tcol), pch = 21, pt.bg = tcol, col = col$surface, bty = "n")
+bc <- ifelse(rep(ehr$truth$causal[rownames(Bs$mean)], 2), col$blue, col$grey)
+lim <- range(c(Bs$true, Bs$lower, Bs$upper))
+plot(Bs$true, Bs$mean, type = "n", xlim = lim, ylim = lim, xlab = "target gene effect",
+     ylab = "posterior mean (95% CrI)", main = "Gene effects on the axes: 32 genes x 2 axes")
+abline(0, 1, col = col$grid, lwd = 2); abline(h = 0, v = 0, col = col$grid)
+segments(Bs$true, Bs$lower, Bs$true, Bs$upper, col = bc)
+points(Bs$true, Bs$mean, pch = 21, bg = bc, col = col$surface, cex = 1.1)
+legend("topleft", c("causal gene", "null gene"), pch = 21, pt.bg = c(col$blue, col$grey),
+       col = col$surface, bty = "n")
+```
+
+## Summary
+
+```{r recovery-table}
+rec_tab <- rbind(t(sapply(rec, function(r) recovery(r$Lambda, r$Lambda_true))),
+                 `B (all loci)` = recovery(Bs, Bs$true))
+rownames(rec_tab)[1:4] <- paste0("Lambda, locus ", names(rec), " fit")
+tab(show_recovery(rec_tab), caption = "Recovery of the loadings (each locus fit) and gene effects (all loci) against the target")
+```
+
+```{r recovery-numbers, include = FALSE}
+lam_rows <- rec_tab[1:4, , drop = FALSE]
+r2 <- function(x) formatC(x, format = "f", digits = 2)
+rng <- function(x, d = 2) paste(unique(formatC(range(x), format = "f", digits = d)), collapse = "–")
+B_slope <- coef(lm(Bs$mean[Bs$true != 0] ~ 0 + Bs$true[Bs$true != 0]))
+```
+
+```{r recovery-ratio, include = FALSE}
+ratio_1 <- rowMeans(sapply(rec, function(m) {
+  nz <- m$Lambda_true != 0
+  tapply((m$Lambda$mean / m$Lambda_true)[nz], rep(types, 2)[nz], mean)
+}))
+```
+
+What the comparison shows:
+
+* **The gene effects $B$ are recovered almost exactly.**
+  * All `r rec_tab["B (all loci)", "of"]` true non-zero entries are detected
+    (95% CrI excludes 0) with the correct sign: A3 on both axes in opposite
+    directions, B6 and C5 on the cardio-inflammatory axis only, and C2 on the
+    metabolic axis only.
+  * `r rec_tab["B (all loci)", "zeros flagged"]` of the
+    `r rec_tab["B (all loci)", "of "]` true zeros are flagged, and the largest
+    null estimate is `r r2(rec_tab["B (all loci)", "max abs(est.) at a zero"])`.
+  * The estimates fall on the target line (slope `r r2(B_slope)`), and the
+    95% intervals cover `r round(100 * rec_tab["B (all loci)", "95% CrI coverage"])`%
+    of the targets.
+  * FM-GPT therefore identifies both *which* genes act and *which axis* each
+    acts on, which is what distinguishes a pleiotropic gene (A3) from an
+    axis-specific one.
+* **The loadings $\Lambda$ are recovered.**
+  * Each fit's $\Lambda$ correlates `r rng(lam_rows[, "correlation"], 3)` with
+    the target.
+  * All `r lam_rows[1, "of"]` non-zero loadings are detected with the correct
+    sign in every fit.
+  * The varimax step alone, with no knowledge of the truth, finds the true
+    cardio-inflammatory and metabolic axes. That is the same axis-naming step
+    used in [Step 5](#axes).
+  * Continuous-trait loadings are on target (estimate / target =
+    `r r2(ratio_1["continuous"])`), and count loadings nearly so
+    (`r r2(ratio_1["count"])`).
+  * Binary-trait loadings are somewhat smaller than their target in this
+    dataset (`r r2(ratio_1["binary"])`). A binary outcome carries much less
+    information per person than a lab value, so these loadings are the least
+    precise. Over the [replicate study](#replicates) they average about 0.97
+    of target, so most of this gap is this dataset's noise.
+* **The small "false" loadings are tiny.**
+  * `r rng(lam_rows[, "zeros flagged"], 0)` of the
+    `r lam_rows[1, "of "]` true zeros are flagged per fit.
+  * All of them are small, at most `r rng(lam_rows[, "max abs(est.) at a zero"])`
+    against true loadings of 0.5–1.2.
+  * The largest is migraine on the metabolic axis. That is a chance
+    correlation in this sample: migraine correlates −0.04 to −0.05 with BMI
+    and HbA1c.
+  * The rest are cross-loadings below 0.1, from a slight (about 2°) offset
+    between the varimax orientation and the true axes.
+* **Coverage of the loading intervals is below nominal**
+  (`r rng(100 * lam_rows[, "95% CrI coverage"], 0)`%).
+  * The misses are mostly the binary loadings and the small cross-loadings
+    just described.
+  * Aligned intervals are computed *given* the varimax orientation, so they
+    leave out the uncertainty about the rotation itself, and can be slightly
+    too narrow.
+  * Over the replicates, coverage is close to nominal (see below). Still,
+    judge loadings by their size as well as by their asterisks.
+
+::: {.callouttip data-latex=""}
+**Comparing loadings between locus fits.** Each locus fit expresses the axes
+in its own units, so the same loading differs between fits by the scale
+factors $c_l$ shown above (here `r rng(unlist(lapply(targets, "[[", "scale")))`).
+To compare loadings across loci, cohorts or analyses, use one of three
+options:
+
+* the **direction** of the loading vector (`align_factors()` already makes
+  the reference axes comparable);
+* the **standardized loadings** in `fit$draws$Lambda_std`, which do not
+  depend on the factor scale;
+* the rotation- and scale-free gene → phenotype effects $B\Lambda^\top$.
+:::
+
+So FM-GPT identifies *which* loadings and gene effects are non-zero, and
+estimates their size and direction, not only the overall gene → phenotype
+effect. The [replicate study](#replicates) checks that this holds across
+datasets.
+
+# Interpreting FM-GPT in a real EHR study: a checklist
+
+| Question | Where to look | What a good answer looks like |
+|---|---|---|
+| Did the chain converge? | `plot_trace()`, running PIPs, 2–3 chains | flat running PIPs; PIPs and $B\Lambda^\top$ agree across chains |
+| How many disease axes? | `plot_factors()`, `summary(fit)$factor_variance`, correlation heatmap, scree plot | a clear drop after a few eigen-directions |
+| What is each axis? | `align_factors()`, `plot_loadings()` | each axis loads on a clinically coherent set of codes |
+| Which genes are causal? | `pip()` pooled over loci, then `bfdr()` | a few genes per locus, not the whole LD block |
+| Which conditions does a gene affect? | `gene_trait_effects()`, `plot_effects()`, `plot_paths()` | effects consistent with the axes the gene acts on |
+| Is a gene pleiotropic? | `plot_paths()`; signs of $B\Lambda^\top$ | effects on several axes, possibly in opposite directions |
+| Any binary trait unstable? | warnings; `fit$draws$communality` | binary communalities well below 0.9 |
+
+# Choosing the settings {#settings}
+
+Every experiment below changes one setting and keeps the rest at the defaults
+used above. All fits run together in parallel.
+
+```{r settings-jobs}
+gx <- function(L) {   # joint-mode inputs for a locus
+  g <- names(ehr$locus)[ehr$locus == L]
+  s <- ehr$snp_gene %in% g
+  list(Z_ref = ehr$Z_ref[, s], X_ref = ehr$X_ref[, g], Z_gwas = ehr$Z_gwas[, s],
+       snp_gene = ehr$snp_gene[s])
+}
+fit_joint <- function(L, seed = 1, ...) function() {
+  set.seed(seed)
+  d <- gx(L)
+  fmgpt(Y, types, Z_ref = d$Z_ref, X_ref = d$X_ref, Z_gwas = d$Z_gwas,
+        snp_gene = d$snp_gene, covariates = ehr$covariates,
+        n_iter = n_iter, burnin = burnin, ...)
+}
+fit_two_stage <- function(L, seed = 1) function() {
+  set.seed(seed)
+  d <- gx(L)
+  w <- fit_grex_weights(d$Z_ref, d$X_ref, d$snp_gene, Z_gwas = d$Z_gwas, n_iter = 2000)
+  fit <- fmgpt(Y, types, X_hat = w$X_hat, covariates = ehr$covariates,
+               n_iter = n_iter, burnin = burnin)
+  fit$X_hat <- w$X_hat
+  fit
+}
+# Truncation rules: (truncation, epsilon, min_loadings, add_init)
+trunc_grid <- list(
+  std_0.1     = list(truncation = "standardized", epsilon = 0.1, min_loadings = 2, add_init = "zero"),
+  std_0.3     = list(truncation = "standardized", epsilon = 0.3, min_loadings = 2, add_init = "zero"),
+  raw_0.1     = list(truncation = "raw", epsilon = 0.1, min_loadings = 2, add_init = "zero"),
+  raw_0.5     = list(truncation = "raw", epsilon = 0.5, min_loadings = 2, add_init = "zero"),
+  legacy_0.4  = list(truncation = "raw", epsilon = 0.4, min_loadings = 1, add_init = "prior"))
+trunc_jobs <- unlist(lapply(names(trunc_grid), function(nm) lapply(1:2, function(ch) {
+  a <- trunc_grid[[nm]]
+  function() {
+    warned <- FALSE   # record (and silence) the quasi-separation warning
+    f <- withCallingHandlers(
+      fit_locus("A", seed = 10 + ch, truncation = a$truncation, epsilon = a$epsilon,
+                min_loadings = a$min_loadings, add_init = a$add_init)(),
+      warning = function(w) { warned <<- TRUE; invokeRestart("muffleWarning") })
+    f$separation_warning <- warned
+    f
+  }
+})), recursive = FALSE)
+names(trunc_jobs) <- paste0("trunc_", rep(names(trunc_grid), each = 2), "_chain", 1:2)
+
+settings_jobs <- c(
+  setNames(lapply(loci, fit_joint), paste0("joint_", loci)),
+  setNames(lapply(loci, fit_two_stage), paste0("twostage_", loci)),
+  setNames(lapply(loci, function(L) fit_locus(L, X = ehr$truth$grex_gwas)), paste0("oracle_", loci)),
+  trunc_jobs,
+  list(mfixed2_A = fit_locus("A", m_fixed = 2),
+       mfixed4_A = fit_locus("A", m_fixed = 4),
+       minit1_A  = fit_locus("A", m_init = 1),
+       covnone_A = function() { set.seed(1)
+         fmgpt(Y, types, X_hat = X_en[, locus_genes("A")], n_iter = n_iter, burnin = burnin) },
+       covtrait_A = fit_locus("A", covariate_level = "trait"),
+       omegafull_A = fit_locus("A", Omega = "full"),
+       sparse_C = fit_locus("C", priors = fmgpt_priors(pi1_beta = c(1, 7)))))
+sfits <- run_jobs(settings_jobs)
+```
+
+## GReX: plug-in vs joint mode {#grex-mode}
+
+FM-GPT can use GReX in three ways:
+
+| Mode | Call | Information used for the expression weights |
+|---|---|---|
+| **Plug-in, external weights** | `fmgpt(Y, types, X_hat = ...)` | reference panel only, through any model (PredictDB, FUSION, UTMOST, ...) |
+| **Plug-in, two-stage Bayesian** | `w <- fit_grex_weights(Z_ref, X_ref, snp_gene, Z_gwas)` then `X_hat = w$X_hat` | reference panel only, through FM-GPT's own spike-and-slab Equation (1) |
+| **Joint** | `fmgpt(Y, types, Z_ref =, X_ref =, Z_gwas =, snp_gene =)` | reference panel **and** EHR phenotypes; weights sampled with the factor model |
+
+```{r grex-compare}
+acc <- function(Xh, g) diag(cor(Xh[, g], ehr$truth$grex_gwas[, g]))
+grex_acc <- t(sapply(loci, function(L) {
+  g <- names(ehr$locus)[ehr$locus == L]
+  ge <- locus_genes(L)
+  cj <- acc(sfits[[paste0("joint_", L)]]$X_hat, g)
+  ct <- acc(sfits[[paste0("twostage_", L)]]$X_hat, g)
+  ce <- acc(X_en, ge)
+  cs <- ehr$truth$causal
+  c(`elastic net: causal` = mean(ce[cs[ge]]), `two-stage: causal` = mean(ct[cs[g]]),
+    `joint: causal` = mean(cj[cs[g]]), `elastic net: null` = mean(ce[!cs[ge]]),
+    `two-stage: null` = mean(ct[!cs[g]]), `joint: null` = mean(cj[!cs[g]]))
+}))
+grex_acc[is.nan(grex_acc)] <- NA                 # locus D has no causal gene
+tab(grex_acc, caption = "Mean correlation of estimated with true GReX, by locus, method and gene type")
+```
+
+```{r grex-pips}
+pip_mode <- cbind(
+  oracle = pip(unname(sfits[paste0("oracle_", loci)])),
+  `elastic net` = pips[names(pip(unname(sfits[paste0("oracle_", loci)])))],
+  `two-stage` = pip(unname(sfits[paste0("twostage_", loci)])),
+  joint = pip(unname(sfits[paste0("joint_", loci)])))
+pip_mode[is.na(pip_mode)] <- 0          # genes without an elastic-net model
+sel_mode <- apply(pip_mode, 2, function(p) p >= bfdr(p, 0.1))
+cs <- ehr$truth$causal[rownames(pip_mode)]
+runtime <- sapply(c("oracle", "main", "twostage", "joint"), function(m) {
+  f <- if (m == "main") fits else sfits[paste0(m, "_", loci)]
+  sum(sapply(f, function(x) x$settings$runtime))
+})
+tab(cbind(t(sapply(colnames(pip_mode), function(m) score(sel_mode[, m], cs))),
+          `FM-GPT runtime, 4 loci (s)` = round(runtime)),
+    digits = 2, caption = "Gene selection at BFDR 0.1 by GReX mode")
+tab(pip_mode[cs | apply(pip_mode, 1, max) > 0.3, ],
+    caption = "PIPs by GReX mode: causal genes and any gene with PIP > 0.3")
+```
+
+```{r grex-plot, fig.width = 10, fig.height = 4.5}
+set_par(mfrow = c(1, 2), mar = c(4.5, 4.5, 3, 1))
+gte_joint <- do.call(rbind, lapply(sfits[paste0("joint_", loci)], function(f) gene_trait_effects(f)$mean))
+# Joint-mode GReX are not standardized (see the note below): rescale the effects
+# to "per SD of GReX" before comparing them with plug-in mode and the truth.
+sd_joint <- unlist(lapply(sfits[paste0("joint_", loci)], function(f) apply(f$X_hat, 2, sd)))
+names(sd_joint) <- sub("^joint_.\\.", "", names(sd_joint))
+gte_joint <- gte_joint * sd_joint[rownames(gte_joint)]
+tvj <- ehr$truth$gene_trait[rownames(gte_joint), ]
+ccj <- ehr$truth$causal[rownames(gte_joint)]
+plot(tv[ehr$truth$causal[rownames(tv)], ], gte_mean[ehr$truth$causal[rownames(tv)], ], pch = 21,
+     bg = col$orange, col = col$surface, cex = 1.2, xlab = "true effect", ylab = "posterior mean",
+     main = "Causal-gene effects B Lambda': plug-in vs joint")
+points(tvj[ccj, ], gte_joint[ccj, ], pch = 21, bg = col$blue, col = col$surface, cex = 1.2)
+abline(0, 1, col = col$grid, lwd = 2)
+legend("topleft", c("plug-in (elastic net)", "joint"), pch = 21, pt.bg = c(col$orange, col$blue),
+       col = col$surface, bty = "n")
+g <- "C2"
+plot(ehr$truth$grex_gwas[, g], sfits$joint_C$X_hat[, g], pch = 16, cex = 0.4,
+     col = adjustcolor(col$blue, 0.35), xlab = "true GReX", ylab = "estimated GReX",
+     main = sprintf("%s: joint r = %.3f, elastic net r = %.3f", g,
+                    cor(sfits$joint_C$X_hat[, g], ehr$truth$grex_gwas[, g]),
+                    cor(X_en[, g], ehr$truth$grex_gwas[, g])))
+```
+
+```{r grex-slope}
+slope <- function(est, true) unname(coef(lm(as.vector(est) ~ 0 + as.vector(true))))
+cg <- ehr$truth$causal[rownames(tv)]
+tab(data.frame(`slope of estimate on truth` = c(slope(gte_mean[cg, ], tv[cg, ]),
+                                               slope(gte_joint[ccj, ], tvj[ccj, ])),
+               row.names = c("plug-in (elastic net)", "joint"), check.names = FALSE),
+    digits = 2, caption = "Causal-gene effects B Lambda': slope of estimate on truth (1 = unbiased)")
+```
+
+::: {.calloutwarn data-latex=""}
+**Effect scale in joint mode.** In plug-in mode `fmgpt()` standardizes
+`X_hat`, so $B$ and $B\Lambda^\top$ are per SD of GReX. In joint mode the
+GReX are $\hat x_j = Z_j\gamma_j$ on the scale of standardized genotypes and
+expression, so their variance is about the expression heritability
+(`r round(median(sd_joint^2), 2)` here), not 1. To report joint-mode effects
+per SD of GReX, multiply each gene's row of `gene_trait_effects(fit)` by
+`sd(fit$X_hat[, gene])`, as in the code above. PIPs are unaffected.
+:::
+
+The same entry-by-entry check of $\Lambda$ and $B$ as in
+[Step 7](#recovery), for every GReX mode:
+
+```{r grex-recovery}
+mode_fits <- list(`true GReX (oracle)` = sfits[paste0("oracle_", loci)],
+                  `elastic net (plug-in)` = fits,
+                  `two-stage (plug-in)` = sfits[paste0("twostage_", loci)],
+                  joint = sfits[paste0("joint_", loci)])
+# Two targets for each fit: the truth on the scale of the GReX the fit was
+# given (its own target; joint mode aims at the true GReX), and the truth on
+# the scale of the true GReX. The second shows how much imputation attenuates B.
+mode_rec <- t(sapply(names(mode_fits), function(m) {
+  r <- lapply(mode_fits[[m]], function(f) {
+    X_own <- switch(m, `elastic net (plug-in)` = X_en, `two-stage (plug-in)` = f$X_hat,
+                    ehr$truth$grex_gwas)
+    af <- align_factors(f, k = 2)
+    bs <- if (m == "joint") apply(f$X_hat, 2, sd)
+    list(own = match_to_truth(af, target_truth(ehr, X_own, f$gene_names), bs),
+         grex = match_to_truth(af, target_truth(ehr, ehr$truth$grex_gwas, f$gene_names), bs))
+  })
+  own <- lapply(r, `[[`, "own")
+  B <- stack_B(own)
+  Bg <- stack_B(lapply(r, `[[`, "grex"))
+  nz <- B$true != 0
+  rl <- sapply(own, function(x) recovery(x$Lambda, x$Lambda_true))
+  rb <- recovery(B, B$true)
+  c(`Lambda: correlation` = mean(rl["correlation", ]), `Lambda: RMSE` = mean(rl["RMSE", ]),
+    `Lambda: CrI coverage` = mean(rl["95% CrI coverage", ]),
+    `B: RMSE` = rb[["RMSE"]], `B: CrI coverage` = rb[["95% CrI coverage"]],
+    `B: non-zeros found (of 5)` = rb[["non-zeros detected"]],
+    `B: zeros flagged` = rb[["zeros flagged"]],
+    `B slope on own target` = unname(coef(lm(B$mean[nz] ~ 0 + B$true[nz]))),
+    `B slope on true-GReX effect` = unname(coef(lm(Bg$mean[nz] ~ 0 + Bg$true[nz]))))
+}))
+tab(t(mode_rec), caption = "Recovery of loadings and gene effects by GReX mode")
+```
+
+The loadings come from the phenotypes, so every mode recovers them equally
+well. The gene effects $B$ depend on the GReX. The last two columns separate
+FM-GPT from the expression model:
+
+* **Slope on own target.** This measures how well FM-GPT estimates the
+  effect of the GReX it was given. It is close to 1 in every mode.
+* **Slope on true-GReX effect.** This measures how close the estimate is to
+  the effect of the *true* GReX:
+  * with **imputed GReX** (elastic net, two-stage), it is below 1, because
+    imputation error attenuates the effect, as in any regression on a noisy
+    covariate;
+  * **joint mode** recovers most of that attenuation, because the phenotypes
+    sharpen the expression weights of the causal genes.
+
+**When to use which:**
+
+* **Plug-in with external weights** is the default choice for a large EHR
+  study, for three reasons:
+  * you only need the GWAS genotypes to impute GReX once, and individual-level
+    reference data (for example GTEx) are often not available to you;
+  * it is the fastest mode;
+  * it lets you use weights from whichever tissue and method you trust.
+* **Two-stage Bayesian** weights (`fit_grex_weights()`) help when you have the
+  reference panel but no pre-trained models. They also keep Equation (1)'s
+  spike-and-slab prior, which suits sparse cis-architecture.
+* **Joint mode** lets the phenotypes inform the expression weights of genes
+  that matter for the phenome. For the causal genes, this gives GReX that are
+  closer to the truth and less attenuated gene → phenotype effects, and the
+  uncertainty in the GReX carries into the PIPs. It needs individual-level
+  reference data and costs a little more time. In our earlier validation the
+  largest null PIPs were somewhat higher in joint mode. A gene that enters the
+  model can adapt its weights to the factors, so treat borderline joint-mode
+  PIPs with a little more caution in high-LD loci.
+
+## Number of factors: `epsilon`, `truncation`, `min_loadings`, `add_init` {#truncation}
+
+FM-GPT does not need you to fix the number of factors. The sampler adds and
+drops loading columns adaptively (Bhattacharya & Dunson, 2011), with a
+probability that decays over iterations. A column is **dropped** when fewer
+than `min_loadings` of its loadings reach `epsilon`. Otherwise a new column is
+**added**, and `add_init` says how it starts.
+
+### Raw vs standardized loading cut-offs
+
+The key question is *on what scale* loadings are compared with `epsilon`.
+
+* `truncation = "raw"` compares $|\lambda_{kl}|$ itself. That is natural when
+  every phenotype is a standardized Gaussian, as in Bhattacharya & Dunson's
+  setting. In an EHR phenome it is not: a raw loading is in SD units for CRP
+  and on the logit scale for AFib, the binary latent residual has variance
+  $\pi^2/3 \approx 3.3$, and the factor variance exceeds 1 once genes and
+  covariates act on it. The same `epsilon` therefore means "negligible" for
+  one trait and "large" for another.
+* `truncation = "standardized"` (the default) compares the latent-correlation
+  loading
+  $$\lambda^*_{kl}=\frac{\lambda_{kl}\,\mathrm{sd}(F_l)}{\sqrt{\sum_h\lambda_{kh}^2\mathrm{Var}(F_h)+v_k}},\qquad
+  v_k = \tau_k^2,\ \pi^2/3,\ \text{or}\ \psi_1\!\big((1/\bar y_k+1/r_k)^{-1}\big)$$
+  for continuous, binary and count traits. $\lambda^{*2}_{kl}$ is the share of
+  trait $k$'s latent variance carried by factor $l$, on the same scale for
+  every type. So `epsilon = 0.1` means "explains less than 1% of the
+  variance" for a lab value, a diagnosis and a visit count alike.
+
+The true loadings of our example show how far apart the two scales are:
+
+```{r std-loadings}
+Ft <- ehr$truth$F_mat
+v <- setNames(numeric(ncol(Y)), colnames(Y))
+v[types == "continuous"] <- 0.6
+v[types == "binary"] <- pi^2 / 3
+cnt <- types == "count"
+v[cnt] <- trigamma(1 / (1 / colMeans(Y[, cnt]) + 1 / ehr$truth$r))
+Lr <- ehr$truth$Lambda
+lam_std <- sweep(Lr, 2, apply(Ft, 2, sd), `*`) / sqrt(rowSums(sweep(Lr^2, 2, apply(Ft, 2, var), `*`)) + v)
+data.frame(type = types,
+           raw = round(ehr$truth$Lambda_model[, 1] + ehr$truth$Lambda_model[, 2], 2),
+           standardized = round(lam_std[, 1] + lam_std[, 2], 2),
+           row.names = colnames(Y))[rowSums(Lr != 0) == 1, ]
+```
+
+On the model scale, AFib's raw loading (1.00) is larger than CRP's (0.67).
+Yet AFib's standardized loading is smaller (0.56 against 0.82): the factor
+explains about 31% of AFib's latent variance but 67% of CRP's. A raw cut-off
+therefore means a different amount of signal for every trait type. A raw
+`epsilon` of 0.5 is half of AFib's loading but three quarters of CRP's, and it
+is the *same* as the true loading of prescriptions.
+
+### `min_loadings` and `add_init`
+
+* **`min_loadings = 2`** (default) also drops a column that loads on a single
+  trait. Such a column is not a shared axis. For a continuous trait it
+  duplicates the residual. For a binary trait it is a per-person random
+  intercept that the likelihood cannot identify: with one 0/1 outcome per
+  person, its size is held only by the prior.
+* **`add_init = "zero"`** (default) starts a new column at loadings of 0, so
+  it grows only as far as the data support. `"prior"` draws it from the
+  heavy-tailed prior, as in the original algorithm. A large draw on a binary
+  trait can start the column in a **quasi-separated** mode, with a huge logit
+  loading and factor scores lined up with the 0/1 outcome, which the Gibbs
+  sampler rarely leaves.
+
+The old 0.1 tutorial used the legacy rule (`truncation = "raw"`,
+`min_loadings = 1`, `add_init = "prior"`) with `epsilon = 0.4`. We compare it
+with the new defaults, two chains each, on locus A:
+
+```{r trunc-compare}
+bin <- types == "binary"
+disc <- types != "continuous"
+trunc_summary <- do.call(rbind, lapply(names(trunc_jobs), function(nm) {
+  f <- sfits[[nm]]
+  fv <- summary(f)$factor_variance
+  data.frame(
+    rule = sub("trunc_(.*)_chain.", "\\1", nm), chain = sub(".*chain", "", nm),
+    `mean m` = mean(f$draws$m),
+    `effective factors` = sum(fv >= 0.05),
+    `PIP A3` = pip(f)["A3"],
+    `max null PIP` = max(pip(f)[names(pip(f)) != "A3"]),
+    `RMSE of B Lambda'` = sqrt(mean((gene_trait_effects(f)$mean - ehr$truth$gene_trait[f$gene_names, ])^2)),
+    `max logit loading` = median(apply(f$draws$Lambda[, disc, , drop = FALSE], 1, function(x) max(abs(x), na.rm = TRUE))),
+    `max binary communality` = median(apply(f$draws$communality[, bin, drop = FALSE], 1, max)),
+    `share of draws with h2 > 0.9` = mean(apply(f$draws$communality[, bin, drop = FALSE], 1, max) > 0.9),
+    `separation warning` = f$separation_warning,
+    check.names = FALSE, row.names = NULL)
+}))
+num <- vapply(trunc_summary, is.numeric, TRUE)
+trunc_summary[num] <- lapply(trunc_summary[num], round, 3)
+shown <- cbind(run = paste0(trunc_summary$rule, "/", trunc_summary$chain), trunc_summary[, -(1:2)])
+names(shown) <- c("rule/chain", "mean m", "eff. factors", "PIP A3", "max null PIP",
+                  "RMSE B Lambda'", "max logit load.", "max binary h2", "draws h2 > 0.9",
+                  "warning")
+tab(shown, caption = "Locus A: truncation rules, two chains each")
+```
+
+Columns: mean truncation level $m$; effective factors (≥ 5% of the
+loading variance); PIP of the causal gene A3; largest PIP of a null gene;
+RMSE of $B\Lambda^\top$ against the truth; median over draws of the largest
+binary or count loading; median over draws of the largest binary-trait
+communality $h^2$; share of draws in which a binary $h^2$ exceeds 0.9; and
+whether `fmgpt()` gave its quasi-separation warning.
+
+```{r trunc-plot, fig.width = 10, fig.height = 4.5}
+set_par(mfrow = c(1, 2), mar = c(4.5, 4.5, 3, 1))
+rules <- names(trunc_grid)
+rc <- setNames(c(col$blue, col$aqua, col$yellow, col$orange, col$red), rules)
+plot(NA, xlim = c(1, n_iter - burnin), ylim = c(1, max(sapply(sfits[names(trunc_jobs)], function(f) max(f$draws$m)))),
+     xlab = "retained draw", ylab = "number of factors m", main = "Truncation level, chain 1")
+for (r in rules) lines(sfits[[paste0("trunc_", r, "_chain1")]]$draws$m, type = "s", col = rc[r], lwd = 2)
+legend("topleft", rules, col = rc, lwd = 2, bty = "n", cex = 0.8, bg = col$surface)
+boxplot(lapply(setNames(rules, rules), function(r) unlist(lapply(1:2, function(ch)
+  apply(sfits[[paste0("trunc_", r, "_chain", ch)]]$draws$communality[, bin, drop = FALSE], 1, max)))),
+  col = rc, border = col$ink2, ylim = c(0, 1), ylab = "max binary-trait communality",
+  main = "Binary-trait stability (> 0.9 = quasi-separation)", las = 2, cex.axis = 0.8, outline = FALSE)
+abline(h = 0.9, lty = 2, col = col$ink2)
+```
+
+```{r trunc-numbers, include = FALSE}
+ts <- function(rule, col) range(trunc_summary[trunc_summary$rule == rule, col])
+fmt <- function(x, d = 1) paste(unique(formatC(x, format = "f", digits = d)), collapse = "–")
+new_rules <- trunc_summary$rule != "legacy_0.4"
+```
+
+What the comparison shows:
+
+* **New defaults: standardized, `epsilon` 0.1 or 0.3** (blue, aqua). The
+  truncation level stays near the true 2 factors (mean $m$ =
+  `r fmt(ts("std_0.1", "mean m"))`). Binary-trait communalities stay
+  moderate (about `r fmt(ts("std_0.1", "max binary communality"), 2)`) and
+  $B\Lambda^\top$ is accurate (RMSE `r fmt(ts("std_0.1", "RMSE of B Lambda'"), 3)`).
+  The results hardly change between 0.1 and 0.3, because the cut-off means the
+  same share of variance on every trait.
+* **Raw cut-off with the new `min_loadings = 2` and `add_init = "zero"`**
+  (yellow, orange). On this phenome the raw rule gave the same answers as the
+  standardized one: every loading of the two true axes is far from 0.1 and 0.5
+  on either scale, and the other two safeguards already prevent idle or
+  exploding columns. The raw rule is still the less safe choice. Its meaning
+  shifts with the mix of trait types (see the table above), so an `epsilon`
+  that works for one phenome can delete a weak but real binary-heavy axis, or
+  keep a noise column, in another.
+* **Legacy rule** (red: raw, `min_loadings = 1`, `add_init = "prior"`,
+  `epsilon = 0.4`, as in the 0.1 tutorial). This rule breaks down on a
+  binary-heavy phenome:
+  * the truncation level drifts to $m \approx$ `r fmt(ts("legacy_0.4", "mean m"))`;
+  * the largest logit loading reaches `r fmt(ts("legacy_0.4", "max logit loading"), 0)`
+    (truth: 1.1);
+  * a binary trait's communality is above 0.9 in
+    `r fmt(100 * ts("legacy_0.4", "share of draws with h2 > 0.9"), 0)`% of
+    draws, the quasi-separation that triggers `fmgpt()`'s warning;
+  * the $B\Lambda^\top$ error is
+    `r fmt(ts("legacy_0.4", "RMSE of B Lambda'") / max(trunc_summary[new_rules, "RMSE of B Lambda'"]), 0)`
+    times larger.
+
+  The PIPs were still right (A3 = 1). A blown-up column rarely carries gene
+  signal, so gene *selection* is robust, but the loadings and effects you
+  would interpret are not. The package's larger study,
+  `example/epsilon_sensitivity.R`, found the same for every legacy chain with
+  `epsilon` ≥ 0.3.
+
+**When to choose which:**
+
+* Keep `truncation = "standardized"` with `epsilon` between 0.05 and 0.3
+  whenever binary or count traits are present, which is almost always the
+  case with EHR data. Use a smaller `epsilon` to keep weak axes and a larger
+  one for a more parsimonious factor structure.
+* `truncation = "raw"` is reasonable only when all phenotypes are continuous
+  and standardized, such as imaging-derived phenotypes. Even then, the
+  standardized rule gives the same answer.
+* Use `min_loadings = 1` and `add_init = "prior"` (with `truncation = "raw"`)
+  only to reproduce results obtained with the original rule, such as those of
+  the 0.1 tutorial.
+
+### Adaptive vs fixed number of factors (`m_fixed`, `m_init`, `m_max`)
+
+```{r m-compare}
+mf <- list(`adaptive (default)` = fits$A, `adaptive, m_init = 1` = sfits$minit1_A,
+           `m_fixed = 2` = sfits$mfixed2_A, `m_fixed = 4` = sfits$mfixed4_A)
+tab(t(sapply(mf, function(f) c(
+  `mean m` = mean(f$draws$m),
+  `effective factors` = sum(summary(f)$factor_variance >= 0.05),
+  `PIP A3` = unname(pip(f)["A3"]),
+  `max null PIP` = max(pip(f)[names(pip(f)) != "A3"]),
+  `RMSE of B Lambda'` = sqrt(mean((gene_trait_effects(f)$mean - ehr$truth$gene_trait[f$gene_names, ])^2)),
+  `runtime (s)` = f$settings$runtime))),
+  caption = "Locus A: adaptive vs fixed number of factors")
+```
+
+* **Adaptive** (`m_fixed = NULL`) is the default and the right first run. A
+  missing factor is recovered even from `m_init = 1`.
+* **`m_fixed`** gives faster, cleaner chains with a stable factor labelling,
+  but only once you know the number of axes. A common workflow follows the
+  paper's EHR application:
+  1. run the adaptive model on a few loci;
+  2. pick $m$ from `plot_factors()`, the correlation heatmap and a scree plot;
+  3. fit all loci with `m_fixed = m`, which also makes the axes comparable
+     across loci.
+
+  Fixing $m$ too large (4 here) does not change the effective number of
+  factors or $B\Lambda^\top$, because the shrinkage prior empties the extra
+  columns. The spare columns do give weak null genes more room, and A8's PIP
+  rose here (still far below the BFDR threshold). Fixing $m$ too small merges
+  axes and can hide genes that act only on the missing one.
+* **Borderline genes vary between runs.** The largest null PIP (A8 or A2,
+  whose GReX correlate with A3) moves between about 0.1 and 0.5 across the
+  settings and seeds in this section. That variation is Monte Carlo and
+  model uncertainty about a weak gene. It is why you pool loci, use the BFDR
+  rather than a fixed PIP cut-off, and run more than one chain for loci that
+  matter.
+* `m_max` caps the number of columns (default $q$). Lower it for very large
+  phenomes to bound the cost per iteration.
+
+## Covariates: factor level vs trait level
+
+```{r cov-compare}
+cv <- list(`factor level (default)` = fits$A, `trait level` = sfits$covtrait_A,
+           `not adjusted` = sfits$covnone_A)
+tab(t(sapply(cv, function(f) c(
+  `PIP A3` = unname(pip(f)["A3"]),
+  `max null PIP` = max(pip(f)[names(pip(f)) != "A3"]),
+  `RMSE of B Lambda'` = sqrt(mean((gene_trait_effects(f)$mean - ehr$truth$gene_trait[f$gene_names, ])^2)),
+  `runtime (s)` = f$settings$runtime))),
+  caption = "Locus A: ways of handling the covariates")
+tab(t(covariate_trait_effects(fits$A)$mean), digits = 2,
+    caption = "Locus A: covariate effects on each phenotype, per SD of the covariate (factor level)")
+```
+
+* **`covariate_level = "factor"`** (default) puts age and sex in Equation
+  (2), so gene effects are adjusted effects on the axes. It costs only $d$
+  parameters per factor. It fits when covariates act on the same biology,
+  for example age raising cardiovascular risk overall.
+* **`covariate_level = "trait"`** gives each phenotype its own covariate
+  effects. Use it for covariates with strong trait-specific effects, such as
+  sex for sex-specific diagnoses, or for technical covariates (assessment
+  centre, genotyping batch, EHR data source) that should not shape the axes.
+  It has more parameters ($q \times d$).
+* **Ignoring covariates** did no harm here. The simulated age and sex are
+  independent of the genotypes, and the gene effects are strong. In real data
+  neither holds:
+  * leaving covariates out leaves their variation in the factors, which
+    inflates the axes' residual variance and costs power for weaker genes
+    (power fell from 0.9 to 0.8 in the package's validation simulation,
+    `inst/sim/`);
+  * genetic PCs are needed to guard against confounding by population
+    structure, which this simulation does not have.
+
+  Always adjust for at least age, sex and the top genetic PCs.
+
+## Factor residual covariance: `Omega`
+
+```{r omega}
+tab(rbind(identity = pip(fits$A), full = pip(sfits$omegafull_A)),
+    caption = "Locus A: gene PIPs with Omega = identity and Omega = full")
+```
+
+`Omega = "identity"` (default) fixes the residual covariance of the factors
+given the genes, as in Bhattacharya & Dunson. The factor scale is then
+identified, and the aligned loadings and gene effects are on interpretable
+scales. `Omega = "full"` estimates an unstructured covariance. It is only
+weakly identified, because it trades off against $\Lambda$ and $B$, so the
+PIPs barely change and the per-factor summaries become harder to read. Keep
+the default unless you have a specific reason to model correlated factor
+residuals.
+
+## Priors (`fmgpt_priors()`)
+
+```{r priors}
+tab(rbind(`pi1 ~ Beta(1, 1) (default)` = pip(fits$C), `pi1 ~ Beta(1, 7)` = pip(sfits$sparse_C)),
+    caption = "Locus C: gene PIPs under two priors on the share of causal genes")
+```
+
+The defaults are weakly informative and work well across the scenarios we
+have tried. The priors you are most likely to adjust:
+
+| Prior | Default | Change it when |
+|---|---|---|
+| `pi1_beta`: Beta prior on the share of causal genes in a locus | `c(1, 1)` | you expect about one causal gene per locus in large loci; `c(1, p - 1)` puts the prior mean at $1/p$ and lowers null PIPs (compare the table above) |
+| `pi2_beta`: share of factors a causal gene acts on | `c(1, 1)` | you expect mostly axis-specific genes (`c(1, 3)`) or broad pleiotropy |
+| `s2_shape`, `s2_rate`: scale of gene effects | `2, 0.1` | GReX effects are expected to be very small (large $n_2$, as in UK Biobank: lower `s2_rate`) |
+| `nu_discrete`: tail of the loading prior for binary and count traits | `NULL` (same as `nu = 3`) | you still see quasi-separation warnings; 10 gives lighter tails |
+| `adapt_alpha0`, `adapt_alpha1`, `adapt_start` | `-1, -5e-4, 20` | long chains: the adaptation probability $e^{\alpha_0+\alpha_1 t}$ is still 8% at $t = 3000$; a more negative `adapt_alpha1` lets it settle sooner |
+
+Two related arguments of `fmgpt()`:
+
+* `count_overdispersion = TRUE` adds an observation-level random effect to
+  count traits. Use it for zero-inflated or very heavy-tailed utilization
+  counts.
+* `thin` reduces storage for long chains.
+
+## Summary of settings
+
+| Argument | Default | Alternatives | Recommendation for EHR phenomes |
+|---|---|---|---|
+| GReX mode | – | `X_hat` (plug-in) / `Z_ref, X_ref, Z_gwas, snp_gene` (joint) | plug-in with PredictDB-type weights; joint when you have reference data and want the best effect estimates for the selected genes |
+| `truncation` | `"standardized"` | `"raw"` | standardized whenever any phenotype is binary or a count |
+| `epsilon` | 0.1 | (0, 1) | 0.05–0.3; results are stable in this range |
+| `min_loadings` | 2 | 1 | 2 |
+| `add_init` | `"zero"` | `"prior"` | `"zero"` |
+| `m_fixed` | `NULL` (adaptive) | an integer | adaptive first, then fix $m$ for the full genome-wide run |
+| `covariates`, `covariate_level` | `"factor"` | `"trait"` | age, sex and PCs at the factor level; technical or sex-specific covariates at the trait level |
+| `Omega` | `"identity"` | `"full"` | identity |
+| `n_iter`, `burnin` | 5000, `n_iter/2` | – | 3000–5000 with 1000–2000 burn-in; check the running PIPs |
+| `priors` | `fmgpt_priors()` | – | defaults; consider a sparser `pi1_beta` for large loci |
+
+# How accurate is FM-GPT? A replicate study {#replicates}
+
+One dataset can be lucky. Here we repeat the whole pipeline on
+`r params$n_reps` independent datasets with the same design but new
+genotypes, expression, noise and elastic-net weights. For each dataset we
+fine-map all four loci with plug-in GReX (default settings) and compare with
+the univariate TWAS. Set `n_reps` in the YAML header to change the number of
+replicates, or 0 to skip this section.
+
+```{r replicates, eval = params$n_reps > 0}
+rep_job <- function(rep) function() {
+  d <- make_ehr_example(seed = 5000 + rep)
+  Xr <- predixcan_grex(d$Z_ref, d$X_ref, d$Z_gwas, d$snp_gene, seed = rep)
+  P <- twas_scan(d$Y, d$response_types, Xr, d$covariates)
+  per_locus <- lapply(setNames(unique(d$locus), unique(d$locus)), function(L) {
+    g <- names(d$locus)[d$locus == L]
+    g <- g[apply(Xr[, g, drop = FALSE], 2, sd) > 1e-8]
+    set.seed(rep)
+    f <- fmgpt(d$Y, d$response_types, X_hat = Xr[, g], covariates = d$covariates,
+               n_iter = n_iter, burnin = burnin)
+    # keep only what is needed: PIPs, the aligned factor summaries (no draws)
+    # and this dataset's truth on the fit's scale
+    af <- align_factors(f, k = 2)
+    list(pip = pip(f), af = list(Lambda = af$Lambda, B = af$B), target = target_truth(d, Xr, g))
+  })
+  pp <- unlist(lapply(unname(per_locus), `[[`, "pip"))
+  p_all <- setNames(numeric(nrow(P)), rownames(P))
+  p_all[names(pp)] <- pp
+  list(pip = p_all, min_p = apply(P, 1, min, na.rm = TRUE), n_tests = sum(!is.na(P)),
+       causal = d$truth$causal, loci = per_locus)
+}
+reps <- run_jobs(setNames(lapply(seq_len(params$n_reps), rep_job),
+                          paste0("replicate_", seq_len(params$n_reps))))
+auc <- function(score, y) {             # Mann-Whitney AUC
+  r <- rank(score); n1 <- sum(y); n0 <- sum(!y)
+  (sum(r[y]) - n1 * (n1 + 1) / 2) / (n1 * n0)
+}
+rep_tab <- do.call(rbind, lapply(reps, function(r) {
+  sel_f <- r$pip >= bfdr(r$pip, 0.1)
+  sel_t <- r$min_p < 0.05 / r$n_tests
+  rbind(data.frame(method = "FM-GPT (BFDR 0.1)", t(score(sel_f, r$causal)),
+                   AUC = auc(r$pip, r$causal)),
+        data.frame(method = "univariate TWAS (Bonferroni)", t(score(sel_t, r$causal)),
+                   AUC = auc(-log10(r$min_p), r$causal)))
+}))
+agg <- aggregate(. ~ method, rep_tab, mean)
+tab(agg, caption = sprintf("Gene selection, mean over %d replicate datasets", length(reps)))
+```
+
+```{r replicates-plot, eval = params$n_reps > 0, fig.width = 10, fig.height = 4.5}
+set_par(mfrow = c(1, 2), mar = c(4.5, 4.5, 3, 1))
+gpip <- do.call(rbind, lapply(reps, function(r) data.frame(gene = names(r$pip), pip = r$pip,
+                                                            causal = r$causal[names(r$pip)])))
+gpip$gene <- factor(gpip$gene, levels = names(reps[[1]]$pip))
+stripchart(pip ~ gene, gpip, vertical = TRUE, method = "jitter", jitter = 0.2, pch = 16, cex = 0.7,
+           col = ifelse(ehr$truth$causal[levels(gpip$gene)], adjustcolor(col$blue, 0.8),
+                        adjustcolor(col$grey, 0.8)),
+           las = 2, cex.axis = 0.7, ylab = "PIP", ylim = c(0, 1),
+           main = sprintf("FM-GPT PIPs over %d replicates (blue = causal)", length(reps)))
+m <- as.matrix(aggregate(cbind(power, FDR) ~ method, rep_tab, mean)[, -1])
+rownames(m) <- c("FM-GPT", "TWAS")
+barplot(t(m), beside = TRUE, col = c(col$blue, col$orange), border = NA, ylim = c(0, 1),
+        main = "Mean power and FDR", legend.text = c("power", "FDR"),
+        args.legend = list(bty = "n", x = "topright", border = NA))
+```
+
+Across replicates FM-GPT has the same power as the TWAS, because a causal gene
+with a real effect is TWAS-significant too. Its FDR is far lower
+(`r round(agg$FDR[agg$method == "FM-GPT (BFDR 0.1)"], 2)` against
+`r round(agg$FDR[agg$method != "FM-GPT (BFDR 0.1)"], 2)`). FM-GPT selects about
+`r round(agg$selected[agg$method == "FM-GPT (BFDR 0.1)"], 1)` genes per
+dataset against `r round(agg$selected[agg$method != "FM-GPT (BFDR 0.1)"], 1)`
+for the TWAS. The PIP strip chart shows that the causal genes (A3, B6, C2 and
+C5) are near 1 in every replicate. Null genes mostly stay below 0.3, and every
+gene at the null locus D stays low. Now and then an LD neighbour of a causal
+gene (C7 or C8 here) reaches 0.4–0.65 in one replicate. Those genes are the
+source of FM-GPT's few false discoveries, and they are why the BFDR, rather
+than a single PIP, is the unit of inference.
+
+The AUCs show *where* the gain comes from in this scenario. The causal genes
+do have the smallest TWAS p-values, so the TWAS *ranks* genes almost as well.
+But no p-value threshold separates them from their LD neighbours, which are
+also highly significant. FM-GPT's PIPs are calibrated probabilities, so a
+Bayesian FDR threshold on them actually controls the false discoveries. The
+effects here are strong, so this is an easy scenario. With weaker effects,
+more causal genes per locus or stronger LD, FM-GPT also ranks genes better
+than single-trait and factor-based alternatives (see the simulations in
+Canida et al., 2026).
+
+## Loadings and gene effects across replicates
+
+Each replicate also has its own true $\Lambda$ and $B$, so the
+[Step 7](#recovery) comparison can be repeated in every dataset: varimax
+alignment, then matching by permutation and sign only. Each value below is
+the mean over replicates; the $\Lambda$ values are also averaged over the four
+locus fits.
+
+```{r replicates-recovery, eval = params$n_reps > 0}
+for (i in seq_along(reps))   # match each replicate's aligned factors to its truth
+  reps[[i]]$rec <- lapply(reps[[i]]$loci, function(x) match_to_truth(x$af, x$target))
+rep_rec <- lapply(reps, function(r) {
+  lam <- sapply(r$rec, function(x) recovery(x$Lambda, x$Lambda_true))
+  B <- stack_B(r$rec)
+  nz <- B$true != 0
+  ratio <- rowMeans(sapply(r$rec, function(x) {     # estimate / target, non-zero loadings
+    nzL <- x$Lambda_true != 0
+    tapply((x$Lambda$mean / x$Lambda_true)[nzL], rep(types, ncol(x$Lambda_true))[nzL], mean)
+  }))
+  list(Lambda = rowMeans(lam), B = recovery(B, B$true), ratio = ratio,
+       B_slope = unname(coef(lm(B$mean[nz] ~ 0 + B$true[nz]))))
+})
+rep_summary <- rbind(
+  Lambda = colMeans(t(sapply(rep_rec, `[[`, "Lambda"))),
+  B = colMeans(t(sapply(rep_rec, `[[`, "B"))))
+rownames(rep_summary) <- c("Lambda (mean of 4 locus fits)", "B (all loci)")
+tab(show_recovery(rep_summary),
+    caption = sprintf("Recovery of loadings and gene effects, mean over %d replicates", length(reps)))
+n_ok_L <- sum(sapply(reps, function(r) all(sapply(r$rec, function(x)
+  all((x$Lambda$lower > 0 | x$Lambda$upper < 0)[x$Lambda_true != 0])))))
+n_ok_B <- sum(sapply(rep_rec, function(x) x$B[["non-zeros detected"]] == x$B[["of"]] &&
+                                          x$B[["correct sign"]] == 1))
+tab(data.frame(result = c(paste(n_ok_L, "of", length(reps)), paste(n_ok_B, "of", length(reps)),
+                          sprintf("%.2f", mean(sapply(rep_rec, `[[`, "B_slope")))),
+               row.names = c("replicates in which every true non-zero loading is detected in all 4 locus fits",
+                             "replicates in which every true non-zero gene effect is detected, with the correct sign",
+                             "slope of B estimates on target (causal entries), mean over replicates")),
+    caption = "Per-replicate checks")
+ratio_tab <- sapply(rep_rec, `[[`, "ratio")
+tab(cbind(mean = rowMeans(ratio_tab), min = apply(ratio_tab, 1, min), max = apply(ratio_tab, 1, max)),
+    caption = "Estimated / target non-zero loading, by trait type, over replicates")
+```
+
+```{r replicates-recovery-plot, eval = params$n_reps > 0, fig.width = 10, fig.height = 4.8}
+set_par(mfrow = c(1, 2), mar = c(4.5, 4.5, 3, 1))
+lam_all <- do.call(rbind, lapply(reps, function(r) do.call(rbind, lapply(r$rec, function(x)
+  data.frame(true = as.vector(x$Lambda_true), est = as.vector(x$Lambda$mean),
+             type = rep(types, ncol(x$Lambda_true)))))))
+plot(lam_all$true, lam_all$est, pch = 16, cex = 0.6,
+     col = adjustcolor(tcol[lam_all$type], 0.45), xlab = "target loading", ylab = "posterior mean",
+     main = sprintf("Loadings: %d replicates x 4 loci", length(reps)))
+abline(0, 1, col = col$grid, lwd = 2)
+legend("topleft", names(tcol), pch = 16, col = tcol, bty = "n")
+B_all <- do.call(rbind, lapply(reps, function(r) {
+  B <- stack_B(r$rec)
+  data.frame(true = as.vector(B$true), est = as.vector(B$mean))
+}))
+nzB <- B_all$true != 0
+plot(B_all$true, B_all$est, pch = 16, cex = 0.6,
+     col = ifelse(nzB, adjustcolor(col$blue, 0.7), adjustcolor(col$grey, 0.5)),
+     xlab = "target gene effect", ylab = "posterior mean",
+     main = sprintf("Gene effects: %d replicates x 32 genes x 2 axes", length(reps)))
+abline(0, 1, col = col$grid, lwd = 2)
+legend("topleft", c("causal gene", "null gene"), pch = 16, col = c(col$blue, col$grey), bty = "n")
+```
+
+```{r replicates-recovery-numbers, include = FALSE, eval = params$n_reps > 0}
+rs <- rep_summary
+rownames(rs) <- c("Lambda", "B")
+rr <- rowMeans(ratio_tab)
+```
+
+The single-dataset results hold up across replicates:
+
+* **Gene effects.**
+  * In `r n_ok_B` of `r length(reps)` replicates every true non-zero entry of
+    $B$ is detected, with the correct sign and on the correct axis.
+  * On average `r round(rs["B", "zeros flagged"], 1)` of the 59 true zeros
+    are flagged per replicate.
+  * The estimates correlate `r r2(rs["B", "correlation"])` with the target,
+    with slope `r r2(mean(sapply(rep_rec, "[[", "B_slope")))`, and the 95%
+    intervals cover `r round(100 * rs["B", "95% CrI coverage"])`% of the
+    targets.
+* **Loadings.**
+  * In `r n_ok_L` of `r length(reps)` replicates every true non-zero loading
+    is detected in every locus fit.
+  * The loadings correlate `r r2(rs["Lambda", "correlation"])` with the
+    target, and the intervals cover
+    `r round(100 * rs["Lambda", "95% CrI coverage"])`% of them, close to
+    nominal.
+  * About `r round(rs["Lambda", "zeros flagged"], 1)` of the 12 true zeros
+    are flagged per fit, at most `r r2(rs["Lambda", "max abs(est.) at a zero"])`
+    on average.
+* **Binary loadings.**
+  * Over replicates they average `r r2(rr["binary"])` of their target
+    (continuous `r r2(rr["continuous"])`, count `r r2(rr["count"])`).
+  * So the larger gap in the single dataset above was mostly that dataset's
+    noise.
+  * What remains is a small shrinkage of the least informative loadings, as
+    expected from a shrinkage prior.
+
+# Applying FM-GPT to your own EHR study
+
+A template for a real analysis:
+
+```{r template, eval = FALSE}
+library(FMGPT)
+# 1. Phenotypes: EHR-derived codes (e.g. phecodes) as 0/1, utilisation as counts,
+#    labs as continuous. Keep codes with prevalence > 1%, and focus on the
+#    phenotypes with at least one TWAS hit (the paper used 39 of 169).
+Y     <- ...                 # n x q
+types <- ...                 # "binary", "count" or "continuous" for each column
+covs  <- cbind(age, sex, PC1, PC2, ..., PC10)
+
+# 2. GReX for all genes, e.g. from PredictDB weights for a relevant tissue
+X_hat <- ...                 # n x p, columns named by gene
+
+# 3. Loci: windows (e.g. +/- 1 Mb) around genes with a significant univariate or
+#    Fisher meta-TWAS p-value; merge overlapping windows.
+loci  <- ...                 # list of character vectors of gene names
+
+# 4. Fit each locus (in parallel or as cluster array jobs); save the fits.
+fits <- parallel::mclapply(seq_along(loci), function(i) {
+  set.seed(i)
+  fmgpt(Y, types, X_hat = X_hat[, loci[[i]], drop = FALSE], covariates = covs,
+        n_iter = 5000, burnin = 2000)          # later: m_fixed = <chosen m>
+}, mc.cores = 8)
+
+# 5. Pool the PIPs over all loci and select genes with the Bayesian FDR
+pips <- pip(fits)
+selected <- names(pips)[pips >= bfdr(pips, alpha = 0.1)]
+
+# 6. Interpret: axes (align_factors, plot_loadings) and gene effects
+#    (gene_trait_effects, plot_paths, plot_effects) for the loci with selected genes.
+```
+
+**Practical notes:**
+
+* **Runtime.** Cost grows with $n_2 \times q$, mainly through Pólya–Gamma
+  sampling for binary and count traits, and only mildly with the number of
+  genes. A locus here ($n_2 = 3000$, $q = 12$, `r n_iter` iterations) took
+  about `r round(median(sapply(fits, function(f) f$settings$runtime)))` s.
+  Loci are independent, so they parallelize perfectly.
+* **Rare codes.** Very rare binary codes carry little information and are the
+  most prone to unstable loadings. A prevalence filter (≥ 1%) and the
+  standardized truncation rule handle this.
+* **Gene names.** Use the same gene identifiers in `X_hat`, `X_ref` and
+  `snp_gene`. In joint mode, a SNP that is cis to two genes appears once for
+  each gene.
+* **Reporting.** Report the selected genes with their PIPs, the number of
+  axes and their loadings, and the gene → phenotype effects as odds or rate
+  ratios with credible intervals.
+
+# Session information
+
+```{r session}
+sessionInfo()
+```

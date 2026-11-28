@@ -1,0 +1,272 @@
+#' Posterior inclusion probabilities of genes
+#'
+#' The gene-level PIP is the posterior probability of the omnibus alternative
+#' \eqn{H_a: \bigcup_l \{\beta_{jl} \neq 0\}}, i.e. that gene \eqn{j} affects at
+#' least one latent factor (Canida et al., 2026, Methods section 4). It is the
+#' proportion of retained draws in which \eqn{I^{(\beta)}_j = 1} and
+#' \eqn{U^{(\beta)}_{jl} = 1} for some active factor \eqn{l}.
+#'
+#' @param fit An `fmgpt` object, or a list of `fmgpt` objects (one per region),
+#'   in which case the PIPs are concatenated.
+#' @param by_factor If `TRUE`, return the \eqn{p \times m_{max}} matrix of
+#'   \eqn{P(\beta_{jl} \neq 0 \mid data)}, averaging over the draws in which
+#'   factor \eqn{l} exists. Factor labels can change when factors are added or
+#'   dropped, so interpret this with the trace of `fit$draws$m` in mind.
+#' @return A named numeric vector (or matrix when `by_factor = TRUE`).
+#' @export
+pip <- function(fit, by_factor = FALSE) {
+  if (is.list(fit) && !inherits(fit, "fmgpt")) {
+    return(unlist(lapply(fit, pip, by_factor = FALSE)))
+  }
+  stopifnot(inherits(fit, "fmgpt"))
+  B <- fit$draws$B
+  nz <- !is.na(B) & B != 0
+  if (by_factor) {
+    present <- apply(!is.na(B), c(2, 3), sum)
+    out <- apply(nz, c(2, 3), sum) / present
+    out[present == 0] <- NA
+    return(out)
+  }
+  stats::setNames(apply(nz, 2, function(x) mean(rowSums(x) > 0)), fit$gene_names)
+}
+
+#' Bayesian false discovery rate threshold
+#'
+#' Finds the PIP cutoff that controls the Bayesian FDR
+#' \eqn{BFDR(z) = \sum_j (1 - PIP_j) d_j(z) / \sum_j d_j(z)},
+#' \eqn{d_j(z) = I\{1 - PIP_j < z\}}, at level `alpha` (Newton et al., 2004;
+#' Canida et al., 2026, Methods section 4). Genes with `pips >= bfdr(pips, alpha)`
+#' are declared putatively causal. Pool the PIPs of all regions before calling.
+#'
+#' @param pips Numeric vector of gene PIPs, e.g. from [pip()].
+#' @param alpha Target BFDR level.
+#' @return The PIP threshold (1 if no gene can be selected; values above 1 never
+#'   select anything).
+#' @examples
+#' pips <- c(0.99, 0.95, 0.6, 0.2, 0.01)
+#' thr <- bfdr(pips, 0.1)
+#' pips >= thr
+#' @export
+bfdr <- function(pips, alpha = 0.1) {
+  stopifnot(is.numeric(pips), all(pips >= 0 & pips <= 1, na.rm = TRUE))
+  phat <- sort(1 - pips)
+  fdr <- cumsum(phat) / seq_along(phat)
+  k <- max(c(0, which(fdr <= alpha)))
+  if (k == 0) return(1 + .Machine$double.eps)
+  unname(1 - phat[k])
+}
+
+#' Posterior summaries of the factor loadings
+#'
+#' Applies the post-hoc unit scaling of Canida et al. (2026) to every stored
+#' draw: each loading column \eqn{\lambda_l} is divided by its Euclidean norm and
+#' the corresponding column of \eqn{B} is multiplied by it, so
+#' \eqn{\Lambda F^\top} is unchanged. Columns are sign-aligned with the last
+#' draw, loadings smaller than `threshold` in absolute value are set to zero,
+#' and the results are averaged over the draws in which each factor exists.
+#' The chain itself is never modified.
+#'
+#' @param fit An `fmgpt` object.
+#' @param unit_scale Normalize each loading column to unit length.
+#' @param threshold Loadings below this absolute value (after scaling) are set
+#'   to zero; use 0 to keep all.
+#' @param m Number of leading factors to report (default: posterior median of m).
+#' @return A list with `Lambda` (\eqn{q \times m}) and `B` (\eqn{p \times m})
+#'   posterior means and `n_draws`, the number of draws each factor was present.
+#' @export
+fmgpt_loadings <- function(fit, unit_scale = TRUE, threshold = 0.1, m = NULL) {
+  stopifnot(inherits(fit, "fmgpt"))
+  L <- fit$draws$Lambda
+  B <- fit$draws$B
+  S <- dim(L)[1]
+  if (is.null(m)) m <- max(1L, as.integer(round(stats::median(fit$draws$m))))
+  m <- min(m, dim(L)[3])
+  ref <- L[S, , seq_len(m), drop = FALSE][1, , ]
+  ref <- matrix(ref, dim(L)[2], m)
+  L_sum <- matrix(0, dim(L)[2], m)
+  B_sum <- matrix(0, dim(B)[2], m)
+  n <- integer(m)
+  for (s in seq_len(S)) {
+    for (l in seq_len(m)) {
+      lam <- L[s, , l]
+      if (anyNA(lam)) next
+      bl <- B[s, , l]
+      if (unit_scale) {
+        nr <- sqrt(sum(lam^2))
+        if (nr > 0) {
+          lam <- lam / nr
+          bl <- bl * nr
+        }
+      }
+      if (!anyNA(ref[, l]) && sum(lam * ref[, l]) < 0) {
+        lam <- -lam
+        bl <- -bl
+      }
+      lam[abs(lam) < threshold] <- 0
+      L_sum[, l] <- L_sum[, l] + lam
+      B_sum[, l] <- B_sum[, l] + bl
+      n[l] <- n[l] + 1L
+    }
+  }
+  den <- rep(pmax(n, 1L), each = nrow(L_sum))
+  Lm <- L_sum / den
+  Bm <- B_sum / rep(pmax(n, 1L), each = nrow(B_sum))
+  dimnames(Lm) <- list(fit$phenotype_names, paste0("factor", seq_len(m)))
+  dimnames(Bm) <- list(fit$gene_names, paste0("factor", seq_len(m)))
+  list(Lambda = Lm, B = Bm, n_draws = n)
+}
+
+#' @export
+print.fmgpt <- function(x, ...) {
+  S <- length(x$draws$m)
+  cat("FM-GPT fit (", x$mode, " GReX mode, Omega = ", x$Omega, ")\n", sep = "")
+  cat("  phenotypes:", length(x$response_types),
+      paste0("(", paste(names(table(x$response_types)), table(x$response_types),
+                        sep = ": ", collapse = ", "), ")"), "\n")
+  cat("  genes:", length(x$gene_names), "  retained draws:", S,
+      "  runtime:", sprintf("%.1fs", x$settings$runtime), "\n")
+  tab <- table(x$draws$m)
+  cat("  number of factors (posterior):", paste(names(tab), tab, sep = ": ", collapse = ", "), "\n")
+  p <- sort(pip(x), decreasing = TRUE)
+  cat("  top gene PIPs:\n")
+  print(round(utils::head(p, 5), 3))
+  invisible(x)
+}
+
+#' Summarise an FM-GPT fit
+#'
+#' @param object An `fmgpt` object.
+#' @param alpha BFDR level used to flag genes within this region. For genome-
+#'   or phenome-wide control, pool PIPs across regions and use [bfdr()].
+#' @param ... Unused.
+#' @return An object of class `summary.fmgpt` with a gene table (PIP and BFDR
+#'   selection), the posterior distribution of the truncation level \eqn{m},
+#'   and `factor_variance`, the eigenvalue shares of the posterior mean of
+#'   \eqn{\Lambda\Lambda^\top}. The truncation level can exceed the number of
+#'   factors carrying appreciable variance: a column is kept while at least
+#'   `min_loadings` of its loadings (standardized by default, see the
+#'   `truncation` argument of [fmgpt()]) reach `epsilon`, and the retained draws
+#'   may mix over several values of \eqn{m}. `factor_variance` does not depend
+#'   on the rotation or labelling of the factors, so it is the better guide to
+#'   the effective number of factors.
+#' @export
+summary.fmgpt <- function(object, alpha = 0.1, ...) {
+  p <- pip(object)
+  thr <- bfdr(p, alpha)
+  genes <- data.frame(gene = names(p), pip = p, selected = p >= thr, row.names = NULL)
+  out <- list(genes = genes[order(-genes$pip), ], threshold = thr, alpha = alpha,
+              m = table(object$draws$m), factor_variance = factor_variance(object),
+              mode = object$mode, runtime = object$settings$runtime)
+  if (object$mode == "joint") out$pip_snp <- object$pip_snp
+  structure(out, class = "summary.fmgpt")
+}
+
+#' @export
+print.summary.fmgpt <- function(x, ...) {
+  cat("FM-GPT summary (", x$mode, " mode)\n", sep = "")
+  cat("Posterior of the truncation level m:\n")
+  print(x$m)
+  fv <- utils::head(x$factor_variance, 6)
+  cat("Share of loading variance by eigen-direction of E[Lambda Lambda']:",
+      paste(sprintf("%.2f", fv), collapse = " "), "\n")
+  cat(sprintf("\nGenes (BFDR %.2f threshold on PIP = %.3f):\n", x$alpha, x$threshold))
+  print(x$genes, row.names = FALSE, digits = 3)
+  invisible(x)
+}
+
+# Eigenvalue shares of the posterior mean of Lambda Lambda' (rotation invariant).
+factor_variance <- function(fit) {
+  L <- fit$draws$Lambda
+  q <- dim(L)[2]
+  LL <- matrix(0, q, q)
+  for (s in seq_len(dim(L)[1])) {
+    l <- L[s, , ]
+    l <- matrix(l, q)[, colSums(is.na(matrix(l, q))) == 0, drop = FALSE]
+    LL <- LL + tcrossprod(l)
+  }
+  ev <- pmax(eigen(LL / dim(L)[1], symmetric = TRUE, only.values = TRUE)$values, 0)
+  ev / sum(ev)
+}
+
+#' Gene-by-phenotype effects
+#'
+#' Summarises \eqn{B\Lambda^\top}, the effect of each gene's GReX on each
+#' phenotype's linear predictor, transmitted through the latent factors. Unlike
+#' \eqn{B} and \eqn{\Lambda} separately, this product does not depend on the
+#' sign, order or rotation of the factors, so it can be compared directly
+#' across fits or with a simulation truth.
+#'
+#' Scales: GReX are standardized (plug-in mode) or on the standardized-genotype
+#' scale (joint mode); continuous phenotypes are standardized; binary and count
+#' phenotypes are on the logit scale. Covariates are not included.
+#'
+#' @param fit An `fmgpt` object.
+#' @param probs Quantiles for the credible interval.
+#' @return A list with `mean`, `lower` and `upper`, each a \eqn{p \times q}
+#'   matrix (genes in rows, phenotypes in columns).
+#' @examples
+#' set.seed(1)
+#' sim <- simulate_fmgpt(n1 = 100, n2 = 300, n_regions = 1, genes_per_region = 4,
+#'                       snps_per_gene = 5, q = 6, m = 1)
+#' fit <- fmgpt(sim$Y, sim$response_types, X_hat = sim$grex_gwas,
+#'              n_iter = 300, burnin = 100)
+#' round(gene_trait_effects(fit)$mean, 2)
+#' @export
+gene_trait_effects <- function(fit, probs = c(0.025, 0.975)) {
+  stopifnot(inherits(fit, "fmgpt"))
+  L <- fit$draws$Lambda
+  B <- fit$draws$B
+  S <- dim(L)[1]
+  p <- dim(B)[2]
+  q <- dim(L)[2]
+  draws <- array(NA_real_, c(S, p, q))
+  for (s in seq_len(S)) {
+    m <- fit$draws$m[s]
+    draws[s, , ] <- matrix(B[s, , seq_len(m)], p, m) %*% t(matrix(L[s, , seq_len(m)], q, m))
+  }
+  dn <- list(fit$gene_names, fit$phenotype_names)
+  out <- list(mean = apply(draws, c(2, 3), mean),
+              lower = apply(draws, c(2, 3), stats::quantile, probs[1]),
+              upper = apply(draws, c(2, 3), stats::quantile, probs[2]))
+  lapply(out, function(x) { dimnames(x) <- dn; x })
+}
+
+#' Covariate-by-phenotype effects
+#'
+#' Summarises the effect of each covariate on each phenotype's linear
+#' predictor. With `covariate_level = "factor"` this is \eqn{\alpha\Lambda^\top}
+#' (transmitted through the factors, rotation invariant); with
+#' `covariate_level = "trait"` it is the direct trait-level coefficient.
+#' Covariates are standardized internally, so effects are per standard
+#' deviation of the covariate; phenotype scales are as in
+#' [gene_trait_effects()].
+#'
+#' @param fit An `fmgpt` object fitted with `covariates`.
+#' @param probs Quantiles for the credible interval.
+#' @return A list with `mean`, `lower` and `upper`, each a \eqn{d \times q}
+#'   matrix (covariates in rows, phenotypes in columns).
+#' @export
+covariate_trait_effects <- function(fit, probs = c(0.025, 0.975)) {
+  stopifnot(inherits(fit, "fmgpt"))
+  A <- fit$draws$alpha
+  if (is.null(A)) stop("This fit has no covariates.", call. = FALSE)
+  L <- fit$draws$Lambda
+  S <- dim(L)[1]
+  q <- dim(L)[2]
+  factor_level <- identical(fit$covariate_level, "factor")
+  d <- if (factor_level) dim(A)[2] else dim(A)[3]
+  draws <- array(NA_real_, c(S, d, q))
+  for (s in seq_len(S)) {
+    if (factor_level) {
+      m <- fit$draws$m[s]
+      draws[s, , ] <- matrix(A[s, , seq_len(m)], d, m) %*% t(matrix(L[s, , seq_len(m)], q, m))
+    } else {
+      draws[s, , ] <- t(matrix(A[s, , ], q, d))
+    }
+  }
+  dn <- list(fit$covariate_names %||% paste0("cov", seq_len(d)), fit$phenotype_names)
+  out <- list(mean = apply(draws, c(2, 3), mean),
+              lower = apply(draws, c(2, 3), stats::quantile, probs[1]),
+              upper = apply(draws, c(2, 3), stats::quantile, probs[2]))
+  lapply(out, function(x) { x <- matrix(x, d, q); dimnames(x) <- dn; x })
+}

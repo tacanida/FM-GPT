@@ -1,0 +1,33 @@
+% LaTeX additions for the PDF version of the tutorial
+\usepackage{tcolorbox}
+\tcbuselibrary{breakable,skins}
+\definecolor{fmblue}{HTML}{2A78D6}
+\definecolor{fmaqua}{HTML}{1BAF7A}
+\definecolor{fmyellow}{HTML}{EDA100}
+\definecolor{fmneutral}{HTML}{F0EFEC}
+\newtcolorbox{callout}{breakable, enhanced, colback=fmneutral, colframe=fmneutral,
+  borderline west={3pt}{0pt}{fmblue}, arc=2pt, boxrule=0pt, left=8pt, right=8pt,
+  top=6pt, bottom=6pt, before skip=10pt, after skip=10pt}
+\newtcolorbox{callouttip}{breakable, enhanced, colback=fmneutral, colframe=fmneutral,
+  borderline west={3pt}{0pt}{fmaqua}, arc=2pt, boxrule=0pt, left=8pt, right=8pt,
+  top=6pt, bottom=6pt, before skip=10pt, after skip=10pt}
+\newtcolorbox{calloutwarn}{breakable, enhanced, colback=fmneutral, colframe=fmneutral,
+  borderline west={3pt}{0pt}{fmyellow}, arc=2pt, boxrule=0pt, left=8pt, right=8pt,
+  top=6pt, bottom=6pt, before skip=10pt, after skip=10pt}
+% Wrap long code lines instead of running into the margin
+\usepackage{fvextra}
+\DefineVerbatimEnvironment{Highlighting}{Verbatim}{breaklines,breakanywhere,commandchars=\\\{\}}
+\fvset{breaklines=true, breakanywhere=true}
+\RecustomVerbatimEnvironment{verbatim}{Verbatim}{breaklines,breakanywhere}
+% Smaller tables so the wide comparison tables fit the page
+\usepackage{etoolbox}
+\AtBeginEnvironment{longtable}{\footnotesize\setlength{\tabcolsep}{4pt}}
+% Keep figures close to their text
+\usepackage{float}
+\floatplacement{figure}{H}
+% The body font (STIX Two Text) lacks these symbols; borrow them from the math font
+\usepackage{newunicodechar}
+\newunicodechar{→}{\ensuremath{\rightarrow}}
+\newunicodechar{≈}{\ensuremath{\approx}}
+\newunicodechar{≥}{\ensuremath{\geq}}
+\newunicodechar{≤}{\ensuremath{\leq}}

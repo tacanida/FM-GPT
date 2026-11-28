@@ -1,0 +1,367 @@
+# R-level full conditionals of the FM-GPT Gibbs sampler.
+#
+# Each function takes the sampler state `st` (a list), the prepared data `dat`
+# and the hyperparameters `pr`, and returns the updated state. Heavy kernels
+# live in src/fmgpt_kernels.cpp. Derivations: docs/derivations.md.
+
+rinvgamma <- function(n, shape, rate) 1 / stats::rgamma(n, shape = shape, rate = rate)
+
+# Natural parameter theta (n2 x q) of the phenotype model, optionally
+# excluding the count overdispersion term u.
+compute_theta <- function(st, dat, include_u = TRUE) {
+  th <- tcrossprod(st$F_mat, st$Lambda)
+  th <- th + rep(st$mu, each = dat$n2)
+  if (dat$has_cov && dat$cov_level == "trait") th <- th + tcrossprod(dat$C, st$alpha)
+  if (include_u && dat$count_od) th <- th + st$u
+  th
+}
+
+# Step 1: negative binomial dispersion r_k (drawn before psi; see derivations).
+update_r <- function(st, dat, pr) {
+  if (!length(dat$idx_count)) return(st)
+  theta <- compute_theta(st, dat)
+  for (k in dat$idx_count) {
+    st$r[k] <- update_r_cpp(dat$Y[, k], theta[, k], st$r[k], pr$r_shape, pr$r_rate)
+  }
+  st
+}
+
+# Step 2: Polya-Gamma weights psi and augmented response Y_tilde.
+update_psi <- function(st, dat) {
+  if (length(dat$idx_cont)) st$Y_tilde[, dat$idx_cont] <- dat$Y[, dat$idx_cont]
+  disc <- dat$idx_disc
+  if (length(disc)) {
+    theta <- compute_theta(st, dat)[, disc, drop = FALSE]
+    xi <- dat$xi_base[, disc, drop = FALSE]
+    if (length(dat$idx_count)) {
+      cc <- match(dat$idx_count, disc)
+      xi[, cc] <- xi[, cc] + rep(st$r[dat$idx_count], each = dat$n2)
+    }
+    psi <- matrix(rpg(as.numeric(xi), as.numeric(theta)), dat$n2, length(disc))
+    psi <- pmax(psi, 1e-12)
+    kappa <- dat$Y[, disc, drop = FALSE] - xi / 2
+    st$psi[, disc] <- psi
+    st$Y_tilde[, disc] <- kappa / psi
+  }
+  st
+}
+
+# Polya-Gamma PG(h, z) draws. Exact Devroye sampling for the integer part of h
+# (and for binary traits, h = 1); the fractional part uses a 20-term series
+# with exact tail mean (rpg_frac_cpp). Shapes h >= 13 use pg's hybrid
+# (saddle-point) sampler, as in BayesLogit.
+rpg <- function(h, z) {
+  out <- numeric(length(h))
+  big <- h >= 13
+  if (any(big)) out[big] <- pg::rpg_hybrid(h[big], z[big])
+  sm <- !big
+  if (any(sm)) {
+    hi <- floor(h[sm])
+    zi <- z[sm]
+    res <- rpg_frac_cpp(h[sm] - hi, zi)
+    int <- hi >= 1
+    if (any(int)) res[int] <- res[int] + pg::rpg_devroye(hi[int], zi[int])
+    out[sm] <- res
+  }
+  out
+}
+
+# Step 3: optional count overdispersion u_ik ~ N(0, u_var_k) (diagonal; closed form).
+update_u <- function(st, dat, pr) {
+  if (!dat$count_od) return(st)
+  theta0 <- compute_theta(st, dat, include_u = FALSE)
+  for (k in dat$idx_count) {
+    v <- 1 / (st$psi[, k] + 1 / st$u_var[k])
+    st$u[, k] <- stats::rnorm(dat$n2, v * st$psi[, k] * (st$Y_tilde[, k] - theta0[, k]), sqrt(v))
+    st$u_var[k] <- rinvgamma(1, pr$a_sigma + dat$n2 / 2, pr$b_sigma + sum(st$u[, k]^2) / 2)
+  }
+  st
+}
+
+# Step 4: residual variance tau_k^2 of continuous phenotypes (BD step 2).
+update_tau2 <- function(st, dat, pr) {
+  if (!length(dat$idx_cont)) return(st)
+  theta <- compute_theta(st, dat)
+  for (k in dat$idx_cont) {
+    rss <- sum((dat$Y[, k] - theta[, k])^2)
+    st$tau2[k] <- rinvgamma(1, pr$a_sigma + dat$n2 / 2, pr$b_sigma + rss / 2)
+    st$psi[, k] <- 1 / st$tau2[k]
+  }
+  st
+}
+
+# Step 5: intercepts mu_k (and trait-level covariate effects alpha_k).
+update_mu_alpha <- function(st, dat, pr) {
+  trait_cov <- dat$has_cov && dat$cov_level == "trait"
+  E <- st$Y_tilde - tcrossprod(st$F_mat, st$Lambda)
+  if (dat$count_od) E <- E - st$u
+  D <- if (trait_cov) cbind(1, dat$C) else matrix(1, dat$n2, 1)
+  prior_prec <- if (trait_cov) c(1 / pr$mu_var, rep(1 / pr$alpha_var, dat$d)) else 1 / pr$mu_var
+  for (k in seq_len(dat$q)) {
+    w <- st$psi[, k]
+    if (trait_cov) {
+      P <- crossprod(D * w, D)
+      diag(P) <- diag(P) + prior_prec
+      h <- crossprod(D, w * E[, k])
+      R <- chol(P)
+      draw <- backsolve(R, forwardsolve(t(R), h) + stats::rnorm(ncol(D)))
+      st$mu[k] <- draw[1]
+      st$alpha[k, ] <- draw[-1]
+    } else {
+      P <- sum(w) + prior_prec
+      st$mu[k] <- stats::rnorm(1, sum(w * E[, k]) / P, sqrt(1 / P))
+    }
+  }
+  st
+}
+
+# Residual of the augmented response after removing everything except F Lambda'.
+factor_response <- function(st, dat) {
+  E <- st$Y_tilde - rep(st$mu, each = dat$n2)
+  if (dat$has_cov && dat$cov_level == "trait") E <- E - tcrossprod(dat$C, st$alpha)
+  if (dat$count_od) E <- E - st$u
+  E
+}
+
+# Prior mean of F: X_hat B (+ C alpha for factor-level covariates).
+factor_prior_mean <- function(st, dat) {
+  M <- xhat_times(st, dat, st$B)
+  if (dat$has_cov && dat$cov_level == "factor") M <- M + dat$C %*% st$alpha
+  M
+}
+
+# X_hat %*% A for plug-in (fixed X_hat) and joint (X_hat = Z_gwas Gamma) modes.
+xhat_times <- function(st, dat, A) {
+  if (dat$mode == "plugin") dat$X_hat %*% A else dat$Z_gwas %*% (st$Gamma %*% A)
+}
+
+# Steps 6-7: factor scores, loadings and the multiplicative gamma process.
+update_factor_block <- function(st, dat, pr) {
+  E <- factor_response(st, dat)
+  W <- st$Omega_inv
+  st$F_mat <- update_F_cpp(E, st$psi, st$Lambda, factor_prior_mean(st, dat), W,
+                           dat$shared_psi)
+  st$Lambda <- update_Lambda_cpp(E, st$psi, st$F_mat, st$phi, cumprod(st$vartheta),
+                                 dat$const_psi)
+  st <- update_mgp(st, dat, pr)
+  st
+}
+
+# Degrees of freedom of the local shrinkage for each phenotype (row of Lambda):
+# `nu`, or `nu_discrete` for binary and count phenotypes when it is set.
+nu_rows <- function(dat, pr) {
+  nu <- rep(pr$nu, dat$q)
+  if (!is.null(pr$nu_discrete)) nu[dat$idx_disc] <- pr$nu_discrete
+  nu
+}
+
+update_mgp <- function(st, dat, pr) {
+  q <- dat$q
+  m <- ncol(st$Lambda)
+  L2 <- st$Lambda^2
+  eta <- cumprod(st$vartheta)
+  # local shrinkage phi_kl ~ Ga((nu_k + 1)/2, (nu_k + eta_l lambda_kl^2)/2)
+  nu <- nu_rows(dat, pr)
+  st$phi <- matrix(stats::rgamma(q * m, shape = rep((nu + 1) / 2, m),
+                                 rate = (nu + sweep(L2, 2, eta, `*`)) / 2), q, m)
+  S <- colSums(st$phi * L2)
+  # sequential global shrinkage vartheta_h (BD step 5)
+  for (h in seq_len(m)) {
+    eta_h <- cumprod(st$vartheta)[h:m] / st$vartheta[h]
+    shape <- (if (h == 1) st$a1 else st$a2) + q * (m - h + 1) / 2
+    st$vartheta[h] <- stats::rgamma(1, shape = shape, rate = 1 + 0.5 * sum(eta_h * S[h:m]))
+  }
+  st$a1 <- update_mgp_shape(st$a1, st$vartheta[1], pr$a1_prior)
+  st$a2 <- update_mgp_shape(st$a2, st$vartheta[-1], pr$a2_prior)
+  st
+}
+
+# Random-walk Metropolis-Hastings for a > 1 on z = log(a - 1).
+update_mgp_shape <- function(a, vartheta, prior, step = 0.5) {
+  logpost <- function(a) {
+    stats::dgamma(a, prior[1], prior[2], log = TRUE) +
+      sum(stats::dgamma(vartheta, shape = a, rate = 1, log = TRUE))
+  }
+  z <- log(a - 1)
+  a_new <- 1 + exp(z + stats::rnorm(1, 0, step))
+  log_acc <- logpost(a_new) - logpost(a) + log(a_new - 1) - log(a - 1)
+  if (is.finite(log_acc) && log(stats::runif(1)) < log_acc) a_new else a
+}
+
+# Step 9: factor-level covariate effects alpha (d x m) ~ MN(M, V, Omega).
+update_alpha_factor <- function(st, dat, pr) {
+  if (!(dat$has_cov && dat$cov_level == "factor")) return(st)
+  G <- st$F_mat - xhat_times(st, dat, st$B)
+  V <- chol2inv(chol(dat$CtC + diag(1 / pr$alpha_var, dat$d)))
+  M <- V %*% crossprod(dat$C, G)
+  Z <- matrix(stats::rnorm(length(M)), nrow(M), ncol(M))
+  st$alpha <- M + t(chol(V)) %*% Z %*% chol(st$Omega)
+  st
+}
+
+# Step 10: gene effects, indicators and their hyperparameters.
+update_gene_block <- function(st, dat, pr) {
+  G <- st$F_mat
+  if (dat$has_cov && dat$cov_level == "factor") G <- G - dat$C %*% st$alpha
+  if (dat$mode == "plugin") {
+    S_xx <- dat$XtX
+    S_xg <- crossprod(dat$X_hat, G)
+  } else {
+    S_xx <- st$S_xx
+    S_xg <- crossprod(st$Gamma, crossprod(dat$Z_gwas, G))
+  }
+  res <- update_B_block_cpp(S_xx, S_xg, st$b, st$I_beta, st$U_beta, st$Omega_inv,
+                            st$s2, st$pi1, st$pi2)
+  st$b <- res$b
+  st$I_beta <- as.numeric(res$I_beta)
+  st$U_beta <- res$U_beta
+  st$B <- res$B
+  p <- nrow(st$b)
+  m <- ncol(st$b)
+  st$pi1 <- stats::rbeta(1, pr$pi1_beta[1] + sum(st$I_beta), pr$pi1_beta[2] + p - sum(st$I_beta))
+  st$pi2 <- stats::rbeta(1, pr$pi2_beta[1] + sum(st$U_beta), pr$pi2_beta[2] + p * m - sum(st$U_beta))
+  st$s2 <- rinvgamma(1, pr$s2_shape + p * m / 2,
+                     pr$s2_rate + 0.5 * sum((st$b %*% st$Omega_inv) * st$b))
+  st
+}
+
+# Step 11: full factor residual covariance Omega ~ IW (Omega = "full" only).
+update_Omega <- function(st, dat, pr) {
+  m <- ncol(st$F_mat)
+  if (dat$Omega_type == "identity") {
+    st$Omega <- st$Omega_inv <- diag(m)
+    return(st)
+  }
+  E <- st$F_mat - factor_prior_mean(st, dat)
+  S <- diag(m) + crossprod(E) + crossprod(st$b) / st$s2
+  df <- m + pr$Omega_df_extra + dat$n2 + nrow(st$b)
+  if (dat$has_cov && dat$cov_level == "factor") {
+    S <- S + crossprod(st$alpha) / pr$alpha_var
+    df <- df + dat$d
+  }
+  Winv <- stats::rWishart(1, df, chol2inv(chol(S)))[, , 1]
+  st$Omega_inv <- Winv
+  st$Omega <- chol2inv(chol(Winv))
+  st
+}
+
+# Step 12: adaptive truncation of the number of factors (BD section 3.2).
+# Drops exactly the redundant columns; when none are redundant, adds one column
+# (loadings started at zero or drawn from the prior, see add_factor()). A column is redundant
+# when fewer than `min_loadings` of its loadings reach `epsilon` in absolute
+# value. With truncation = "standardized" the loadings are first put on the
+# latent-correlation scale (standardized_loadings()); truncation = "raw" and
+# min_loadings = 1 is the rule of BD (all |lambda_kl| < epsilon). This step only
+# changes the adaptation, not the target: see docs/derivations.md, Step 12.
+adapt_factors <- function(st, dat, pr, epsilon, m_max, truncation = "standardized",
+                          min_loadings = 2L, add_init = "zero") {
+  L <- if (truncation == "standardized") standardized_loadings(st, dat) else st$Lambda
+  redundant <- colSums(abs(L) >= epsilon) < min(min_loadings, dat$q)
+  if (!any(redundant)) {
+    if (ncol(st$Lambda) >= m_max) return(st)
+    return(add_factor(st, dat, pr, add_init))
+  }
+  keep <- which(!redundant)
+  if (!length(keep)) keep <- which.max(colSums(L^2))
+  drop_factors(st, dat, keep)
+}
+
+# Variance v_k of the latent residual of each phenotype on the scale of theta:
+# tau_k^2 (continuous), pi^2/3 (logistic latent variable of a binary trait) and,
+# for negative binomial counts, the trigamma approximation of Nakagawa, Johnson
+# and Schielzeth (2017), trigamma(1 / (1/ybar_k + 1/r_k)). It tends to
+# trigamma(r_k), the variance of the log-gamma mixing term, as the mean grows.
+latent_residual_var <- function(st, dat) {
+  v <- numeric(dat$q)
+  v[dat$idx_cont] <- st$tau2[dat$idx_cont]
+  v[dat$idx_bin] <- pi^2 / 3
+  k <- dat$idx_count
+  if (length(k)) {
+    ybar <- colMeans(dat$Y[, k, drop = FALSE])
+    v[k] <- trigamma(1 / (1 / ybar + 1 / st$r[k]))
+  }
+  v
+}
+
+# Pieces of the latent variance of each phenotype at the current state: the
+# factor terms lambda_kl^2 Var(F_l) (q x m), the variance of the rest of theta
+# (trait-level covariates, count overdispersion u) and the latent residual v_k.
+latent_variance <- function(st, dat) {
+  varF <- colMeans(st$F_mat^2) - colMeans(st$F_mat)^2
+  theta <- compute_theta(st, dat)
+  rest <- theta - tcrossprod(st$F_mat, st$Lambda)
+  list(factor = sweep(st$Lambda^2, 2, varF, `*`),
+       rest = colMeans(rest^2) - colMeans(rest)^2,
+       theta = colMeans(theta^2) - colMeans(theta)^2,
+       resid = latent_residual_var(st, dat))
+}
+
+# Standardized loadings
+#   lambda*_kl = lambda_kl sd(F_l) / sqrt(sum_h lambda_kh^2 Var(F_h) + Var(rest_k) + v_k),
+# the correlation-scale loading of the latent-response formulation with
+# orthogonal factors (Omega = I). They lie in (-1, 1), are invariant to
+# rescaling (Lambda, F) -> (Lambda D, F D^-1) and to the units of a continuous
+# trait, and lambda*_kl^2 is the share of trait k's latent variance carried by
+# factor l. An exploding loading has |lambda*| -> 1.
+standardized_loadings <- function(st, dat, lv = latent_variance(st, dat)) {
+  denom <- rowSums(lv$factor) + lv$rest + lv$resid
+  sign(st$Lambda) * sqrt(lv$factor / denom)
+}
+
+# Communality h_k^2 = Var(theta_k) / (Var(theta_k) + v_k): the share of trait
+# k's latent variance explained by the linear predictor, in [0, 1).
+communality <- function(st, dat, lv = latent_variance(st, dat)) {
+  lv$theta / (lv$theta + lv$resid)
+}
+
+drop_factors <- function(st, dat, keep) {
+  st$Lambda <- st$Lambda[, keep, drop = FALSE]
+  st$phi <- st$phi[, keep, drop = FALSE]
+  st$vartheta <- st$vartheta[keep]
+  st$F_mat <- st$F_mat[, keep, drop = FALSE]
+  st$b <- st$b[, keep, drop = FALSE]
+  st$U_beta <- st$U_beta[, keep, drop = FALSE]
+  st$B <- st$B[, keep, drop = FALSE]
+  if (dat$has_cov && dat$cov_level == "factor") st$alpha <- st$alpha[, keep, drop = FALSE]
+  st$Omega <- st$Omega[keep, keep, drop = FALSE]
+  st$Omega_inv <- chol2inv(chol(st$Omega))
+  st
+}
+
+# init = "prior" draws the new loadings from their prior ([BD]); init = "zero"
+# starts them at the prior mean 0, so the next sweep draws F_new from its prior
+# and lambda_new from its full conditional given that F_new.
+add_factor <- function(st, dat, pr, init = "zero") {
+  q <- dat$q
+  p <- nrow(st$b)
+  nu <- nu_rows(dat, pr)
+  phi_new <- stats::rgamma(q, nu / 2, nu / 2)
+  vt_new <- stats::rgamma(1, st$a2, 1)
+  eta_new <- prod(st$vartheta) * vt_new
+  lam_new <- if (init == "zero") numeric(q) else stats::rnorm(q, 0, sqrt(1 / (phi_new * eta_new)))
+  b_new <- stats::rnorm(p, 0, sqrt(st$s2))
+  U_new <- as.numeric(stats::runif(p) < st$pi2)
+  B_new <- st$I_beta * U_new * b_new
+  st$Lambda <- cbind(st$Lambda, lam_new)
+  st$phi <- cbind(st$phi, phi_new)
+  st$vartheta <- c(st$vartheta, vt_new)
+  st$b <- cbind(st$b, b_new)
+  st$U_beta <- cbind(st$U_beta, U_new)
+  st$B <- cbind(st$B, B_new)
+  f_mean <- xhat_times(st, dat, matrix(B_new, ncol = 1))
+  if (dat$has_cov && dat$cov_level == "factor") {
+    a_new <- stats::rnorm(dat$d, 0, sqrt(pr$alpha_var))
+    st$alpha <- cbind(st$alpha, a_new)
+    f_mean <- f_mean + dat$C %*% a_new
+  }
+  st$F_mat <- cbind(st$F_mat, f_mean + stats::rnorm(dat$n2))
+  m <- ncol(st$Lambda)
+  Om <- diag(m)
+  Om[-m, -m] <- st$Omega
+  st$Omega <- Om
+  st$Omega_inv <- chol2inv(chol(Om))
+  dimnames(st$Lambda) <- dimnames(st$phi) <- dimnames(st$b) <- NULL
+  dimnames(st$U_beta) <- dimnames(st$B) <- dimnames(st$F_mat) <- NULL
+  if (!is.null(st$alpha)) dimnames(st$alpha) <- NULL
+  st
+}
