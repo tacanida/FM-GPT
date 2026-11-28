@@ -62,7 +62,7 @@ posterior of the number of factors $m$ and the gene PIPs at locus C:
 ```{r fit-overview}
 pm <- prop.table(table(fits$C$draws$m))
 tab(matrix(pm, 1, dimnames = list("share of draws", paste("m =", names(pm)))), digits = 2,
-    caption = "Locus C: posterior of the number of factors m")
+    caption = "Locus C: posterior of the number of factors $m$")
 tab(t(sort(pip(fits$C), decreasing = TRUE)), caption = "Locus C: gene PIPs")
 ```
 
@@ -162,7 +162,7 @@ pip_chains <- sapply(chains, function(s) if (inherits(s, "fmgpt")) pip(s) else s
 gte_chains <- sapply(chains, function(s)
   (if (inherits(s, "fmgpt")) gene_trait_effects(s) else s$gene_trait)$mean["C2", ])
 tab(pip_chains, caption = "Locus C: gene PIPs in three chains (seeds 1, 2, 3)")
-tab(gte_chains, digits = 2, caption = "Locus C: effect of C2 on each phenotype (B Lambda') in three chains")
+tab(gte_chains, digits = 2, caption = "Locus C: effect of C2 on each phenotype ($B\\Lambda^\\top$) in three chains")
 ```
 
 The three chains agree: their PIPs differ by at most
@@ -326,11 +326,12 @@ cut_raw <- function(eps) {                 # raw loading with |lambda*| = eps
   r * (ehr$truth$Lambda_model / ifelse(Lr == 0, 1, Lr))[cbind(which(one_axis), l)]
 }
 cr <- sapply(c(`epsilon = 0.05` = 0.05, `epsilon = 0.1` = 0.1, `epsilon = 0.3` = 0.3), cut_raw)
-tab(data.frame(type = types[one_axis], cr, `true raw loading` = raw_l,
-               `OR per SD of factor at epsilon = 0.1` = ifelse(types[one_axis] == "continuous", NA,
-                                                               exp(cr[, "epsilon = 0.1"])),
+tab(data.frame(type = types[one_axis], setNames(as.data.frame(cr), sub("epsilon", "$\\epsilon", paste0(colnames(cr), "$"))),
+               `true raw loading` = raw_l,
+               `OR per SD of factor at $\\epsilon = 0.1$` = ifelse(types[one_axis] == "continuous", NA,
+                                                                    exp(cr[, "epsilon = 0.1"])),
                row.names = colnames(Y)[one_axis], check.names = FALSE),
-    digits = 2, caption = "Raw loading at which the standardized loading equals epsilon, by trait")
+    digits = 2, caption = "Raw loading at which the standardized loading $|\\lambda^*|$ equals $\\epsilon$, by trait")
 ```
 
 ```{r cutoff-numbers, include = FALSE}
@@ -394,8 +395,8 @@ trunc_summary <- do.call(rbind, lapply(trunc_runs, function(nm) {
     check.names = FALSE, row.names = NULL)
 }))
 shown <- cbind(run = paste0(trunc_summary$rule, "/", trunc_summary$chain), trunc_summary[, -(1:2)])
-names(shown) <- c("rule/chain", "mean m", "eff. factors", "PIP A3", "max null PIP",
-                  "RMSE B Lambda'", "max logit load.", "max binary h2", "draws h2 > 0.9",
+names(shown) <- c("rule/chain", "mean $m$", "eff. factors", "PIP A3", "max null PIP",
+                  "RMSE $B\\Lambda^\\top$", "max logit load.", "max binary $h^2$", "draws $h^2 > 0.9$",
                   "warning")
 tab(shown, caption = "Locus A: truncation rules, two chains each")
 ```
@@ -529,7 +530,7 @@ thr <- bfdr(pip(unname(fits)), alpha = 0.1)    # the BFDR threshold of vignette 
 
 ```{r omega}
 tab(rbind(identity = pip(fits$A), full = smry$omegafull_A$pip[names(pip(fits$A))]),
-    caption = "Locus A: gene PIPs with Omega = identity and Omega = full")
+    caption = "Locus A: gene PIPs with $\\Omega = I$ and an unstructured $\\Omega$")
 ```
 
 `Omega = "identity"` (default) fixes the residual covariance of the factors
@@ -578,11 +579,11 @@ cnt_traits <- colnames(Y)[types == "count"]
 pg_r <- cbind(colMeans(fits$A$draws$r[, cnt_traits, drop = FALSE]), smry$hybrid_A$r[cnt_traits])
 pg_eff <- cbind(gene_trait_effects(fits$A)$mean["A3", cnt_traits],
                 smry$hybrid_A$gene_trait$mean["A3", cnt_traits])
-tab(data.frame(`true r` = ehr$truth$r[cnt_traits], `r, series` = pg_r[, 1], `r, hybrid` = pg_r[, 2],
+tab(data.frame(`true $r$` = ehr$truth$r[cnt_traits], `$r$, series` = pg_r[, 1], `$r$, hybrid` = pg_r[, 2],
                `true A3 effect` = ehr$truth$gene_trait["A3", cnt_traits],
                `A3 effect, series` = pg_eff[, 1], `A3 effect, hybrid` = pg_eff[, 2],
                check.names = FALSE),
-    caption = "Locus A: count traits under the two samplers (posterior means of the dispersion r and of A3's effect)")
+    caption = "Locus A: count traits under the two samplers (posterior means of the dispersion $r$ and of A3's effect)")
 ```
 
 The two samplers agree: the PIPs differ by at most

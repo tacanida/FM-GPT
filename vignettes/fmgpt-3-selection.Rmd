@@ -241,7 +241,7 @@ genes are in the model, the neighbours add nothing.
 ```{r alpha}
 alphas <- c(0.01, 0.05, 0.1, 0.2)
 sel_alpha <- lapply(alphas, function(a) names(pips)[pips >= bfdr(pips, alpha = a)])
-tab(t(sapply(setNames(alphas, paste("alpha =", alphas)), function(a) {
+tab(t(sapply(setNames(alphas, paste0("$\\alpha = ", alphas, "$")), function(a) {
   th <- bfdr(pips, alpha = a)
   c(`PIP threshold` = th, score(pips >= th, cs))
 })), digits = 3, caption = "Selection at several Bayesian FDR levels")
@@ -272,9 +272,9 @@ fmgpt(Y, types, X_hat = X_en[, genes_C], covariates = covariates, n_iter = 3000,
 ```
 
 ```{r priors}
-tab(rbind(`pi1 ~ Beta(1, 1) (default)` = pip(fits$C),
-          `pi1 ~ Beta(1, 7)` = smry$sparse_C$pip[names(pip(fits$C))]),
-    caption = "Locus C: gene PIPs under two priors on the share of causal genes")
+tab(rbind(`$\\pi_1 \\sim \\text{Beta}(1, 1)$ (default)` = pip(fits$C),
+          `$\\pi_1 \\sim \\text{Beta}(1, 7)$` = smry$sparse_C$pip[names(pip(fits$C))]),
+    caption = "Locus C: gene PIPs under two priors on the share of causal genes, $\\pi_1$")
 ```
 
 With the sparser prior, the null genes of locus C have PIPs of at most

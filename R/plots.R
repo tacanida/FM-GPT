@@ -449,15 +449,20 @@ plot_pip <- function(fit, alpha = 0.1, top = NULL, sort = NULL, main = "Gene PIP
 #' kept while at least `min_loadings` of its loadings reach `epsilon` (see
 #' [fmgpt()]), and the retained draws may mix over several values of \eqn{m}.
 #' The directions above `threshold` (coloured) are the effective factors.
+#' Only the leading `n_show` directions are drawn, and only bars of at least
+#' 0.5% are labelled; the returned shares cover every direction.
 #'
 #' @param fit An `fmgpt` object.
 #' @param which `"m"`, `"variance"` or both.
 #' @param threshold Share of loading variance that defines an effective factor.
+#' @param n_show Number of leading eigen-directions to draw (default: the
+#'   effective factors plus 3, at least 6).
 #' @param layout If `TRUE`, place the panels side by side (restoring the layout
 #'   afterwards).
 #' @return A list with `m` (table) and `variance` (shares), invisibly.
 #' @export
-plot_factors <- function(fit, which = c("m", "variance"), threshold = 0.05, layout = TRUE) {
+plot_factors <- function(fit, which = c("m", "variance"), threshold = 0.05, n_show = NULL,
+                         layout = TRUE) {
   stopifnot(inherits(fit, "fmgpt"))
   which <- match.arg(which, c("m", "variance"), several.ok = TRUE)
   op <- if (layout) .fm_par(mfrow = c(1, length(which)), mar = c(4, 4, 3, 1)) else .fm_par()
@@ -469,16 +474,21 @@ plot_factors <- function(fit, which = c("m", "variance"), threshold = 0.05, layo
     bp <- graphics::barplot(pr, col = .fm_col$series[1], border = NA, ylim = c(0, min(1, max(pr) * 1.2)),
                             main = "Posterior of the truncation level m", xlab = "m",
                             ylab = "proportion of draws")
-    graphics::text(bp, pr, sprintf("%.2f", pr), pos = 3, cex = 0.75, col = .fm_col$ink)
+    lab <- pr > 0                      # levels never visited stay unlabelled
+    graphics::text(bp[lab], pr[lab], sprintf("%.2f", pr[lab]), pos = 3, cex = 0.75, col = .fm_col$ink)
   }
   if ("variance" %in% which) {
     k <- sum(fv >= threshold)
-    bp <- graphics::barplot(fv, names.arg = seq_along(fv), border = NA, ylim = c(0, 1.1),
-                            col = ifelse(fv >= threshold, .fm_col$series[1], .fm_col$other),
+    if (is.null(n_show)) n_show <- max(6L, k + 3L)
+    sh <- fv[seq_len(min(length(fv), n_show))]
+    bp <- graphics::barplot(sh, names.arg = seq_along(sh), border = NA, ylim = c(0, 1.1),
+                            col = ifelse(sh >= threshold, .fm_col$series[1], .fm_col$other),
                             main = sprintf("Effective factors: %d (share >= %.2g)", k, threshold),
-                            xlab = "eigen-direction of E[Lambda Lambda']", ylab = "share of loading variance")
+                            xlab = expression("eigen-direction of " * E * "[" * Lambda * Lambda^T * "]"),
+                            ylab = "share of loading variance")
     graphics::abline(h = threshold, lty = 2, col = .fm_col$ink2)
-    graphics::text(bp, fv, sprintf("%.2f", fv), pos = 3, cex = 0.75, col = .fm_col$ink)
+    lab <- sh >= 0.005                 # near-zero shares would only print overlapping 0.00s
+    graphics::text(bp[lab], sh[lab], sprintf("%.2f", sh[lab]), pos = 3, cex = 0.75, col = .fm_col$ink)
   }
   invisible(list(m = tab, variance = fv))
 }

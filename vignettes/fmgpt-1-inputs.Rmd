@@ -332,7 +332,7 @@ tv <- ehr$truth$gene_trait[cg, ]
 slope <- function(est, true) unname(coef(lm(as.vector(est) ~ 0 + as.vector(true))))
 set_par(mfrow = c(1, 2), mar = c(4.5, 4.5, 3, 1))
 plot(tv, gte_plugin[cg, ], pch = 21, bg = col$orange, col = col$surface, cex = 1.2,
-     xlab = "true effect", ylab = "posterior mean", main = "Causal genes: effects B Lambda'")
+     xlab = "true effect", ylab = "posterior mean", main = expression("Causal genes: effects " * B * Lambda^T))
 points(tv, gte_joint[cg, ], pch = 21, bg = col$blue, col = col$surface, cex = 1.2)
 abline(0, 1, col = col$grid, lwd = 2)
 legend("topleft", c("plug-in (elastic net)", "joint"), pch = 21, pt.bg = c(col$orange, col$blue),

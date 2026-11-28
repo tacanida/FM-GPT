@@ -83,11 +83,11 @@ rmse_gte <- function(s, truth) {
 null_pip <- function(s, truth) { p <- if (inherits(s, "fmgpt")) pip(s) else s$pip; p[!truth$causal[names(p)]] }
 fit_row <- function(s, truth, gene = "A3") {
   fit <- inherits(s, "fmgpt")
-  c(`mean m` = mean(if (fit) s$draws$m else s$m),
+  c(`mean $m$` = mean(if (fit) s$draws$m else s$m),
     `effective factors` = sum((if (fit) summary(s)$factor_variance else s$factor_variance) >= 0.05),
     setNames(unname((if (fit) pip(s) else s$pip)[gene]), paste("PIP", gene)),
     `max null PIP` = max(null_pip(s, truth)),
-    `RMSE of B Lambda'` = rmse_gte(s, truth),
+    `RMSE of $B\\Lambda^\\top$` = rmse_gte(s, truth),
     `runtime (s)` = round(s$settings$runtime))
 }
 compare_fits <- function(fl, truth, caption, gene = "A3")

@@ -146,7 +146,7 @@ shares:
 plot_factors(fits$A)
 fv <- head(summary(fits$A)$factor_variance, 4)
 tab(t(setNames(fv, paste("direction", seq_along(fv)))),
-    caption = "Locus A: share of loading variance by eigen-direction of E[Lambda Lambda']")
+    caption = "Locus A: share of loading variance by eigen-direction of $E[\\Lambda\\Lambda^\\top]$")
 ```
 
 # Naming the axes from their loadings
@@ -307,7 +307,7 @@ eff <- pick("mean"); lo <- pick("lower"); hi <- pick("upper")
 ```
 
 ```{r effects-heat, fig.width = 7, fig.height = 3.6}
-heat(eff, "Gene -> phenotype effects B Lambda' of the selected genes",
+heat(eff, expression("Gene " %->% " phenotype effects " * B * Lambda^T * " of the selected genes"),
      zlim = c(-0.5, 0.5), star = lo > 0 | hi < 0, cex = 0.6, mar = c(9, 4, 3, 1),
      legend = "logit / log-rate scale for binary and count traits, SD units for continuous")
 ```

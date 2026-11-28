@@ -311,7 +311,7 @@ names(fits) <- loci
 # print(fits$C) gives a compact console overview; here are the same numbers as tables
 pm <- prop.table(table(fits$C$draws$m))
 tab(matrix(pm, 1, dimnames = list("share of draws", paste("m =", names(pm)))), digits = 2,
-    caption = "Locus C: posterior of the number of factors m")
+    caption = "Locus C: posterior of the number of factors $m$")
 tab(t(sort(pip(fits$C), decreasing = TRUE)), caption = "Locus C: gene PIPs")
 ```
 

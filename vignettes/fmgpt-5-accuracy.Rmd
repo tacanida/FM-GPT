@@ -163,7 +163,7 @@ targets <- lapply(fits, function(f) target_truth(ehr$truth, ehr$covariates, ehr$
 rec <- lapply(loci, function(L) match_to_truth(align_factors(fits[[L]], k = 2), targets[[L]]))
 names(rec) <- loci
 Bs <- stack_B(rec)
-tab(t(sapply(targets, `[[`, "scale")), caption = "Axis scale factors c_l of each locus fit")
+tab(t(sapply(targets, `[[`, "scale")), caption = "Axis scale factors $c_l$ of each locus fit")
 ```
 
 ## Loadings $\Lambda$
@@ -258,8 +258,10 @@ intervals $[\ell, u]$) and its target $\Theta$ (`recovery()`):
 rec_tab <- rbind(t(sapply(rec, function(r) recovery(r$Lambda, r$Lambda_true))),
                  `B (all loci)` = recovery(Bs, Bs$true))
 rownames(rec_tab)[seq_along(rec)] <- paste0("Lambda, locus ", names(rec), " fit")
-tab(show_recovery(rec_tab),
-    caption = "Recovery of the loadings (each locus fit) and gene effects (all loci) against the target")
+shown_rec <- show_recovery(rec_tab)
+colnames(shown_rec) <- sub("^Lambda", "$\\Lambda$", sub("^B ", "$B$ ", colnames(shown_rec)))
+tab(shown_rec,
+    caption = "Recovery of the loadings $\\Lambda$ (each locus fit) and gene effects $B$ (all loci) against the target")
 ```
 
 ```{r recovery-numbers, include = FALSE}
@@ -375,13 +377,13 @@ mode_rec <- t(sapply(names(mode_fits), function(m) {
   nz <- B$true != 0
   rl <- sapply(own, function(x) recovery(x$Lambda, x$Lambda_true))
   rb <- recovery(B, B$true)
-  c(`Lambda: correlation` = mean(rl["correlation", ]), `Lambda: RMSE` = mean(rl["RMSE", ]),
-    `Lambda: CrI coverage` = mean(rl["95% CrI coverage", ]),
-    `B: RMSE` = rb[["RMSE"]], `B: CrI coverage` = rb[["95% CrI coverage"]],
-    `B: non-zeros found` = rb[["non-zeros detected"]], `B: true non-zeros` = rb[["of"]],
-    `B: zeros flagged` = rb[["zeros flagged"]],
-    `B slope on own target` = unname(coef(lm(B$mean[nz] ~ 0 + B$true[nz]))),
-    `B slope on true-GReX effect` = unname(coef(lm(Bg$mean[nz] ~ 0 + Bg$true[nz]))))
+  c(`$\\Lambda$: correlation` = mean(rl["correlation", ]), `$\\Lambda$: RMSE` = mean(rl["RMSE", ]),
+    `$\\Lambda$: CrI coverage` = mean(rl["95% CrI coverage", ]),
+    `$B$: RMSE` = rb[["RMSE"]], `$B$: CrI coverage` = rb[["95% CrI coverage"]],
+    `$B$: non-zeros found` = rb[["non-zeros detected"]], `$B$: true non-zeros` = rb[["of"]],
+    `$B$: zeros flagged` = rb[["zeros flagged"]],
+    `$B$ slope on own target` = unname(coef(lm(B$mean[nz] ~ 0 + B$true[nz]))),
+    `$B$ slope on true-GReX effect` = unname(coef(lm(Bg$mean[nz] ~ 0 + Bg$true[nz]))))
 }))
 shown <- t(apply(mode_rec, 2, function(x)   # counts as integers, the rest with 3 decimals
   if (all(x == round(x))) as.character(x) else fmt_num(x, 3)))
@@ -393,18 +395,18 @@ equally well. The gene effects $B$ depend on the GReX. The last two rows
 separate FM-GPT from the expression model:
 
 * **Slope on own target** measures how well FM-GPT estimates the effect of
-  the GReX it was given. It is `r fmt(mode_rec[, "B slope on own target"], 2)`
+  the GReX it was given. It is `r fmt(mode_rec[, "$B$ slope on own target"], 2)`
   across the modes (1 = unbiased).
 * **Slope on true-GReX effect** measures how close the estimate is to the
   effect of the *true* GReX:
   * with **imputed GReX** it is
-    `r r2(mode_rec["elastic net (plug-in)", "B slope on true-GReX effect"])`
+    `r r2(mode_rec["elastic net (plug-in)", "$B$ slope on true-GReX effect"])`
     (elastic net) and
-    `r r2(mode_rec["two-stage (plug-in)", "B slope on true-GReX effect"])`
+    `r r2(mode_rec["two-stage (plug-in)", "$B$ slope on true-GReX effect"])`
     (two-stage), because imputation error attenuates the effect, as in any
     regression on a noisy covariate;
   * in **joint mode** it is
-    `r r2(mode_rec["joint", "B slope on true-GReX effect"])`, because the
+    `r r2(mode_rec["joint", "$B$ slope on true-GReX effect"])`, because the
     phenotypes sharpen the expression weights of the causal genes.
 
 # A replicate study {#replicates}
@@ -453,12 +455,13 @@ stripchart(pip ~ gene, gpip, vertical = TRUE, method = "jitter", jitter = 0.2, p
            col = ifelse(causal[levels(gpip$gene)], adjustcolor(col$blue, 0.8),
                         adjustcolor(col$grey, 0.8)),
            las = 2, cex.axis = 0.55, ylab = "PIP", ylim = c(0, 1),
-           main = sprintf("PIPs over %d replicates (blue = causal)", length(reps)))
+           main = sprintf("PIPs, %d replicates (blue = causal)", length(reps)))
 m <- as.matrix(aggregate(cbind(power, FDR) ~ method, rep_tab, mean)[, -1])
 rownames(m) <- c("FM-GPT", "TWAS")
-barplot(t(m), beside = TRUE, col = c(col$blue, col$orange), border = NA, ylim = c(0, 1),
-        main = "Mean power and FDR", legend.text = c("power", "FDR"),
-        args.legend = list(bty = "n", x = "topright", border = NA))
+barplot(t(m), beside = TRUE, col = c(col$blue, col$orange), border = NA, ylim = c(0, 1.25),
+        yaxt = "n", main = "Mean power and FDR", legend.text = c("power", "FDR"),
+        args.legend = list(bty = "n", x = "top", horiz = TRUE, border = NA))   # legend above the bars
+axis(2, at = seq(0, 1, 0.2))
 ```
 
 ```{r replicates-numbers, include = FALSE}
@@ -519,7 +522,7 @@ rep_rec <- lapply(reps, function(r) {
 rep_summary <- rbind(
   Lambda = colMeans(t(sapply(rep_rec, `[[`, "Lambda"))),
   B = colMeans(t(sapply(rep_rec, `[[`, "B"))))
-rownames(rep_summary) <- c("Lambda (mean of 4 locus fits)", "B (all loci)")
+rownames(rep_summary) <- c("$\\Lambda$ (mean of 4 locus fits)", "$B$ (all loci)")
 tab(show_recovery(rep_summary),
     caption = sprintf("Recovery of loadings and gene effects, mean over %d replicates", length(reps)))
 n_ok_L <- sum(sapply(reps, function(r) all(sapply(r$rec, function(x)

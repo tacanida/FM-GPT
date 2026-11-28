@@ -4,7 +4,13 @@
 \alias{plot_factors}
 \title{How many factors? Truncation level and effective factors}
 \usage{
-plot_factors(fit, which = c("m", "variance"), threshold = 0.05, layout = TRUE)
+plot_factors(
+  fit,
+  which = c("m", "variance"),
+  threshold = 0.05,
+  n_show = NULL,
+  layout = TRUE
+)
 }
 \arguments{
 \item{fit}{An \code{fmgpt} object.}
@@ -12,6 +18,9 @@ plot_factors(fit, which = c("m", "variance"), threshold = 0.05, layout = TRUE)
 \item{which}{\code{"m"}, \code{"variance"} or both.}
 
 \item{threshold}{Share of loading variance that defines an effective factor.}
+
+\item{n_show}{Number of leading eigen-directions to draw (default: the
+effective factors plus 3, at least 6).}
 
 \item{layout}{If \code{TRUE}, place the panels side by side (restoring the layout
 afterwards).}
@@ -27,4 +36,6 @@ truncation level can exceed the number of factors that matter: a column is
 kept while at least \code{min_loadings} of its loadings reach \code{epsilon} (see
 \code{\link[=fmgpt]{fmgpt()}}), and the retained draws may mix over several values of \eqn{m}.
 The directions above \code{threshold} (coloured) are the effective factors.
+Only the leading \code{n_show} directions are drawn, and only bars of at least
+0.5\% are labelled; the returned shares cover every direction.
 }
