@@ -115,3 +115,20 @@ test_that("bundled example dataset is consistent with its truth", {
   expect_equal(ex$truth$gene_trait, ex$truth$B %*% t(ex$truth$Lambda))
   expect_length(ex$truth$gamma, ncol(ex$data$Z_ref))
 })
+
+test_that("pg_sampler is validated, stored and both samplers run on counts", {
+  sim <- (function() {
+    set.seed(11)
+    simulate_fmgpt(n1 = 60, n2 = 150, n_regions = 1, genes_per_region = 3, snps_per_gene = 4,
+                   q = 5, m = 1, response_types = c("continuous", "binary", "count", "count", "continuous"))
+  })()
+  expect_error(fmgpt(sim$Y, sim$response_types, X_hat = sim$grex_gwas, pg_sampler = "exact"))
+  for (smp in c("series", "hybrid")) {
+    set.seed(1)
+    fit <- fmgpt(sim$Y, sim$response_types, X_hat = sim$grex_gwas, n_iter = 60, burnin = 20,
+                 pg_sampler = smp)
+    expect_identical(fit$settings$pg_sampler, smp)
+    expect_true(all(is.finite(fit$draws$r[, 3:4])) && all(fit$draws$r[, 3:4] > 0))
+    expect_true(all(is.finite(fit$draws$mu)))
+  }
+})

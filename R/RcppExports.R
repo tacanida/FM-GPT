@@ -6,9 +6,18 @@
 #' F_i | rest ~ N(P_i^{-1} (Lambda' diag(psi_i) e_i + W m_i), P_i^{-1}),
 #' P_i = Lambda' diag(psi_i) Lambda + W, where e_i is the augmented response
 #' minus intercepts/covariates/u and m_i = B' x_hat_i (+ alpha' c_i).
+#'
+#' `cont` and `disc` are the 0-based columns with a weight shared by every
+#' individual (continuous phenotypes, psi_ik = 1 / tau_k^2) and with
+#' individual weights (Polya-Gamma). The shared part of P_i and h_i is formed
+#' once; the discrete phenotypes enter as rank-one terms
+#' psi_ik lambda_k lambda_k', accumulated for all i by one matrix product on
+#' the packed lower triangle. With no discrete phenotype one Cholesky
+#' factorization serves every i. Each F_i uses m N(0,1) draws in the order
+#' i = 1..n, so the result does not depend on how the columns are split.
 #' @noRd
-update_F_cpp <- function(E, psi, Lambda, prior_mean, W, shared_psi) {
-    .Call(`_FMGPT_update_F_cpp`, E, psi, Lambda, prior_mean, W, shared_psi)
+update_F_cpp <- function(E, psi, Lambda, prior_mean, W, cont, disc) {
+    .Call(`_FMGPT_update_F_cpp`, E, psi, Lambda, prior_mean, W, cont, disc)
 }
 
 #' Update loading rows lambda_k (BD step 1)
@@ -36,11 +45,33 @@ update_B_block_cpp <- function(S_xx, S_xg, b, I_beta, U_beta, W, s2, pi1, pi2) {
 
 #' Negative-binomial dispersion r_k via the Chinese restaurant table augmentation
 #'
-#' l_i = sum_{t=1}^{y_i} Bern(r / (r + t - 1)),
-#' r | rest ~ Ga(c1 + sum l_i, c2 + sum log(1 + exp(theta_i))).
+#' L = sum_i sum_{t=1}^{y_i} Bern(r / (r + t - 1)),
+#' r | L, theta ~ Ga(c1 + L, c2 + sum_i log(1 + exp(theta_i))).
+#' The Bernoulli probability depends on t only, so the draws at level t add up
+#' to Bin(N_t, r / (r + t - 1)) with N_t = #{i : y_i >= t}. L is drawn as one
+#' binomial per count level (max(y) draws) instead of one Bernoulli per unit
+#' of count (sum(y) draws); the distribution of L is the same.
 #' @noRd
 update_r_cpp <- function(y, theta, r, c1, c2) {
     .Call(`_FMGPT_update_r_cpp`, y, theta, r, c1, c2)
+}
+
+#' Joint move of (r_k, mu_k) along the ridge mu_k + log r_k = const
+#'
+#' The mean of a negative binomial count is r exp(theta), so the data identify
+#' delta = mu_k + log r_k much better than r_k itself and the conditionals
+#' r | mu and mu | r move along that ridge in very small steps. This kernel
+#' holds delta fixed and draws l = log r from
+#'   p(l | delta, eta, y) propto Ga(e^l; c1, c2) e^l N(delta - l; 0, mu_var)
+#'                               prod_i NB(y_i | e^l, sigma(delta - l + eta_i)),
+#' with psi integrated out (as in the CRT update), by one stepping-out /
+#' shrinkage slice-sampling update (Neal, 2003). `eta` is theta minus mu_k.
+#' The (r, mu) -> (l, delta) Jacobian is e^l. The width `w` affects only the
+#' number of density evaluations, not the invariant distribution.
+#' Returns (r, mu).
+#' @noRd
+update_r_ridge_cpp <- function(y, eta, r, mu, c1, c2, mu_var, w = 0.5, max_steps = 50L) {
+    .Call(`_FMGPT_update_r_ridge_cpp`, y, eta, r, mu, c1, c2, mu_var, w, max_steps)
 }
 
 #' Joint update of the cis-SNP weights gamma (Eq. 1) for every gene
@@ -68,5 +99,24 @@ update_gamma_block_cpp <- function(ZRtZR, ZRtx, xtx, ZGtZG, ZGtG, B, W, gstart, 
 #' @noRd
 rpg_frac_cpp <- function(f, z, K = 20L) {
     .Call(`_FMGPT_rpg_frac_cpp`, f, z, K)
+}
+
+#' Polya-Gamma PG(h, z) draw for any shape h > 0 (truncated series, matched remainder)
+#'
+#' PG(h, z) = (1 / 2 pi^2) sum_k g_k / d_k, g_k ~ Ga(h, 1),
+#' d_k = (k - 1/2)^2 + z^2 / (4 pi^2). The first K terms are drawn exactly.
+#' The remainder sum_{k > K} is replaced by a gamma variable with the
+#' remainder's exact mean and variance, obtained by subtracting the partial
+#' sums from the closed forms
+#'   E PG(1, z) = tanh(z/2) / (2z),
+#'   Var PG(1, z) = (sinh z - z) / (4 z^3 cosh^2(z/2))
+#'                = (t - z (1 - t^2) / 2) / (2 z^3),  t = tanh(z/2)
+#' (the second form does not overflow; a Taylor series is used for |z| < 0.05).
+#' The draw therefore has the exact mean and variance of PG(h, z) for every K.
+#' With K = 4 the remainder carries about 3e-4 of the variance at z = 0. Cost:
+#' K + 1 gamma draws at any shape.
+#' @noRd
+rpg_series_cpp <- function(h, z, K = 4L) {
+    .Call(`_FMGPT_rpg_series_cpp`, h, z, K)
 }
 

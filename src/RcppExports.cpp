@@ -12,8 +12,8 @@ Rcpp::Rostream<false>& Rcpp::Rcerr = Rcpp::Rcpp_cerr_get();
 #endif
 
 // update_F_cpp
-arma::mat update_F_cpp(const arma::mat& E, const arma::mat& psi, const arma::mat& Lambda, const arma::mat& prior_mean, const arma::mat& W, bool shared_psi);
-RcppExport SEXP _FMGPT_update_F_cpp(SEXP ESEXP, SEXP psiSEXP, SEXP LambdaSEXP, SEXP prior_meanSEXP, SEXP WSEXP, SEXP shared_psiSEXP) {
+arma::mat update_F_cpp(const arma::mat& E, const arma::mat& psi, const arma::mat& Lambda, const arma::mat& prior_mean, const arma::mat& W, const arma::uvec& cont, const arma::uvec& disc);
+RcppExport SEXP _FMGPT_update_F_cpp(SEXP ESEXP, SEXP psiSEXP, SEXP LambdaSEXP, SEXP prior_meanSEXP, SEXP WSEXP, SEXP contSEXP, SEXP discSEXP) {
 BEGIN_RCPP
     Rcpp::RObject rcpp_result_gen;
     Rcpp::RNGScope rcpp_rngScope_gen;
@@ -22,8 +22,9 @@ BEGIN_RCPP
     Rcpp::traits::input_parameter< const arma::mat& >::type Lambda(LambdaSEXP);
     Rcpp::traits::input_parameter< const arma::mat& >::type prior_mean(prior_meanSEXP);
     Rcpp::traits::input_parameter< const arma::mat& >::type W(WSEXP);
-    Rcpp::traits::input_parameter< bool >::type shared_psi(shared_psiSEXP);
-    rcpp_result_gen = Rcpp::wrap(update_F_cpp(E, psi, Lambda, prior_mean, W, shared_psi));
+    Rcpp::traits::input_parameter< const arma::uvec& >::type cont(contSEXP);
+    Rcpp::traits::input_parameter< const arma::uvec& >::type disc(discSEXP);
+    rcpp_result_gen = Rcpp::wrap(update_F_cpp(E, psi, Lambda, prior_mean, W, cont, disc));
     return rcpp_result_gen;
 END_RCPP
 }
@@ -77,6 +78,25 @@ BEGIN_RCPP
     return rcpp_result_gen;
 END_RCPP
 }
+// update_r_ridge_cpp
+NumericVector update_r_ridge_cpp(const arma::vec& y, const arma::vec& eta, double r, double mu, double c1, double c2, double mu_var, double w, int max_steps);
+RcppExport SEXP _FMGPT_update_r_ridge_cpp(SEXP ySEXP, SEXP etaSEXP, SEXP rSEXP, SEXP muSEXP, SEXP c1SEXP, SEXP c2SEXP, SEXP mu_varSEXP, SEXP wSEXP, SEXP max_stepsSEXP) {
+BEGIN_RCPP
+    Rcpp::RObject rcpp_result_gen;
+    Rcpp::RNGScope rcpp_rngScope_gen;
+    Rcpp::traits::input_parameter< const arma::vec& >::type y(ySEXP);
+    Rcpp::traits::input_parameter< const arma::vec& >::type eta(etaSEXP);
+    Rcpp::traits::input_parameter< double >::type r(rSEXP);
+    Rcpp::traits::input_parameter< double >::type mu(muSEXP);
+    Rcpp::traits::input_parameter< double >::type c1(c1SEXP);
+    Rcpp::traits::input_parameter< double >::type c2(c2SEXP);
+    Rcpp::traits::input_parameter< double >::type mu_var(mu_varSEXP);
+    Rcpp::traits::input_parameter< double >::type w(wSEXP);
+    Rcpp::traits::input_parameter< int >::type max_steps(max_stepsSEXP);
+    rcpp_result_gen = Rcpp::wrap(update_r_ridge_cpp(y, eta, r, mu, c1, c2, mu_var, w, max_steps));
+    return rcpp_result_gen;
+END_RCPP
+}
 // update_gamma_block_cpp
 List update_gamma_block_cpp(const arma::mat& ZRtZR, const arma::vec& ZRtx, const arma::vec& xtx, const arma::mat& ZGtZG, const arma::mat& ZGtG, const arma::mat& B, const arma::mat& W, const IntegerVector& gstart, const IntegerVector& gend, arma::vec gamma, arma::vec I_gamma, arma::vec sigma2, arma::vec upsilon2, arma::vec pi_gamma, double n1, double a_ups, double b_ups, double a_sig, double b_sig, double a_pi, double b_pi, bool refresh);
 RcppExport SEXP _FMGPT_update_gamma_block_cpp(SEXP ZRtZRSEXP, SEXP ZRtxSEXP, SEXP xtxSEXP, SEXP ZGtZGSEXP, SEXP ZGtGSEXP, SEXP BSEXP, SEXP WSEXP, SEXP gstartSEXP, SEXP gendSEXP, SEXP gammaSEXP, SEXP I_gammaSEXP, SEXP sigma2SEXP, SEXP upsilon2SEXP, SEXP pi_gammaSEXP, SEXP n1SEXP, SEXP a_upsSEXP, SEXP b_upsSEXP, SEXP a_sigSEXP, SEXP b_sigSEXP, SEXP a_piSEXP, SEXP b_piSEXP, SEXP refreshSEXP) {
@@ -122,14 +142,29 @@ BEGIN_RCPP
     return rcpp_result_gen;
 END_RCPP
 }
+// rpg_series_cpp
+arma::vec rpg_series_cpp(const arma::vec& h, const arma::vec& z, int K);
+RcppExport SEXP _FMGPT_rpg_series_cpp(SEXP hSEXP, SEXP zSEXP, SEXP KSEXP) {
+BEGIN_RCPP
+    Rcpp::RObject rcpp_result_gen;
+    Rcpp::RNGScope rcpp_rngScope_gen;
+    Rcpp::traits::input_parameter< const arma::vec& >::type h(hSEXP);
+    Rcpp::traits::input_parameter< const arma::vec& >::type z(zSEXP);
+    Rcpp::traits::input_parameter< int >::type K(KSEXP);
+    rcpp_result_gen = Rcpp::wrap(rpg_series_cpp(h, z, K));
+    return rcpp_result_gen;
+END_RCPP
+}
 
 static const R_CallMethodDef CallEntries[] = {
-    {"_FMGPT_update_F_cpp", (DL_FUNC) &_FMGPT_update_F_cpp, 6},
+    {"_FMGPT_update_F_cpp", (DL_FUNC) &_FMGPT_update_F_cpp, 7},
     {"_FMGPT_update_Lambda_cpp", (DL_FUNC) &_FMGPT_update_Lambda_cpp, 6},
     {"_FMGPT_update_B_block_cpp", (DL_FUNC) &_FMGPT_update_B_block_cpp, 9},
     {"_FMGPT_update_r_cpp", (DL_FUNC) &_FMGPT_update_r_cpp, 5},
+    {"_FMGPT_update_r_ridge_cpp", (DL_FUNC) &_FMGPT_update_r_ridge_cpp, 9},
     {"_FMGPT_update_gamma_block_cpp", (DL_FUNC) &_FMGPT_update_gamma_block_cpp, 22},
     {"_FMGPT_rpg_frac_cpp", (DL_FUNC) &_FMGPT_rpg_frac_cpp, 3},
+    {"_FMGPT_rpg_series_cpp", (DL_FUNC) &_FMGPT_rpg_series_cpp, 3},
     {NULL, NULL, 0}
 };
 

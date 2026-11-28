@@ -66,6 +66,16 @@
 #' @param Omega `"identity"` (default) or `"full"`; see Details.
 #' @param count_overdispersion If `TRUE`, count phenotypes get an extra
 #'   observation-level random effect \eqn{u_{ik} \sim N(0, }`u_var`\eqn{_k)}.
+#' @param pg_sampler Sampler for the Polya-Gamma weights \eqn{PG(y_{ik} + r_k, \theta_{ik})}
+#'   of count phenotypes. `"series"` (default) draws the first four terms of
+#'   the gamma series exactly and replaces the remainder by a gamma variable
+#'   with the remainder's exact mean and variance. It is not an exact
+#'   Polya-Gamma draw, but it has the exact mean and variance and costs the
+#'   same at every shape. `"hybrid"` is the sampler of version 0.2.0 (Devroye
+#'   for the integer part of the shape, a 20-term series for the fractional
+#'   part, saddle-point for shapes of 13 and above); it is 5 to 10 times slower
+#'   per draw and is kept for cross-checks. Binary phenotypes always use the
+#'   exact Devroye sampler.
 #' @param m_init Initial number of factors (default \eqn{\lfloor 3\log q \rfloor}).
 #' @param m_fixed If not `NULL`, the number of factors is fixed at this value.
 #' @param m_max Maximum number of factors (default `q`).
@@ -144,6 +154,7 @@ fmgpt <- function(Y, response_types, X_hat = NULL,
                   Z_ref = NULL, X_ref = NULL, Z_gwas = NULL, snp_gene = NULL,
                   covariates = NULL, covariate_level = c("factor", "trait"),
                   Omega = c("identity", "full"), count_overdispersion = FALSE,
+                  pg_sampler = c("series", "hybrid"),
                   m_init = NULL, m_fixed = NULL, m_max = NULL, epsilon = 0.1,
                   truncation = c("standardized", "raw"), min_loadings = 2L,
                   add_init = c("zero", "prior"),
@@ -152,13 +163,14 @@ fmgpt <- function(Y, response_types, X_hat = NULL,
   call <- match.call()
   covariate_level <- match.arg(covariate_level)
   Omega <- match.arg(Omega)
+  pg_sampler <- match.arg(pg_sampler)
   truncation <- match.arg(truncation)
   add_init <- match.arg(add_init)
   check_truncation(epsilon, truncation, min_loadings)
   if (!inherits(priors, "fmgpt_priors")) stop("`priors` must come from fmgpt_priors().", call. = FALSE)
   check_iterations(n_iter, burnin, thin)
   dat <- prepare_data(Y, response_types, X_hat, Z_ref, X_ref, Z_gwas, snp_gene,
-                      covariates, covariate_level, Omega, count_overdispersion)
+                      covariates, covariate_level, Omega, count_overdispersion, pg_sampler)
   q <- dat$q
   if (is.null(m_max)) m_max <- q
   if (!is.null(m_fixed)) {
@@ -196,7 +208,7 @@ fmgpt <- function(Y, response_types, X_hat = NULL,
   finish_fit(store, st, dat, call, list(n_iter = n_iter, burnin = burnin, thin = thin,
                                          epsilon = epsilon, truncation = truncation,
                                          min_loadings = min_loadings, add_init = add_init,
-                                         m_max = m_max,
+                                         m_max = m_max, pg_sampler = pg_sampler,
                                          m_fixed = m_fixed, priors = priors,
                                          runtime = proc.time()[["elapsed"]] - t0))
 }
@@ -262,7 +274,8 @@ check_iterations <- function(n_iter, burnin, thin) {
 }
 
 prepare_data <- function(Y, response_types, X_hat, Z_ref, X_ref, Z_gwas, snp_gene,
-                         covariates, covariate_level, Omega, count_overdispersion) {
+                         covariates, covariate_level, Omega, count_overdispersion,
+                         pg_sampler = "series") {
   Y <- as.matrix(Y)
   storage.mode(Y) <- "double"
   n2 <- nrow(Y)
@@ -306,8 +319,7 @@ prepare_data <- function(Y, response_types, X_hat, Z_ref, X_ref, Z_gwas, snp_gen
               idx_cont = idx_cont, idx_bin = idx_bin, idx_count = idx_count,
               idx_disc = idx_disc, xi_base = xi_base, y_center = y_center,
               y_scale = y_scale, count_od = isTRUE(count_overdispersion) && length(idx_count) > 0,
-              Omega_type = Omega, phen_names = colnames(Y))
-  dat$shared_psi <- length(idx_disc) == 0
+              Omega_type = Omega, phen_names = colnames(Y), pg_sampler = pg_sampler)
   dat$const_psi <- response_types == "continuous"
 
   joint_args <- !vapply(list(Z_ref, X_ref, Z_gwas, snp_gene), is.null, TRUE)

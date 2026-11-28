@@ -16,6 +16,7 @@ fmgpt(
   covariate_level = c("factor", "trait"),
   Omega = c("identity", "full"),
   count_overdispersion = FALSE,
+  pg_sampler = c("series", "hybrid"),
   m_init = NULL,
   m_fixed = NULL,
   m_max = NULL,
@@ -58,6 +59,17 @@ so gene effects are covariate-adjusted effects on the factors) or \code{"trait"}
 
 \item{count_overdispersion}{If \code{TRUE}, count phenotypes get an extra
 observation-level random effect \eqn{u_{ik} \sim N(0, }\code{u_var}\eqn{_k)}.}
+
+\item{pg_sampler}{Sampler for the Polya-Gamma weights \eqn{PG(y_{ik} + r_k, \theta_{ik})}
+of count phenotypes. \code{"series"} (default) draws the first four terms of
+the gamma series exactly and replaces the remainder by a gamma variable
+with the remainder's exact mean and variance. It is not an exact
+Polya-Gamma draw, but it has the exact mean and variance and costs the
+same at every shape. \code{"hybrid"} is the sampler of version 0.2.0 (Devroye
+for the integer part of the shape, a 20-term series for the fractional
+part, saddle-point for shapes of 13 and above); it is 5 to 10 times slower
+per draw and is kept for cross-checks. Binary phenotypes always use the
+exact Devroye sampler.}
 
 \item{m_init}{Initial number of factors (default \eqn{\lfloor 3\log q \rfloor}).}
 

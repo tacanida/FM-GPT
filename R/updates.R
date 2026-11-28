@@ -17,11 +17,19 @@ compute_theta <- function(st, dat, include_u = TRUE) {
 }
 
 # Step 1: negative binomial dispersion r_k (drawn before psi; see derivations).
+# (a) CRT draw of r_k given theta; (b) joint move of (r_k, mu_k) along the
+# ridge mu_k + log r_k = const, on which the two are nearly unidentified
+# separately. Both integrate psi out, so update_psi() must follow.
 update_r <- function(st, dat, pr) {
   if (!length(dat$idx_count)) return(st)
   theta <- compute_theta(st, dat)
   for (k in dat$idx_count) {
-    st$r[k] <- update_r_cpp(dat$Y[, k], theta[, k], st$r[k], pr$r_shape, pr$r_rate)
+    y <- dat$Y[, k]
+    st$r[k] <- update_r_cpp(y, theta[, k], st$r[k], pr$r_shape, pr$r_rate)
+    rm <- update_r_ridge_cpp(y, theta[, k] - st$mu[k], st$r[k], st$mu[k],
+                             pr$r_shape, pr$r_rate, pr$mu_var)
+    st$r[k] <- rm[1]
+    st$mu[k] <- rm[2]
   }
   st
 }
@@ -37,7 +45,8 @@ update_psi <- function(st, dat) {
       cc <- match(dat$idx_count, disc)
       xi[, cc] <- xi[, cc] + rep(st$r[dat$idx_count], each = dat$n2)
     }
-    psi <- matrix(rpg(as.numeric(xi), as.numeric(theta)), dat$n2, length(disc))
+    psi <- matrix(rpg(as.numeric(xi), as.numeric(theta), dat$pg_sampler %||% "series"),
+                  dat$n2, length(disc))
     psi <- pmax(psi, 1e-12)
     kappa <- dat$Y[, disc, drop = FALSE] - xi / 2
     st$psi[, disc] <- psi
@@ -46,11 +55,26 @@ update_psi <- function(st, dat) {
   st
 }
 
-# Polya-Gamma PG(h, z) draws. Exact Devroye sampling for the integer part of h
-# (and for binary traits, h = 1); the fractional part uses a 20-term series
-# with exact tail mean (rpg_frac_cpp). Shapes h >= 13 use pg's hybrid
-# (saddle-point) sampler, as in BayesLogit.
-rpg <- function(h, z) {
+# Polya-Gamma PG(h, z) draws. Shape 1 (binary phenotypes) always uses the
+# exact Devroye sampler. Other shapes (counts, h = y + r):
+#   "series"  first 4 terms of the gamma series drawn exactly, remainder
+#             replaced by a gamma variable with its exact mean and variance
+#             (rpg_series_cpp); about 0.2 microseconds per draw at any shape.
+#   "hybrid"  the sampler of FMGPT 0.2.0, kept for cross-checks: Devroye for
+#             the integer part of h, a 20-term series with exact tail mean for
+#             the fractional part (rpg_frac_cpp), and pg's saddle-point
+#             sampler for h >= 13 (as in BayesLogit).
+rpg <- function(h, z, sampler = c("series", "hybrid")) {
+  sampler <- match.arg(sampler)
+  if (sampler == "hybrid") return(rpg_hybrid(h, z))
+  out <- numeric(length(h))
+  one <- h == 1
+  if (any(one)) out[one] <- pg::rpg_devroye(h[one], z[one])
+  if (!all(one)) out[!one] <- rpg_series_cpp(h[!one], z[!one])
+  out
+}
+
+rpg_hybrid <- function(h, z) {
   out <- numeric(length(h))
   big <- h >= 13
   if (any(big)) out[big] <- pg::rpg_hybrid(h[big], z[big])
@@ -140,7 +164,7 @@ update_factor_block <- function(st, dat, pr) {
   E <- factor_response(st, dat)
   W <- st$Omega_inv
   st$F_mat <- update_F_cpp(E, st$psi, st$Lambda, factor_prior_mean(st, dat), W,
-                           dat$shared_psi)
+                           dat$idx_cont - 1L, dat$idx_disc - 1L)
   st$Lambda <- update_Lambda_cpp(E, st$psi, st$F_mat, st$phi, cumprod(st$vartheta),
                                  dat$const_psi)
   st <- update_mgp(st, dat, pr)

@@ -59,32 +59,100 @@ inline arma::vec rnorm_vec(arma::uword n) {
 //' F_i | rest ~ N(P_i^{-1} (Lambda' diag(psi_i) e_i + W m_i), P_i^{-1}),
 //' P_i = Lambda' diag(psi_i) Lambda + W, where e_i is the augmented response
 //' minus intercepts/covariates/u and m_i = B' x_hat_i (+ alpha' c_i).
+//'
+//' `cont` and `disc` are the 0-based columns with a weight shared by every
+//' individual (continuous phenotypes, psi_ik = 1 / tau_k^2) and with
+//' individual weights (Polya-Gamma). The shared part of P_i and h_i is formed
+//' once; the discrete phenotypes enter as rank-one terms
+//' psi_ik lambda_k lambda_k', accumulated for all i by one matrix product on
+//' the packed lower triangle. With no discrete phenotype one Cholesky
+//' factorization serves every i. Each F_i uses m N(0,1) draws in the order
+//' i = 1..n, so the result does not depend on how the columns are split.
 //' @noRd
 // [[Rcpp::export]]
 arma::mat update_F_cpp(const arma::mat& E, const arma::mat& psi,
                        const arma::mat& Lambda, const arma::mat& prior_mean,
-                       const arma::mat& W, bool shared_psi) {
-  const arma::uword n = E.n_rows, m = Lambda.n_cols;
-  arma::mat F(n, m);
-  arma::mat L, Lt;
-  if (shared_psi) {
-    arma::mat P = Lambda.t() * (Lambda.each_col() % psi.row(0).t()) + W;
-    if (!arma::chol(L, P, "lower")) Rcpp::stop("F precision not positive definite");
-    Lt = L.t();
-    arma::mat H = (E.each_row() % psi.row(0)) * Lambda + prior_mean * W;  // n x m
+                       const arma::mat& W, const arma::uvec& cont,
+                       const arma::uvec& disc) {
+  const arma::uword n = E.n_rows, m = Lambda.n_cols, qd = disc.n_elem;
+  // shared part: P0 = W + Lambda_c' diag(psi_c) Lambda_c, H = E_c diag(psi_c) Lambda_c + M W
+  arma::mat P0 = W;
+  arma::mat H = prior_mean * W;  // n x m
+  if (cont.n_elem > 0) {
+    arma::mat Lc = Lambda.rows(cont);
+    arma::rowvec psi0 = psi.row(0);
+    arma::vec pc = psi0.elem(cont);
+    arma::mat Lcw = Lc.each_col() % pc;
+    P0 += Lc.t() * Lcw;
+    H += E.cols(cont) * Lcw;
+  }
+  if (qd == 0) {
+    arma::mat L;
+    if (!arma::chol(L, P0, "lower")) Rcpp::stop("F precision not positive definite");
+    arma::mat Lt = L.t();
     arma::mat Mu = arma::solve(arma::trimatu(Lt), arma::solve(arma::trimatl(L), H.t()));
     arma::mat Z(m, n);
     for (arma::uword i = 0; i < n; ++i) Z.col(i) = rnorm_vec(m);
-    F = (Mu + arma::solve(arma::trimatu(Lt), Z)).t();
+    arma::mat F = (Mu + arma::solve(arma::trimatu(Lt), Z)).t();
     return F;
   }
-  for (arma::uword i = 0; i < n; ++i) {
-    arma::rowvec ps = psi.row(i);
-    arma::mat P = Lambda.t() * (Lambda.each_col() % ps.t()) + W;
-    arma::vec h = Lambda.t() * (ps % E.row(i)).t() + W * prior_mean.row(i).t();
-    F.row(i) = rmvn_canonical(P, h).t();
+  const arma::uword tri = m * (m + 1) / 2;
+  arma::mat Ht = H.t();  // m x n, column i is h_i
+  {
+    arma::mat Ld = Lambda.rows(disc).t();     // m x qd, column k is lambda_k
+    arma::mat psid = psi.cols(disc);          // n x qd
+    arma::mat EwT = (psid % E.cols(disc)).t();
+    Ht += Ld * EwT;
+    arma::mat OP(tri, qd);                     // packed lambda_k lambda_k'
+    for (arma::uword k = 0; k < qd; ++k) {
+      arma::uword t = 0;
+      for (arma::uword c = 0; c < m; ++c)
+        for (arma::uword r = c; r < m; ++r) OP(t++, k) = Ld(r, k) * Ld(c, k);
+    }
+    arma::mat PsiT = psid.t();                 // qd x n
+    arma::mat Pp = OP * PsiT;                  // tri x n, packed sum_k psi_ik lambda_k lambda_k'
+    arma::vec p0(tri);
+    {
+      arma::uword t = 0;
+      for (arma::uword c = 0; c < m; ++c)
+        for (arma::uword r = c; r < m; ++r) p0(t++) = P0(r, c);
+    }
+    arma::mat F(n, m);
+    std::vector<double> L(m * m), y(m);
+    for (arma::uword i = 0; i < n; ++i) {
+      const double* pp = Pp.colptr(i);
+      const double* hi = Ht.colptr(i);
+      arma::uword t = 0;
+      for (arma::uword c = 0; c < m; ++c)
+        for (arma::uword r = c; r < m; ++r, ++t) L[r + c * m] = p0[t] + pp[t];
+      // in-place lower Cholesky P_i = L L'
+      for (arma::uword j = 0; j < m; ++j) {
+        double d = L[j + j * m];
+        for (arma::uword k = 0; k < j; ++k) d -= L[j + k * m] * L[j + k * m];
+        if (!(d > 0.0)) Rcpp::stop("F precision not positive definite");
+        d = std::sqrt(d);
+        L[j + j * m] = d;
+        for (arma::uword r = j + 1; r < m; ++r) {
+          double v = L[r + j * m];
+          for (arma::uword k = 0; k < j; ++k) v -= L[r + k * m] * L[j + k * m];
+          L[r + j * m] = v / d;
+        }
+      }
+      // F_i = L'^{-1} (L^{-1} h_i + z)
+      for (arma::uword r = 0; r < m; ++r) {
+        double v = hi[r];
+        for (arma::uword k = 0; k < r; ++k) v -= L[r + k * m] * y[k];
+        y[r] = v / L[r + r * m];
+      }
+      for (arma::uword r = 0; r < m; ++r) y[r] += R::norm_rand();
+      for (arma::uword r = m; r-- > 0;) {
+        double v = y[r];
+        for (arma::uword k = r + 1; k < m; ++k) v -= L[k + r * m] * F(i, k);
+        F(i, r) = v / L[r + r * m];
+      }
+    }
+    return F;
   }
-  return F;
 }
 
 //' Update loading rows lambda_k (BD step 1)
@@ -174,21 +242,82 @@ List update_B_block_cpp(const arma::mat& S_xx, const arma::mat& S_xg,
 
 //' Negative-binomial dispersion r_k via the Chinese restaurant table augmentation
 //'
-//' l_i = sum_{t=1}^{y_i} Bern(r / (r + t - 1)),
-//' r | rest ~ Ga(c1 + sum l_i, c2 + sum log(1 + exp(theta_i))).
+//' L = sum_i sum_{t=1}^{y_i} Bern(r / (r + t - 1)),
+//' r | L, theta ~ Ga(c1 + L, c2 + sum_i log(1 + exp(theta_i))).
+//' The Bernoulli probability depends on t only, so the draws at level t add up
+//' to Bin(N_t, r / (r + t - 1)) with N_t = #{i : y_i >= t}. L is drawn as one
+//' binomial per count level (max(y) draws) instead of one Bernoulli per unit
+//' of count (sum(y) draws); the distribution of L is the same.
 //' @noRd
 // [[Rcpp::export]]
 double update_r_cpp(const arma::vec& y, const arma::vec& theta, double r,
                     double c1, double c2) {
+  const arma::uword n = y.n_elem;
+  int ymax = 0;
+  for (arma::uword i = 0; i < n; ++i) ymax = std::max(ymax, static_cast<int>(y(i)));
+  std::vector<double> Nt(ymax + 1, 0.0);     // first: #{y_i = t}
+  for (arma::uword i = 0; i < n; ++i) Nt[static_cast<int>(y(i))] += 1.0;
+  for (int t = ymax - 1; t >= 1; --t) Nt[t] += Nt[t + 1];  // then: #{y_i >= t}
   double L = 0.0, rate = c2;
-  for (arma::uword i = 0; i < y.n_elem; ++i) {
-    const int yi = static_cast<int>(y(i));
-    for (int t = 1; t <= yi; ++t) {
-      if (R::unif_rand() < r / (r + t - 1.0)) L += 1.0;
-    }
-    rate += softplus(theta(i));
-  }
+  // r / (r + (t - 1)): written so that t = 1 gives exactly 1 ((r + 1) - 1 can
+  // round below r, and a probability above 1 makes rbinom return NaN)
+  for (int t = 1; t <= ymax; ++t) L += R::rbinom(Nt[t], r / (r + (t - 1)));
+  for (arma::uword i = 0; i < n; ++i) rate += softplus(theta(i));
   return R::rgamma(c1 + L, 1.0 / rate);
+}
+
+//' Joint move of (r_k, mu_k) along the ridge mu_k + log r_k = const
+//'
+//' The mean of a negative binomial count is r exp(theta), so the data identify
+//' delta = mu_k + log r_k much better than r_k itself and the conditionals
+//' r | mu and mu | r move along that ridge in very small steps. This kernel
+//' holds delta fixed and draws l = log r from
+//'   p(l | delta, eta, y) propto Ga(e^l; c1, c2) e^l N(delta - l; 0, mu_var)
+//'                               prod_i NB(y_i | e^l, sigma(delta - l + eta_i)),
+//' with psi integrated out (as in the CRT update), by one stepping-out /
+//' shrinkage slice-sampling update (Neal, 2003). `eta` is theta minus mu_k.
+//' The (r, mu) -> (l, delta) Jacobian is e^l. The width `w` affects only the
+//' number of density evaluations, not the invariant distribution.
+//' Returns (r, mu).
+//' @noRd
+// [[Rcpp::export]]
+NumericVector update_r_ridge_cpp(const arma::vec& y, const arma::vec& eta,
+                                 double r, double mu, double c1, double c2,
+                                 double mu_var, double w = 0.5, int max_steps = 50) {
+  const arma::uword n = y.n_elem;
+  int ymax = 0;
+  double sy = 0.0;
+  for (arma::uword i = 0; i < n; ++i) {
+    ymax = std::max(ymax, static_cast<int>(y(i)));
+    sy += y(i);
+  }
+  std::vector<double> cnt(ymax + 1, 0.0);
+  for (arma::uword i = 0; i < n; ++i) cnt[static_cast<int>(y(i))] += 1.0;
+  const double delta = mu + std::log(r);
+  // log density of l = log r given delta, up to a constant
+  auto lp = [&](double l) {
+    const double rr = std::exp(l), m0 = delta - l;
+    double a = -static_cast<double>(n) * R::lgammafn(rr);
+    for (int u = 0; u <= ymax; ++u)
+      if (cnt[u] > 0.0) a += cnt[u] * R::lgammafn(u + rr);
+    double sp = 0.0;
+    for (arma::uword i = 0; i < n; ++i) sp += (y(i) + rr) * softplus(m0 + eta(i));
+    return a + sy * m0 - sp + c1 * l - c2 * rr - 0.5 * m0 * m0 / mu_var;
+  };
+  const double x0 = std::log(r);
+  const double ly = lp(x0) - R::exp_rand();
+  double lo = x0 - w * R::unif_rand();
+  double hi = lo + w;
+  for (int j = 0; j < max_steps && lp(lo) > ly; ++j) lo -= w;
+  for (int j = 0; j < max_steps && lp(hi) > ly; ++j) hi += w;
+  double x1 = x0;
+  for (int j = 0; j < 200; ++j) {
+    x1 = lo + (hi - lo) * R::unif_rand();
+    if (lp(x1) > ly) break;
+    if (x1 < x0) lo = x1; else hi = x1;
+    if (j == 199) x1 = x0;  // numerically degenerate slice: stay
+  }
+  return NumericVector::create(std::exp(x1), delta - x1);
 }
 
 //' Joint update of the cis-SNP weights gamma (Eq. 1) for every gene
@@ -313,6 +442,53 @@ arma::vec rpg_frac_cpp(const arma::vec& f, const arma::vec& z, int K = 20) {
     const double az = std::fabs(z(i));
     const double full_mean = az < 1e-8 ? f(i) / 4.0 : f(i) * std::tanh(az / 2.0) / (2.0 * az);
     out(i) = draw / (2.0 * pi2) + std::max(full_mean - partial_mean / (2.0 * pi2), 0.0);
+  }
+  return out;
+}
+
+//' Polya-Gamma PG(h, z) draw for any shape h > 0 (truncated series, matched remainder)
+//'
+//' PG(h, z) = (1 / 2 pi^2) sum_k g_k / d_k, g_k ~ Ga(h, 1),
+//' d_k = (k - 1/2)^2 + z^2 / (4 pi^2). The first K terms are drawn exactly.
+//' The remainder sum_{k > K} is replaced by a gamma variable with the
+//' remainder's exact mean and variance, obtained by subtracting the partial
+//' sums from the closed forms
+//'   E PG(1, z) = tanh(z/2) / (2z),
+//'   Var PG(1, z) = (sinh z - z) / (4 z^3 cosh^2(z/2))
+//'                = (t - z (1 - t^2) / 2) / (2 z^3),  t = tanh(z/2)
+//' (the second form does not overflow; a Taylor series is used for |z| < 0.05).
+//' The draw therefore has the exact mean and variance of PG(h, z) for every K.
+//' With K = 4 the remainder carries about 3e-4 of the variance at z = 0. Cost:
+//' K + 1 gamma draws at any shape.
+//' @noRd
+// [[Rcpp::export]]
+arma::vec rpg_series_cpp(const arma::vec& h, const arma::vec& z, int K = 4) {
+  const double pi2 = M_PI * M_PI, c1 = 1.0 / (2.0 * pi2), c2 = c1 * c1;
+  arma::vec out(h.n_elem, arma::fill::zeros);
+  for (arma::uword i = 0; i < h.n_elem; ++i) {
+    const double hh = h(i);
+    if (!(hh > 0.0)) continue;
+    const double az = std::fabs(z(i)), z2 = az * az, c = z2 / (4.0 * pi2);
+    double draw = 0.0, s1 = 0.0, s2 = 0.0;
+    for (int k = 1; k <= K; ++k) {
+      const double inv = 1.0 / ((k - 0.5) * (k - 0.5) + c);
+      draw += R::rgamma(hh, 1.0) * inv;
+      s1 += inv;
+      s2 += inv * inv;
+    }
+    double m1, v1;  // mean and variance of PG(1, z)
+    if (az < 0.05) {
+      m1 = 0.25 - z2 / 48.0 + z2 * z2 / 480.0;
+      v1 = 1.0 / 24.0 - z2 / 120.0 + 17.0 * z2 * z2 / 13440.0;
+    } else {
+      const double t = std::tanh(0.5 * az);
+      m1 = t / (2.0 * az);
+      v1 = (t - 0.5 * az * (1.0 - t * t)) / (2.0 * az * z2);
+    }
+    const double mR = hh * (m1 - c1 * s1), vR = hh * (v1 - c2 * s2);
+    double rem = mR > 0.0 ? mR : 0.0;
+    if (mR > 0.0 && vR > 0.0) rem = R::rgamma(mR * mR / vR, vR / mR);
+    out(i) = c1 * draw + rem;
   }
   return out;
 }

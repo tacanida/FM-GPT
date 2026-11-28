@@ -77,22 +77,35 @@ test_that("F and Lambda updates match per-observation references", {
   Lambda <- matrix(rnorm(q * m), q, m)
   M0 <- matrix(rnorm(n * m), n, m)
   W <- solve(rand_spd(m))
+  ref_F <- function(psi) {
+    t(vapply(seq_len(n), function(i) {
+      P <- crossprod(Lambda, Lambda * psi[i, ]) + W
+      h <- crossprod(Lambda, psi[i, ] * E[i, ]) + W %*% M0[i, ]
+      ref_rmvn_canonical(P, drop(h))
+    }, numeric(m)))
+  }
+  none <- integer(0)
+  all_cols <- seq_len(q) - 1L   # 0-based column indices
+  # every phenotype with individual weights
   set.seed(9)
-  Fc <- FMGPT:::update_F_cpp(E, psi, Lambda, M0, W, FALSE)
+  Fc <- FMGPT:::update_F_cpp(E, psi, Lambda, M0, W, none, all_cols)
   set.seed(9)
-  Fr <- t(vapply(seq_len(n), function(i) {
-    P <- crossprod(Lambda, Lambda * psi[i, ]) + W
-    h <- crossprod(Lambda, psi[i, ] * E[i, ]) + W %*% M0[i, ]
-    ref_rmvn_canonical(P, drop(h))
-  }, numeric(m)))
+  Fr <- ref_F(psi)
   expect_equal(Fc, Fr, tolerance = 1e-8)
   # shared precision path (all continuous) must give the same draws
   psi_s <- matrix(rep(c(2, 1, 0.5, 3), each = n), n, q)
   set.seed(10)
-  Fs <- FMGPT:::update_F_cpp(E, psi_s, Lambda, M0, W, TRUE)
+  Fs <- FMGPT:::update_F_cpp(E, psi_s, Lambda, M0, W, all_cols, none)
   set.seed(10)
-  Fn <- FMGPT:::update_F_cpp(E, psi_s, Lambda, M0, W, FALSE)
+  Fn <- FMGPT:::update_F_cpp(E, psi_s, Lambda, M0, W, none, all_cols)
   expect_equal(Fs, Fn, tolerance = 1e-8)
+  # mixed: columns 1 and 3 shared (continuous), 2 and 4 individual (Polya-Gamma)
+  psi_m <- psi
+  psi_m[, c(1, 3)] <- rep(c(2, 0.5), each = n)
+  set.seed(12)
+  Fm <- FMGPT:::update_F_cpp(E, psi_m, Lambda, M0, W, c(0L, 2L), c(1L, 3L))
+  set.seed(12)
+  expect_equal(Fm, ref_F(psi_m), tolerance = 1e-8)
 
   phi <- matrix(rgamma(q * m, 2, 1), q, m)
   eta <- cumprod(c(1.5, 2))
@@ -114,21 +127,78 @@ test_that("CRT update of r matches the reference", {
   rc <- FMGPT:::update_r_cpp(y, theta, 4, 2, 0.5)
   set.seed(13)
   L <- 0
-  for (i in seq_along(y)) for (t in seq_len(y[i])) L <- L + (runif(1) < 4 / (4 + t - 1))
+  for (t in seq_len(max(y))) L <- L + rbinom(1, sum(y >= t), 4 / (4 + t - 1))
   rr <- rgamma(1, 2 + L, rate = 0.5 + sum(log1p(exp(theta))))
   expect_equal(rc, rr)
+  # one binomial per count level has the same distribution as one Bernoulli
+  # per unit of count (the form in the derivation)
+  set.seed(14)
+  rate <- 0.5 + sum(log1p(exp(theta)))
+  a <- replicate(4000, FMGPT:::update_r_cpp(y, theta, 4, 2, 0.5))
+  b <- replicate(4000, rgamma(1, 2 + sum(runif(sum(y)) < 4 / (4 + sequence(y) - 1)), rate = rate))
+  expect_gt(ks.test(a, b)$p.value, 0.001)
+  expect_lt(abs(mean(a) - mean(b)), 4 * sqrt((var(a) + var(b)) / 4000))
 })
 
-test_that("Polya-Gamma sampler has the exact first two moments", {
+test_that("ridge move of (r, mu) keeps mu + log r and targets its conditional", {
+  skip_if_not_installed("coda")
+  set.seed(7)
+  n <- 150
+  y <- rnbinom(n, size = 3, mu = 4)
+  eta <- rnorm(n, 0, 0.5)
+  c1 <- 2; c2 <- 0.5; mu_var <- 4
+  r <- 3; mu <- log(4 / 3)
+  delta <- mu + log(r)
+  S <- 20000
+  lr <- numeric(S)
+  for (s in seq_len(S)) {
+    rm <- FMGPT:::update_r_ridge_cpp(y, eta, r, mu, c1, c2, mu_var)
+    r <- rm[1]; mu <- rm[2]
+    lr[s] <- log(r)
+  }
+  expect_equal(mu + log(r), delta)
+  # target on l = log r, by quadrature, from the n-level likelihood
+  grid <- seq(min(lr) - 1, max(lr) + 1, length.out = 4000)
+  lp <- vapply(grid, function(l) {
+    sum(dnbinom(y, size = exp(l), prob = 1 - plogis(delta - l + eta), log = TRUE)) +
+      dgamma(exp(l), c1, c2, log = TRUE) + l + dnorm(delta - l, 0, sqrt(mu_var), log = TRUE)
+  }, 0)
+  w <- exp(lp - max(lp)); w <- w / sum(w)
+  m <- sum(w * grid)
+  v <- sum(w * (grid - m)^2)
+  ess <- coda::effectiveSize(lr)
+  expect_gt(ess, S / 20)
+  expect_lt(abs(mean(lr) - m), 4 * sqrt(v / ess))
+  expect_lt(abs(var(lr) / v - 1), 0.1)
+  expect_lt(abs(mean(lr > m + sqrt(v)) - sum(w[grid > m + sqrt(v)])), 0.02)
+})
+
+test_that("Polya-Gamma samplers have the exact first two moments", {
   set.seed(6)
   n <- 4e4
-  for (h in c(0.6, 1, 4.3, 17)) {
-    z <- 1.7
-    x <- FMGPT:::rpg(rep(h, n), rep(z, n))
+  for (sampler in c("series", "hybrid")) for (h in c(0.6, 1, 4.3, 17)) for (z in c(0.03, 1.7, 30)) {
+    x <- FMGPT:::rpg(rep(h, n), rep(z, n), sampler)
     mu <- h / (2 * z) * tanh(z / 2)
     v <- h / (4 * z^3) * (sinh(z) - z) / cosh(z / 2)^2
-    expect_lt(abs(mean(x) - mu), 4 * sqrt(v / n))
-    expect_lt(abs(var(x) / v - 1), 0.05)
+    info <- paste(sampler, "h =", h, "z =", z)
+    expect_true(all(x > 0), info = info)
+    expect_lt(abs(mean(x) - mu), 4 * sqrt(v / n), label = info)
+    expect_lt(abs(var(x) / v - 1), 0.05, label = info)
+  }
+})
+
+test_that("series Polya-Gamma sampler agrees with exact Devroye draws", {
+  set.seed(8)
+  n <- 2e5
+  # integer shapes, where Devroye's sampler is exact; z = 0.04 and 0.06 sit on
+  # either side of the switch between the Taylor and tanh forms of the moments
+  for (h in c(2, 5, 15)) for (z in c(0, 0.04, 0.06, 1.5, 6, 40)) {
+    a <- FMGPT:::rpg_series_cpp(rep(h, n), rep(z, n))
+    b <- pg::rpg_devroye(rep(h, n), rep(z, n))
+    info <- paste("h =", h, "z =", z)
+    expect_gt(suppressWarnings(ks.test(a, b)$p.value), 1e-3, label = info)
+    sk <- function(x) mean((x - mean(x))^3) / sd(x)^3
+    expect_lt(abs(sk(a) - sk(b)), 0.05, label = info)
   }
 })
 

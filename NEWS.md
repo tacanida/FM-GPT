@@ -1,3 +1,30 @@
+# FMGPT 0.3.0
+
+## Performance (see `inst/sim/speed_benchmark.md`)
+
+* Count phenotypes: new default Pólya–Gamma sampler, `pg_sampler = "series"`.
+  The first four terms of the gamma series are drawn exactly and the remainder
+  is replaced by a gamma variable with its exact mean and variance. It costs
+  the same at every shape and is 5–10 times faster per draw than the sampler of
+  0.2.0, which stays available as `pg_sampler = "hybrid"`. Binary phenotypes
+  still use the exact Devroye sampler.
+* Factor scores with binary or count phenotypes: the continuous phenotypes'
+  part of each precision matrix is formed once and the discrete phenotypes are
+  added as rank-one terms. Same draws for a given seed, about 14 times faster.
+* Negative binomial dispersion: the table count is drawn as one binomial per
+  count level instead of one Bernoulli per unit of count. Same distribution;
+  the cost no longer grows with the size of the counts.
+
+## Sampler
+
+* New joint move of (r_k, mu_k) along mu_k + log r_k = const for count
+  phenotypes (slice sampling, no tuning). The dispersion and the intercept of
+  a count phenotype used to mix very slowly (lag-1 autocorrelation of r_k
+  above 0.99). See `docs/derivations.md`, Step 1.
+* Results for a given seed change for models with count phenotypes. Models
+  with only continuous and binary phenotypes consume the random-number stream
+  as before.
+
 # FMGPT 0.2.0
 
 ## Breaking changes
