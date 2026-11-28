@@ -103,7 +103,7 @@ update_grex_joint <- function(st, dat, pr) {
   G <- st$F_mat
   if (dat$has_cov && dat$cov_level == "factor") G <- G - dat$C %*% st$alpha
   ZGtG <- crossprod(dat$Z_gwas, G)
-  st$grex <- sweep_gamma(st$grex, dat$gx, pr, st$B, st$Omega_inv, ZGtG, dat$ZGtZG)
+  st$grex <- sweep_gamma(st$grex, dat$gx, pr, st$B, diag(ncol(st$B)), ZGtG, dat$ZGtZG)
   st$Gamma <- gamma_matrix(st$grex$gamma, dat$gx$snp_gene, dat$p)
   st$S_xx <- crossprod(st$Gamma, dat$ZGtZG %*% st$Gamma)
   st

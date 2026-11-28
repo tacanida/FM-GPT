@@ -162,8 +162,7 @@ xhat_times <- function(st, dat, A) {
 # Steps 6-7: factor scores, loadings and the multiplicative gamma process.
 update_factor_block <- function(st, dat, pr) {
   E <- factor_response(st, dat)
-  W <- st$Omega_inv
-  st$F_mat <- update_F_cpp(E, st$psi, st$Lambda, factor_prior_mean(st, dat), W,
+  st$F_mat <- update_F_cpp(E, st$psi, st$Lambda, factor_prior_mean(st, dat), diag(ncol(st$Lambda)),
                            dat$idx_cont - 1L, dat$idx_disc - 1L)
   st$Lambda <- update_Lambda_cpp(E, st$psi, st$F_mat, st$phi, cumprod(st$vartheta),
                                  dat$const_psi)
@@ -212,14 +211,14 @@ update_mgp_shape <- function(a, vartheta, prior, step = 0.5) {
   if (is.finite(log_acc) && log(stats::runif(1)) < log_acc) a_new else a
 }
 
-# Step 9: factor-level covariate effects alpha (d x m) ~ MN(M, V, Omega).
+# Step 9: factor-level covariate effects alpha (d x m) ~ MN(M, V, I).
 update_alpha_factor <- function(st, dat, pr) {
   if (!(dat$has_cov && dat$cov_level == "factor")) return(st)
   G <- st$F_mat - xhat_times(st, dat, st$B)
   V <- chol2inv(chol(dat$CtC + diag(1 / pr$alpha_var, dat$d)))
   M <- V %*% crossprod(dat$C, G)
   Z <- matrix(stats::rnorm(length(M)), nrow(M), ncol(M))
-  st$alpha <- M + t(chol(V)) %*% Z %*% chol(st$Omega)
+  st$alpha <- M + t(chol(V)) %*% Z
   st
 }
 
@@ -234,7 +233,7 @@ update_gene_block <- function(st, dat, pr) {
     S_xx <- st$S_xx
     S_xg <- crossprod(st$Gamma, crossprod(dat$Z_gwas, G))
   }
-  res <- update_B_block_cpp(S_xx, S_xg, st$b, st$I_beta, st$U_beta, st$Omega_inv,
+  res <- update_B_block_cpp(S_xx, S_xg, st$b, st$I_beta, st$U_beta, diag(ncol(st$b)),
                             st$s2, st$pi1, st$pi2)
   st$b <- res$b
   st$I_beta <- as.numeric(res$I_beta)
@@ -245,31 +244,11 @@ update_gene_block <- function(st, dat, pr) {
   st$pi1 <- stats::rbeta(1, pr$pi1_beta[1] + sum(st$I_beta), pr$pi1_beta[2] + p - sum(st$I_beta))
   st$pi2 <- stats::rbeta(1, pr$pi2_beta[1] + sum(st$U_beta), pr$pi2_beta[2] + p * m - sum(st$U_beta))
   st$s2 <- rinvgamma(1, pr$s2_shape + p * m / 2,
-                     pr$s2_rate + 0.5 * sum((st$b %*% st$Omega_inv) * st$b))
+                     pr$s2_rate + 0.5 * sum(st$b^2))
   st
 }
 
-# Step 11: full factor residual covariance Omega ~ IW (Omega = "full" only).
-update_Omega <- function(st, dat, pr) {
-  m <- ncol(st$F_mat)
-  if (dat$Omega_type == "identity") {
-    st$Omega <- st$Omega_inv <- diag(m)
-    return(st)
-  }
-  E <- st$F_mat - factor_prior_mean(st, dat)
-  S <- diag(m) + crossprod(E) + crossprod(st$b) / st$s2
-  df <- m + pr$Omega_df_extra + dat$n2 + nrow(st$b)
-  if (dat$has_cov && dat$cov_level == "factor") {
-    S <- S + crossprod(st$alpha) / pr$alpha_var
-    df <- df + dat$d
-  }
-  Winv <- stats::rWishart(1, df, chol2inv(chol(S)))[, , 1]
-  st$Omega_inv <- Winv
-  st$Omega <- chol2inv(chol(Winv))
-  st
-}
-
-# Step 12: adaptive truncation of the number of factors (BD section 3.2).
+# Step 11: adaptive truncation of the number of factors (BD section 3.2).
 # Drops exactly the redundant columns; when none are redundant, adds one column
 # (loadings started at zero or drawn from the prior, see add_factor()). A column is redundant
 # when fewer than `min_loadings` of its loadings reach `epsilon` in absolute
@@ -323,7 +302,7 @@ latent_variance <- function(st, dat) {
 # Standardized loadings
 #   lambda*_kl = lambda_kl sd(F_l) / sqrt(sum_h lambda_kh^2 Var(F_h) + Var(rest_k) + v_k),
 # the correlation-scale loading of the latent-response formulation with
-# orthogonal factors (Omega = I). They lie in (-1, 1), are invariant to
+# orthogonal factors (residual covariance I). They lie in (-1, 1), are invariant to
 # rescaling (Lambda, F) -> (Lambda D, F D^-1) and to the units of a continuous
 # trait, and lambda*_kl^2 is the share of trait k's latent variance carried by
 # factor l. An exploding loading has |lambda*| -> 1.
@@ -347,8 +326,6 @@ drop_factors <- function(st, dat, keep) {
   st$U_beta <- st$U_beta[, keep, drop = FALSE]
   st$B <- st$B[, keep, drop = FALSE]
   if (dat$has_cov && dat$cov_level == "factor") st$alpha <- st$alpha[, keep, drop = FALSE]
-  st$Omega <- st$Omega[keep, keep, drop = FALSE]
-  st$Omega_inv <- chol2inv(chol(st$Omega))
   st
 }
 
@@ -379,11 +356,6 @@ add_factor <- function(st, dat, pr, init = "zero") {
     f_mean <- f_mean + dat$C %*% a_new
   }
   st$F_mat <- cbind(st$F_mat, f_mean + stats::rnorm(dat$n2))
-  m <- ncol(st$Lambda)
-  Om <- diag(m)
-  Om[-m, -m] <- st$Omega
-  st$Omega <- Om
-  st$Omega_inv <- chol2inv(chol(Om))
   dimnames(st$Lambda) <- dimnames(st$phi) <- dimnames(st$b) <- NULL
   dimnames(st$U_beta) <- dimnames(st$B) <- dimnames(st$F_mat) <- NULL
   if (!is.null(st$alpha)) dimnames(st$alpha) <- NULL

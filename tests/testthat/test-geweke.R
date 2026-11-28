@@ -10,7 +10,7 @@
 geweke_priors <- function() {
   fmgpt_priors(nu = 30, a1_prior = c(40, 10), a2_prior = c(40, 10), a_sigma = 6,
                b_sigma = 3, mu_var = 0.5, alpha_var = 0.3, s2_shape = 6, s2_rate = 1,
-               Omega_df_extra = 6, r_shape = 20, r_rate = 4, upsilon2_shape = 6,
+               r_shape = 20, r_rate = 4, upsilon2_shape = 6,
                upsilon2_rate = 1, sigma2_shape = 6, sigma2_rate = 3, pi_gamma = c(2, 2),
                pi1_beta = c(2, 2), pi2_beta = c(2, 2))
 }
@@ -22,12 +22,7 @@ rtrunc_gamma1 <- function(shape, rate) {
   }
 }
 
-rinvwish <- function(df, S) {
-  W <- stats::rWishart(1, df, chol2inv(chol(S)))[, , 1]
-  chol2inv(chol(W))
-}
-
-geweke_setup <- function(mode, Omega, n2 = 30, n1 = 25, p = 3, m = 2) {
+geweke_setup <- function(mode, n2 = 30, n1 = 25, p = 3, m = 2) {
   set.seed(100)
   q <- 3
   types <- c("continuous", "binary", "count")
@@ -35,13 +30,13 @@ geweke_setup <- function(mode, Omega, n2 = 30, n1 = 25, p = 3, m = 2) {
   C <- matrix(rnorm(n2), n2, 1)
   if (mode == "plugin") {
     dat <- FMGPT:::prepare_data(Y0, types, matrix(rnorm(n2 * p), n2, p), NULL, NULL, NULL, NULL,
-                                C, "factor", Omega, FALSE)
+                                C, "factor", FALSE)
   } else {
     snp_gene <- rep(seq_len(p), each = 2)
     Zr <- matrix(rbinom(n1 * 2 * p, 2, 0.3), n1)
     Zg <- matrix(rbinom(n2 * 2 * p, 2, 0.3), n2)
     dat <- FMGPT:::prepare_data(Y0, types, NULL, Zr, matrix(rnorm(n1 * p), n1, p), Zg, snp_gene,
-                                C, "factor", Omega, FALSE)
+                                C, "factor", FALSE)
   }
   dat$m <- m
   dat
@@ -66,14 +61,11 @@ prior_state <- function(dat, pr) {
   st$pi1 <- rbeta(1, pr$pi1_beta[1], pr$pi1_beta[2])
   st$pi2 <- rbeta(1, pr$pi2_beta[1], pr$pi2_beta[2])
   st$s2 <- 1 / rgamma(1, pr$s2_shape, pr$s2_rate)
-  st$Omega <- if (dat$Omega_type == "full") rinvwish(m + pr$Omega_df_extra, diag(m)) else diag(m)
-  st$Omega_inv <- chol2inv(chol(st$Omega))
-  Lo <- t(chol(st$Omega))
-  st$b <- matrix(rnorm(p * m), p, m) %*% t(Lo) * sqrt(st$s2)
+  st$b <- matrix(rnorm(p * m), p, m) * sqrt(st$s2)
   st$I_beta <- rbinom(p, 1, st$pi1)
   st$U_beta <- matrix(rbinom(p * m, 1, st$pi2), p, m)
   st$B <- st$b * st$U_beta * st$I_beta
-  st$alpha <- matrix(rnorm(dat$d * m), dat$d, m) %*% t(Lo) * sqrt(pr$alpha_var)
+  st$alpha <- matrix(rnorm(dat$d * m), dat$d, m) * sqrt(pr$alpha_var)
   if (dat$mode == "joint") {
     gx <- dat$gx
     gs <- list(pi_gamma = rbeta(p, pr$pi_gamma[1], pr$pi_gamma[2]),
@@ -85,7 +77,7 @@ prior_state <- function(dat, pr) {
     st$Gamma <- FMGPT:::gamma_matrix(gs$gamma, gx$snp_gene, p)
     st$S_xx <- crossprod(st$Gamma, dat$ZGtZG %*% st$Gamma)
   }
-  st$F_mat <- FMGPT:::factor_prior_mean(st, dat) + matrix(rnorm(n2 * m), n2, m) %*% t(Lo)
+  st$F_mat <- FMGPT:::factor_prior_mean(st, dat) + matrix(rnorm(n2 * m), n2, m)
   st$psi <- matrix(1, n2, q)
   st$Y_tilde <- matrix(0, n2, q)
   st
@@ -117,7 +109,6 @@ test_functions <- function(st, dat) {
            mu = mean(st$mu), mu2 = mean(st$mu^2), tau2 = mean(st$tau2, na.rm = TRUE),
            r = mean(st$r, na.rm = TRUE), F2 = mean(st$F_mat^2), alpha2 = mean(st$alpha^2),
            phi = mean(st$phi))
-  if (dat$Omega_type == "full") out <- c(out, Om11 = st$Omega[1, 1], Om12 = st$Omega[1, 2])
   if (dat$mode == "joint") {
     g <- st$grex
     out <- c(out, g2 = mean(g$gamma^2), nIg = sum(g$I_gamma), sig2 = mean(g$sigma2),
@@ -129,9 +120,9 @@ test_functions <- function(st, dat) {
 # Monte Carlo standard error of the successive-conditional means uses the
 # effective sample size: the loadings mix slowly (autocorrelation time ~60), so
 # naive or short-batch standard errors would understate it.
-run_geweke <- function(mode, Omega, M = 8000, Tsc = 30000) {
+run_geweke <- function(mode, M = 8000, Tsc = 30000) {
   pr <- geweke_priors()
-  dat0 <- geweke_setup(mode, Omega)
+  dat0 <- geweke_setup(mode)
   mc <- t(replicate(M, test_functions(prior_state(dat0, pr), dat0)))
   st <- prior_state(dat0, pr)
   dat <- draw_data(st, dat0)
@@ -146,19 +137,11 @@ run_geweke <- function(mode, Omega, M = 8000, Tsc = 30000) {
   stats::setNames(z, colnames(mc))
 }
 
-test_that("Geweke test: plug-in GReX, Omega = I", {
+test_that("Geweke test: plug-in GReX", {
   skip_on_cran()
   skip_if_not_installed("coda")
   set.seed(2024)
-  z <- run_geweke("plugin", "identity")
-  expect_true(all(abs(z) < 4.5), info = paste(names(z), round(z, 2), collapse = " "))
-})
-
-test_that("Geweke test: plug-in GReX, full Omega", {
-  skip_on_cran()
-  skip_if_not_installed("coda")
-  set.seed(2025)
-  z <- run_geweke("plugin", "full")
+  z <- run_geweke("plugin")
   expect_true(all(abs(z) < 4.5), info = paste(names(z), round(z, 2), collapse = " "))
 })
 
@@ -166,6 +149,6 @@ test_that("Geweke test: joint GReX (Eq. 1-4)", {
   skip_on_cran()
   skip_if_not_installed("coda")
   set.seed(2026)
-  z <- run_geweke("joint", "identity")
+  z <- run_geweke("joint")
   expect_true(all(abs(z) < 4.5), info = paste(names(z), round(z, 2), collapse = " "))
 })

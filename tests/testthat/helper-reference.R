@@ -10,7 +10,7 @@ ref_rmvn_canonical <- function(P, h) {
   drop(mu + backsolve(U, stats::rnorm(length(h))))
 }
 
-# log N(vec(R) | vec(x beta'), Omega (x) I_n) up to a constant
+# log N(vec(R) | vec(x beta'), W^{-1} (x) I_n) up to a constant
 ref_matnorm_ll <- function(R, x, beta, W) {
   E <- R - tcrossprod(x, beta)
   -0.5 * sum((E %*% W) * E)

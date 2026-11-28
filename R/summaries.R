@@ -119,7 +119,7 @@ fmgpt_loadings <- function(fit, unit_scale = TRUE, threshold = 0.1, m = NULL) {
 #' @export
 print.fmgpt <- function(x, ...) {
   S <- length(x$draws$m)
-  cat("FM-GPT fit (", x$mode, " GReX mode, Omega = ", x$Omega, ")\n", sep = "")
+  cat("FM-GPT fit (", x$mode, " GReX mode)\n", sep = "")
   cat("  phenotypes:", length(x$response_types),
       paste0("(", paste(names(table(x$response_types)), table(x$response_types),
                         sep = ": ", collapse = ", "), ")"), "\n")

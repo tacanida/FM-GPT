@@ -44,7 +44,7 @@ so it must lie in (0, 1) and results can differ from version 0.1.}
 
 \item{s2.fit}{Ignored; \eqn{s^2} is always estimated.}
 
-\item{Sigma.fit}{Estimate a full factor covariance (now \code{Omega}).}
+\item{Sigma.fit}{Ignored; the factor residual covariance is fixed at the identity.}
 
 \item{scale.eta}{Ignored; factor scores are no longer re-centred, phenotype
 intercepts are estimated instead.}
@@ -61,7 +61,8 @@ An \code{fmgpt} object.
 tutorial) still runs. It calls \code{\link[=fmgpt]{fmgpt()}} in plug-in mode. The group-level
 indicator (\code{group}) and the eQTL-informed prior on \eqn{\pi_1} (\code{A}) were not
 part of the published model and have been removed; these arguments are
-ignored. \code{Sigma.fit = TRUE} maps to \code{Omega = "full"}, \code{FALSE} to
-\code{Omega = "identity"}.
+ignored. \code{Sigma.fit} is ignored as well: the factor residual covariance is
+always fixed at the identity (see \code{\link[=fmgpt]{fmgpt()}}), so fits that used the 0.1
+default \code{Sigma.fit = TRUE} can differ.
 }
 \keyword{internal}

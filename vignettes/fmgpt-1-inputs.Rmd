@@ -140,14 +140,19 @@ $b = y + r_k$), which is what makes Pólya–Gamma augmentation possible
 extra $u_{ik} \sim N(0, \sigma^2_{u,k})$ in $\theta_{ik}$.
 
 **Factors given the genes (Equation 2).**
-$$F_i = B^\top \hat x_i + \alpha^\top c_i + \epsilon_i, \qquad \epsilon_i \sim N_m(0, \Omega), \quad \Omega = I_m \text{ by default},$$
+$$F_i = B^\top \hat x_i + \alpha^\top c_i + \epsilon_i, \qquad \epsilon_i \sim N_m(0, I_m),$$
 where $\hat x_i$ is the $p$-vector of GReX (standardized in plug-in mode),
 $c_i$ the $d$-vector of standardized covariates (factor-level covariates, the
 default), $B$ the $p \times m$ gene-effect matrix and $\alpha$ the $d \times m$
-covariate-effect matrix.
+covariate-effect matrix. Fixing the residual covariance at $I_m$, as
+Bhattacharya and Dunson (2011) do, sets the scale of the factors and costs
+nothing: per-factor variances $\omega_l^2$, as written in the manuscript, only
+rescale the columns of $\Lambda$, and with any residual covariance $LL^\top$
+the parameters $(\Lambda L,\ BL^{-\top},\ \alpha L^{-\top})$ with covariance
+$I_m$ give the same likelihood.
 
 **Gene effects: a two-level spike-and-slab prior.**
-$$\beta_{jl} = I_j \, U_{jl} \, b_{jl}, \qquad b_j \sim N_m(0, s^2 \Omega), \qquad
+$$\beta_{jl} = I_j \, U_{jl} \, b_{jl}, \qquad b_j \sim N_m(0, s^2 I_m), \qquad
 I_j \sim \text{Ber}(\pi_1), \qquad U_{jl} \sim \text{Ber}(\pi_2),$$
 with $\pi_1 \sim \text{Beta}$, $\pi_2 \sim \text{Beta}$ and
 $s^2 \sim \text{Inv-Gamma}$. $I_j$ says whether gene $j$ acts on the phenome
@@ -249,8 +254,7 @@ What each mode computes:
   draw. The full conditional of $\gamma_j$ multiplies two likelihoods: the
   reference panel's, $\exp\{-\lVert x_j - Z^R_j\gamma_j\rVert^2/(2\sigma_j^2)\}$,
   and the factor model's,
-  $$\exp\Big\{-\tfrac12 \sum_i \big(G_i - \textstyle\sum_h \beta_h \, z^{G\top}_{ih}\gamma_h\big)^\top
-  \Omega^{-1} \big(G_i - \textstyle\sum_h \beta_h \, z^{G\top}_{ih}\gamma_h\big)\Big\},
+  $$\exp\Big\{-\tfrac12 \sum_i \big\lVert G_i - \textstyle\sum_h \beta_h \, z^{G\top}_{ih}\gamma_h\big\rVert^2\Big\},
   \qquad G_i = F_i - \alpha^\top c_i,$$
   where $\beta_h$ is row $h$ of $B$. The second factor involves $\gamma_j$
   only when $\beta_j \ne 0$: the phenotypes inform the weights of a gene

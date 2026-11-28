@@ -62,7 +62,7 @@ Covariates such as age, sex and genetic PCs can be passed through `covariates`. 
 | [`tutorial/FMGPT_tutorial.Rmd`](tutorial/FMGPT_tutorial.Rmd) | **Start here.** The workflow from start to finish on a simulated EHR + TWAS study with known truth: univariate TWAS, fine-mapping each locus, convergence, Bayesian FDR selection, the disease axes and each gene's effects, with default settings. Rendered copies are in `tutorial/FMGPT_tutorial.html` and `tutorial/FMGPT_tutorial.pdf`. The step vignettes below give the details. |
 | `vignette("fmgpt")` | Short walk-through: two-stage and joint GReX, PIPs and BFDR, factors and graphics. |
 | `vignette("fmgpt-1-inputs")` | Step 1: preparing the phenotypes, covariates and loci, and choosing plug-in, two-stage or joint GReX. |
-| `vignette("fmgpt-2-fitting")` | Step 2: fitting, convergence checks and every setting of `fmgpt()` (number of factors, `Omega`, `pg_sampler`, priors). |
+| `vignette("fmgpt-2-fitting")` | Step 2: fitting, convergence checks and every setting of `fmgpt()` (number of factors, `pg_sampler`, priors). |
 | `vignette("fmgpt-3-selection")` | Step 3: from univariate TWAS hits to PIPs and Bayesian FDR gene selection; borderline genes. |
 | `vignette("fmgpt-4-interpretation")` | Step 4: naming the disease axes, gene → factor → phenotype paths, effects as odds or rate ratios. |
 | `vignette("fmgpt-5-accuracy")` | Step 5: recovery of the true loadings Λ and gene effects B, GReX modes, and a replicate study. |

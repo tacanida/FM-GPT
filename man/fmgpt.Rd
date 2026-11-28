@@ -14,7 +14,6 @@ fmgpt(
   snp_gene = NULL,
   covariates = NULL,
   covariate_level = c("factor", "trait"),
-  Omega = c("identity", "full"),
   count_overdispersion = FALSE,
   pg_sampler = c("series", "hybrid"),
   m_init = NULL,
@@ -54,8 +53,6 @@ sex, genetic PCs); standardized internally and never subject to selection.}
 \item{covariate_level}{Where covariates enter: \code{"factor"} (default; Equation 2,
 so gene effects are covariate-adjusted effects on the factors) or \code{"trait"}
 (each phenotype gets its own covariate effects in Equation 3).}
-
-\item{Omega}{\code{"identity"} (default) or \code{"full"}; see Details.}
 
 \item{count_overdispersion}{If \code{TRUE}, count phenotypes get an extra
 observation-level random effect \eqn{u_{ik} \sim N(0, }\code{u_var}\eqn{_k)}.}
@@ -147,22 +144,25 @@ For individual \eqn{i} in the GWAS sample (\eqn{i = 1, \dots, n_2}),
 phenotype \eqn{k} (\eqn{k = 1, \dots, q}), gene \eqn{j} (\eqn{j = 1, \dots, p})
 and factor \eqn{l} (\eqn{l = 1, \dots, m}):
 \deqn{x_j = Z^R_j \gamma_j + \varepsilon_j \quad (1, \textrm{joint mode only})}
-\deqn{F_i = B^\top \hat{x}_i + \alpha^\top c_i + \epsilon_i, \quad \epsilon_i \sim N_m(0, \Omega) \quad (2)}
+\deqn{F_i = B^\top \hat{x}_i + \alpha^\top c_i + \epsilon_i, \quad \epsilon_i \sim N_m(0, I_m) \quad (2)}
 \deqn{\tilde{y}_{ik} = \mu_k + \lambda_k^\top F_i + e_{ik}, \quad e_{ik} \sim N(0, 1/\psi_{ik}) \quad (3)}
 where \eqn{\tilde{y}_{ik}} is the observed value for continuous phenotypes
 (\eqn{\psi_{ik} = 1/\tau_k^2}) and the Polya-Gamma augmented response
 \eqn{(y_{ik} - \xi_{ik}/2)/\psi_{ik}} for binary (\eqn{\xi_{ik} = 1}) and
 negative binomial count (\eqn{\xi_{ik} = y_{ik} + r_k}) phenotypes (4).
 Gene effects are \eqn{\beta_{jl} = I^{(\beta)}_j U^{(\beta)}_{jl} b_{jl}} with
-\eqn{b_j \sim N_m(0, s^2 \Omega)}, \eqn{I^{(\beta)}_j \sim Ber(\pi^{(\beta)}_1)},
+\eqn{b_j \sim N_m(0, s^2 I_m)}, \eqn{I^{(\beta)}_j \sim Ber(\pi^{(\beta)}_1)},
 \eqn{U^{(\beta)}_{jl} \sim Ber(\pi^{(\beta)}_2)}. Loadings follow
 \eqn{\lambda_{kl} \sim N(0, \phi_{kl}^{-1}\eta_l^{-1})},
 \eqn{\eta_l = \prod_{h \le l} \vartheta_h}.
 
-By default \eqn{\Omega = I_m}, as in Bhattacharya and Dunson (2011): the factor
-scale is then identified and only the loadings carry scale. \code{Omega = "full"}
-estimates an unstructured \eqn{\Omega \sim IW}, which is only weakly identified
-(it trades off against \eqn{\Lambda} and \eqn{B}).
+The factor residual covariance is fixed at \eqn{I_m}, as in Bhattacharya and
+Dunson (2011). This identifies the scale of the factors, so only the loadings
+carry scale. Nothing is lost: per-factor variances \eqn{\omega_l^2} (as in
+the manuscript) only rescale the columns of \eqn{\Lambda}, and with any
+residual covariance \eqn{LL^\top} the parameters
+\eqn{(\Lambda L, BL^{-\top}, \alpha L^{-\top})} with covariance \eqn{I_m}
+give the same likelihood.
 }
 
 \section{Symbols and argument names}{
@@ -176,7 +176,6 @@ Manuscript \tab Code \tab Meaning \cr
 \eqn{B, b} \tab \code{B}, \code{b} \tab gene effects on factors \cr
 \eqn{I^{(\beta)}, U^{(\beta)}} \tab \code{I_beta}, \code{U_beta} \tab gene / gene-by-factor indicators \cr
 \eqn{s^2} \tab \code{s2} \tab gene-effect scale \cr
-\eqn{\Omega} \tab \code{Omega} \tab factor residual covariance \cr
 \eqn{\tau_k^2} \tab \code{tau2} \tab residual variance of continuous phenotypes \cr
 \eqn{\psi, \xi, r_k} \tab \code{psi}, \code{xi}, \code{r} \tab Polya-Gamma weights, counts, NB dispersion \cr
 \eqn{\phi, \vartheta, \eta} \tab \code{phi}, \code{vartheta}, \code{eta} \tab loading shrinkage \cr

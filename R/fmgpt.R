@@ -12,22 +12,25 @@
 #' phenotype \eqn{k} (\eqn{k = 1, \dots, q}), gene \eqn{j} (\eqn{j = 1, \dots, p})
 #' and factor \eqn{l} (\eqn{l = 1, \dots, m}):
 #' \deqn{x_j = Z^R_j \gamma_j + \varepsilon_j \quad (1, \textrm{joint mode only})}
-#' \deqn{F_i = B^\top \hat{x}_i + \alpha^\top c_i + \epsilon_i, \quad \epsilon_i \sim N_m(0, \Omega) \quad (2)}
+#' \deqn{F_i = B^\top \hat{x}_i + \alpha^\top c_i + \epsilon_i, \quad \epsilon_i \sim N_m(0, I_m) \quad (2)}
 #' \deqn{\tilde{y}_{ik} = \mu_k + \lambda_k^\top F_i + e_{ik}, \quad e_{ik} \sim N(0, 1/\psi_{ik}) \quad (3)}
 #' where \eqn{\tilde{y}_{ik}} is the observed value for continuous phenotypes
 #' (\eqn{\psi_{ik} = 1/\tau_k^2}) and the Polya-Gamma augmented response
 #' \eqn{(y_{ik} - \xi_{ik}/2)/\psi_{ik}} for binary (\eqn{\xi_{ik} = 1}) and
 #' negative binomial count (\eqn{\xi_{ik} = y_{ik} + r_k}) phenotypes (4).
 #' Gene effects are \eqn{\beta_{jl} = I^{(\beta)}_j U^{(\beta)}_{jl} b_{jl}} with
-#' \eqn{b_j \sim N_m(0, s^2 \Omega)}, \eqn{I^{(\beta)}_j \sim Ber(\pi^{(\beta)}_1)},
+#' \eqn{b_j \sim N_m(0, s^2 I_m)}, \eqn{I^{(\beta)}_j \sim Ber(\pi^{(\beta)}_1)},
 #' \eqn{U^{(\beta)}_{jl} \sim Ber(\pi^{(\beta)}_2)}. Loadings follow
 #' \eqn{\lambda_{kl} \sim N(0, \phi_{kl}^{-1}\eta_l^{-1})},
 #' \eqn{\eta_l = \prod_{h \le l} \vartheta_h}.
 #'
-#' By default \eqn{\Omega = I_m}, as in Bhattacharya and Dunson (2011): the factor
-#' scale is then identified and only the loadings carry scale. `Omega = "full"`
-#' estimates an unstructured \eqn{\Omega \sim IW}, which is only weakly identified
-#' (it trades off against \eqn{\Lambda} and \eqn{B}).
+#' The factor residual covariance is fixed at \eqn{I_m}, as in Bhattacharya and
+#' Dunson (2011). This identifies the scale of the factors, so only the loadings
+#' carry scale. Nothing is lost: per-factor variances \eqn{\omega_l^2} (as in
+#' the manuscript) only rescale the columns of \eqn{\Lambda}, and with any
+#' residual covariance \eqn{LL^\top} the parameters
+#' \eqn{(\Lambda L, BL^{-\top}, \alpha L^{-\top})} with covariance \eqn{I_m}
+#' give the same likelihood.
 #'
 #' @section Symbols and argument names:
 #' \tabular{lll}{
@@ -39,7 +42,6 @@
 #'   \eqn{B, b} \tab `B`, `b` \tab gene effects on factors \cr
 #'   \eqn{I^{(\beta)}, U^{(\beta)}} \tab `I_beta`, `U_beta` \tab gene / gene-by-factor indicators \cr
 #'   \eqn{s^2} \tab `s2` \tab gene-effect scale \cr
-#'   \eqn{\Omega} \tab `Omega` \tab factor residual covariance \cr
 #'   \eqn{\tau_k^2} \tab `tau2` \tab residual variance of continuous phenotypes \cr
 #'   \eqn{\psi, \xi, r_k} \tab `psi`, `xi`, `r` \tab Polya-Gamma weights, counts, NB dispersion \cr
 #'   \eqn{\phi, \vartheta, \eta} \tab `phi`, `vartheta`, `eta` \tab loading shrinkage \cr
@@ -63,7 +65,6 @@
 #' @param covariate_level Where covariates enter: `"factor"` (default; Equation 2,
 #'   so gene effects are covariate-adjusted effects on the factors) or `"trait"`
 #'   (each phenotype gets its own covariate effects in Equation 3).
-#' @param Omega `"identity"` (default) or `"full"`; see Details.
 #' @param count_overdispersion If `TRUE`, count phenotypes get an extra
 #'   observation-level random effect \eqn{u_{ik} \sim N(0, }`u_var`\eqn{_k)}.
 #' @param pg_sampler Sampler for the Polya-Gamma weights \eqn{PG(y_{ik} + r_k, \theta_{ik})}
@@ -153,7 +154,7 @@
 fmgpt <- function(Y, response_types, X_hat = NULL,
                   Z_ref = NULL, X_ref = NULL, Z_gwas = NULL, snp_gene = NULL,
                   covariates = NULL, covariate_level = c("factor", "trait"),
-                  Omega = c("identity", "full"), count_overdispersion = FALSE,
+                  count_overdispersion = FALSE,
                   pg_sampler = c("series", "hybrid"),
                   m_init = NULL, m_fixed = NULL, m_max = NULL, epsilon = 0.1,
                   truncation = c("standardized", "raw"), min_loadings = 2L,
@@ -162,7 +163,6 @@ fmgpt <- function(Y, response_types, X_hat = NULL,
                   priors = fmgpt_priors(), verbose = FALSE) {
   call <- match.call()
   covariate_level <- match.arg(covariate_level)
-  Omega <- match.arg(Omega)
   pg_sampler <- match.arg(pg_sampler)
   truncation <- match.arg(truncation)
   add_init <- match.arg(add_init)
@@ -170,7 +170,7 @@ fmgpt <- function(Y, response_types, X_hat = NULL,
   if (!inherits(priors, "fmgpt_priors")) stop("`priors` must come from fmgpt_priors().", call. = FALSE)
   check_iterations(n_iter, burnin, thin)
   dat <- prepare_data(Y, response_types, X_hat, Z_ref, X_ref, Z_gwas, snp_gene,
-                      covariates, covariate_level, Omega, count_overdispersion, pg_sampler)
+                      covariates, covariate_level, count_overdispersion, pg_sampler)
   q <- dat$q
   if (is.null(m_max)) m_max <- q
   if (!is.null(m_fixed)) {
@@ -183,7 +183,7 @@ fmgpt <- function(Y, response_types, X_hat = NULL,
 
   st <- init_state(dat, priors, as.integer(m_init))
   keep <- seq(burnin + 1, n_iter, by = thin)
-  store <- init_store(dat, length(keep), m_max, Omega)
+  store <- init_store(dat, length(keep), m_max)
   s <- 0L
   t0 <- proc.time()[["elapsed"]]
   for (t in seq_len(n_iter)) {
@@ -213,7 +213,7 @@ fmgpt <- function(Y, response_types, X_hat = NULL,
                                          runtime = proc.time()[["elapsed"]] - t0))
 }
 
-# One full Gibbs sweep at a fixed number of factors (steps 1-11 of
+# One full Gibbs sweep at a fixed number of factors (steps 1-10 of
 # the manuscript). The adaptive step on m is applied separately.
 gibbs_sweep <- function(st, dat, pr) {
   st <- update_r(st, dat, pr)
@@ -225,7 +225,6 @@ gibbs_sweep <- function(st, dat, pr) {
   if (dat$mode == "joint") st <- update_grex_joint(st, dat, pr)
   st <- update_alpha_factor(st, dat, pr)
   st <- update_gene_block(st, dat, pr)
-  st <- update_Omega(st, dat, pr)
   st
 }
 
@@ -274,7 +273,7 @@ check_iterations <- function(n_iter, burnin, thin) {
 }
 
 prepare_data <- function(Y, response_types, X_hat, Z_ref, X_ref, Z_gwas, snp_gene,
-                         covariates, covariate_level, Omega, count_overdispersion,
+                         covariates, covariate_level, count_overdispersion,
                          pg_sampler = "series") {
   Y <- as.matrix(Y)
   storage.mode(Y) <- "double"
@@ -319,7 +318,7 @@ prepare_data <- function(Y, response_types, X_hat, Z_ref, X_ref, Z_gwas, snp_gen
               idx_cont = idx_cont, idx_bin = idx_bin, idx_count = idx_count,
               idx_disc = idx_disc, xi_base = xi_base, y_center = y_center,
               y_scale = y_scale, count_od = isTRUE(count_overdispersion) && length(idx_count) > 0,
-              Omega_type = Omega, phen_names = colnames(Y), pg_sampler = pg_sampler)
+              phen_names = colnames(Y), pg_sampler = pg_sampler)
   dat$const_psi <- response_types == "continuous"
 
   joint_args <- !vapply(list(Z_ref, X_ref, Z_gwas, snp_gene), is.null, TRUE)
@@ -410,7 +409,6 @@ init_state <- function(dat, pr, m) {
   st$I_beta <- rep(0, p)
   st$U_beta <- matrix(1, p, m)
   st$B <- matrix(0, p, m)
-  st$Omega <- st$Omega_inv <- diag(m)
   if (dat$has_cov) {
     st$alpha <- if (dat$cov_level == "factor") matrix(0, dat$d, m) else matrix(0, q, dat$d)
   }
@@ -422,7 +420,7 @@ init_state <- function(dat, pr, m) {
   st
 }
 
-init_store <- function(dat, S, m_max, Omega) {
+init_store <- function(dat, S, m_max) {
   q <- dat$q
   p <- dat$p
   out <- list(
@@ -442,7 +440,6 @@ init_store <- function(dat, S, m_max, Omega) {
   if (dat$has_cov) {
     out$alpha <- if (dat$cov_level == "factor") array(NA_real_, c(S, dat$d, m_max)) else array(NA_real_, c(S, q, dat$d))
   }
-  if (Omega == "full") out$Omega <- array(NA_real_, c(S, m_max, m_max))
   if (dat$mode == "joint") {
     out$gamma <- matrix(NA_real_, S, dat$gx$G)
     out$I_gamma <- matrix(NA_real_, S, dat$gx$G)
@@ -471,7 +468,6 @@ store_draw <- function(store, s, st, dat) {
   if (dat$has_cov) {
     if (dat$cov_level == "factor") store$alpha[s, , seq_len(m)] <- st$alpha else store$alpha[s, , ] <- st$alpha
   }
-  if (!is.null(store$Omega)) store$Omega[s, seq_len(m), seq_len(m)] <- st$Omega
   if (dat$mode == "joint") {
     store$gamma[s, ] <- st$grex$gamma
     store$I_gamma[s, ] <- st$grex$I_gamma
@@ -489,7 +485,7 @@ finish_fit <- function(store, st, dat, call, settings) {
   fit <- list(draws = store, state = st, call = call, settings = settings,
               response_types = dat$response_types, mode = dat$mode,
               covariate_level = if (dat$has_cov) dat$cov_level else NA_character_,
-              Omega = dat$Omega_type, y_center = dat$y_center, y_scale = dat$y_scale,
+              y_center = dat$y_center, y_scale = dat$y_scale,
               gene_names = gnames, phenotype_names = pnames)
   if (dat$has_cov) {
     fit$covariate_names <- dat$cov_names %||% paste0("cov", seq_len(dat$d))

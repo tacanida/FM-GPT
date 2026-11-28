@@ -35,7 +35,7 @@ alpha <- rbind(age = c(0.40, 0), sex = c(0, -0.50))   # per SD of each covariate
 colnames(alpha) <- colnames(B)
 
 X_std <- scale(grex)
-F_mat <- X_std %*% B + C_std %*% alpha + matrix(rnorm(n2 * 2), n2, 2)   # Omega = I
+F_mat <- X_std %*% B + C_std %*% alpha + matrix(rnorm(n2 * 2), n2, 2)   # residual covariance I
 
 # 3. Loadings, intercepts and phenotypes (Equations 3-4) ----------------------
 types <- c("continuous", "continuous", "binary", "binary", "count", "count")

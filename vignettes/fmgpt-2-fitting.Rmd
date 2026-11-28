@@ -106,8 +106,8 @@ is written out in vignette 1. In the order of the code
 5. **Intercepts $\mu_k$** (and trait-level covariate effects): weighted
    Gaussian regression of $\tilde y_{ik} - \lambda_k^\top F_i$ with weights $\psi_{ik}$.
 6. **Factor scores**, one person at a time:
-   $$F_i \mid \cdot \sim N\big(P_i^{-1}(\Lambda^\top \Psi_i e_i + \Omega^{-1} M_i),\; P_i^{-1}\big),
-   \quad P_i = \Omega^{-1} + \Lambda^\top \Psi_i \Lambda,$$
+   $$F_i \mid \cdot \sim N\big(P_i^{-1}(\Lambda^\top \Psi_i e_i + M_i),\; P_i^{-1}\big),
+   \quad P_i = I_m + \Lambda^\top \Psi_i \Lambda,$$
    where $e_i$ is the vector of $\tilde y_{ik} - \mu_k$, $\Psi_i = \text{diag}(\psi_{i1}, \dots, \psi_{iq})$
    and $M_i = B^\top \hat x_i + \alpha^\top c_i$ is the prior mean from the genes and covariates.
 7. **Loadings**, one phenotype (row of $\Lambda$) at a time:
@@ -125,12 +125,11 @@ is written out in vignette 1. In the order of the code
     the sampler draws $b_j$ given the indicators, then $I_j$, then each
     $U_{jl}$, from their exact conditionals. The log-odds of $I_j = 1$ is
     $$\text{logit}(\pi_1) + \ell(\beta_j) - \ell(0), \qquad
-    \ell(\beta) = -\tfrac12 c_j \beta^\top \Omega^{-1} \beta + \beta^\top \Omega^{-1} \rho_j^\top .$$
+    \ell(\beta) = -\tfrac12 c_j \beta^\top \beta + \beta^\top \rho_j^\top .$$
     Because $\rho_j$ subtracts the other genes' current contributions, a gene
     whose signal is already explained by a correlated neighbour gains little
     likelihood from entering: this is how the model handles LD (vignette 3).
     Then $\pi_1, \pi_2$ (beta) and $s^2$ (inverse gamma) are updated.
-11. **$\Omega$** (only with `Omega = "full"`): inverse-Wishart.
 
 After the sweep, with probability $p(t) = \exp(\alpha_0 + \alpha_1 t)$ (for
 $t >$ `adapt_start`), the **adaptive step** may drop or add a factor column
@@ -283,7 +282,7 @@ prescriptions.
 between factor $l$ and trait $k$'s latent response $y^*_k$. (Exactly so when
 the factors are uncorrelated: the formula uses each factor's own variance and
 ignores any correlation between factors induced by shared genes or
-covariates; their residuals are uncorrelated when $\Omega = I$.) A share of variance is a squared correlation, so
+covariates; their residuals are uncorrelated, with covariance $I_m$.) A share of variance is a squared correlation, so
 the cut-off is on $|\lambda^*_{kl}|$ but the variance it stands for is
 $\epsilon^2$:
 
@@ -526,23 +525,6 @@ thr <- bfdr(pip(unname(fits)), alpha = 0.1)    # the BFDR threshold of vignette 
 * `m_max` caps the number of columns (default $q$). Lower it for very large
   phenomes to bound the cost per iteration.
 
-# Factor residual covariance: `Omega`
-
-```{r omega}
-tab(rbind(identity = pip(fits$A), full = smry$omegafull_A$pip[names(pip(fits$A))]),
-    caption = "Locus A: gene PIPs with $\\Omega = I$ and an unstructured $\\Omega$")
-```
-
-`Omega = "identity"` (default) fixes the residual covariance of the factors
-given the genes, as in Bhattacharya & Dunson. The factor scale is then
-identified, and the aligned loadings and gene effects are on interpretable
-scales. `Omega = "full"` estimates an unstructured covariance. It is only
-weakly identified, because it trades off against $\Lambda$ and $B$. Here the
-PIPs change by at most
-`r r2(max(abs(pip(fits$A) - smry$omegafull_A$pip[names(pip(fits$A))])))`,
-and the per-factor summaries become harder to read. Keep the default unless
-you have a specific reason to model correlated factor residuals.
-
 # Pólya–Gamma sampler for counts: `pg_sampler`
 
 Binary and count traits are fitted by Pólya–Gamma augmentation: every
@@ -629,7 +611,6 @@ fmgpt(Y, types, X_hat = X_en[, genes_C], covariates = covariates, n_iter = 3000,
 | `min_loadings` | 2 | 1 | 2 |
 | `add_init` | `"zero"` | `"prior"` | `"zero"` |
 | `m_fixed` | `NULL` (adaptive) | an integer | adaptive first, then fix $m$ for the full genome-wide run |
-| `Omega` | `"identity"` | `"full"` | identity |
 | `pg_sampler` | `"series"` | `"hybrid"` | series; hybrid only to cross-check count-driven results |
 | `n_iter`, `burnin` | 5000, `n_iter/2` | – | 3000–5000 with 1000–2000 burn-in; check the running PIPs |
 | `priors` | `fmgpt_priors()` | – | defaults; consider a sparser `pi1_beta` for large loci |

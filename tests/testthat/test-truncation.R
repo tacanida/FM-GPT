@@ -7,7 +7,7 @@ trunc_setup <- function(seed = 3, n2 = 400, m = 3) {
   Y <- cbind(rnorm(n2), rnorm(n2), rbinom(n2, 1, 0.4), rbinom(n2, 1, 0.3),
              rnbinom(n2, size = 5, mu = 4), rnbinom(n2, size = 5, mu = 40))
   dat <- FMGPT:::prepare_data(Y, types, matrix(rnorm(n2 * 3), n2, 3), NULL, NULL, NULL,
-                              NULL, NULL, "factor", "identity", FALSE)
+                              NULL, NULL, "factor", FALSE)
   pr <- fmgpt_priors()
   st <- FMGPT:::init_state(dat, pr, m)
   st$F_mat <- matrix(rnorm(n2 * m), n2, m)

@@ -7,7 +7,7 @@
 #   fit_D.rds         GReX), thinned to 1000 draws and trimmed to the factor
 #                     columns the chain used; the sampler state is dropped
 #   summaries.rds     compact summaries of every other fit (extra chains,
-#                     GReX modes, truncation rules, fixed m, covariates, Omega,
+#                     GReX modes, truncation rules, fixed m, covariates,
 #                     Polya-Gamma sampler, priors)
 #   replicates.rds    the replicate study: per-dataset PIPs, TWAS p-values,
 #                     aligned factor summaries and the truth on each fit's scale
@@ -131,7 +131,6 @@ sfits <- run_jobs(c(
        covnone_A = function() { set.seed(1)
          fmgpt(Y, types, X_hat = X_en[, locus_genes("A")], n_iter = n_iter, burnin = burnin) },
        covtrait_A = fit_locus("A", covariate_level = "trait"),
-       omegafull_A = fit_locus("A", Omega = "full"),
        hybrid_A = fit_locus("A", pg_sampler = "hybrid"),
        sparse_C = fit_locus("C", priors = fmgpt_priors(pi1_beta = c(1, 7))))))
 

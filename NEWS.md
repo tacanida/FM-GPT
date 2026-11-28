@@ -1,3 +1,21 @@
+# FMGPT 0.4.0
+
+## Breaking changes
+
+* The `Omega` argument of `fmgpt()` is removed: the factor residual covariance
+  is always the identity. `Omega = "full"` (an inverse-Wishart covariance) added
+  no flexibility. With $\Omega = LL^\top$, the loadings $\Lambda L$, gene
+  effects $BL^{-\top}$ and covariate effects $\alpha L^{-\top}$ with an
+  identity covariance give the same likelihood, so a correlation between
+  factors cannot be learned separately from the loadings. It only changed the
+  prior on the loadings and left the factor scale weakly identified, which made
+  the per-factor summaries (`align_factors()`, the factor variance shares, the
+  standardized loadings) inconsistent across draws.
+* Also removed: `Omega_df_extra` in `fmgpt_priors()`, `fit$Omega` and
+  `fit$draws$Omega`. `FMGPT()` ignores `Sigma.fit` (with a warning when it is
+  given).
+* Fits with the default settings are unchanged: same draws for a given seed.
+
 # FMGPT 0.3.0
 
 ## Performance

@@ -53,19 +53,19 @@ test_that("results are reproducible with set.seed", {
   expect_identical(f1$draws$Lambda, f2$draws$Lambda)
 })
 
-test_that("joint mode, trait covariates, full Omega and overdispersion run", {
+test_that("joint mode, trait covariates and overdispersion run", {
   set.seed(4)
   sim <- small_sim(n_covariates = 1)
   fit <- fmgpt(sim$Y, sim$response_types, Z_ref = sim$Z_ref, X_ref = sim$X_ref, Z_gwas = sim$Z_gwas,
                snp_gene = sim$snp_gene, covariates = sim$covariates, covariate_level = "trait",
-               Omega = "full", count_overdispersion = TRUE, m_fixed = 2, n_iter = 40, burnin = 10)
+               count_overdispersion = TRUE, m_fixed = 2, n_iter = 40, burnin = 10)
   expect_equal(fit$mode, "joint")
   expect_length(fit$gamma, ncol(sim$Z_ref))
   expect_equal(dim(fit$X_hat), dim(sim$grex_gwas))
   expect_true(all(fit$draws$m == 2))
   expect_equal(dim(fit$draws$alpha)[2:3], c(5, 1))
   expect_true(all(!is.na(fit$draws$u_var[, 5])))
-  expect_false(anyNA(fit$draws$Omega[, 1:2, 1:2]))
+  expect_null(fit$draws$Omega)
 })
 
 test_that("snp_gene can be given as gene names and SNP order is restored", {
@@ -89,8 +89,13 @@ test_that("bfdr thresholds and legacy wrapper", {
   sim <- small_sim()
   expect_warning(fit <- FMGPT(sim$grex_gwas, sim$Y, A = 0, group = 1:4,
                               response_types = sim$response_types, epsilon = 0.1, B = 30,
-                              burnin = 10, Sigma.fit = FALSE), "deprecated")
+                              burnin = 10), "deprecated")
   expect_s3_class(fit, "fmgpt")
+  expect_warning(suppressWarnings(FMGPT(sim$grex_gwas, sim$Y, response_types = sim$response_types,
+                                        epsilon = 0.1, B = 30, burnin = 10, Sigma.fit = TRUE),
+                                  classes = "deprecatedWarning"), "Sigma.fit` is ignored")
+  expect_error(fmgpt(sim$Y, sim$response_types, X_hat = sim$grex_gwas, Omega = "full"),
+               "unused argument")
   expect_warning(twas_pip(fit), "deprecated")
 })
 

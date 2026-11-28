@@ -35,7 +35,7 @@ update_Lambda_cpp <- function(E, psi, F, phi, eta, const_psi) {
 #' S_xg = X_hat' G, where G = F - C alpha (factor-level covariates) or F.
 #' For gene j with residual cross-product r_j = X_hat_j'(G - X_hat_{-j} B_{-j}),
 #' c_j = X_hat_j' X_hat_j and D_j = diag(I_j U_j.):
-#'   b_j | rest ~ N(P^{-1} D W r_j, P^{-1}),  P = c_j D W D + W / s2   (exact for any Omega)
+#'   b_j | rest ~ N(P^{-1} D W r_j, P^{-1}),  P = c_j D W D + W / s2   (exact for any W)
 #'   log-odds for an indicator = logit(pi) + ll(beta_1) - ll(beta_0),
 #'   ll(beta) = -0.5 c_j beta' W beta + beta' W r_j.
 #' @noRd
@@ -81,7 +81,7 @@ update_r_ridge_cpp <- function(y, eta, r, mu, c1, c2, mu_var, w = 0.5, max_steps
 #' sigma2_j ~ IG(a_sig, b_sig) (a_sig = b_sig = 0 gives the Jeffreys prior),
 #' gamma_d ~ I_d N(0, sigma2_j upsilon2_j), I_d ~ Ber(pi_j), pi_j ~ Beta(a_pi, b_pi).
 #' GWAS (feedback) likelihood: G - X_hat_{-j} B_{-j} = Z^G_j gamma_j beta_j' + E,
-#' rows of E ~ N(0, Omega). Pass B = 0 for a reference-only (two-stage) fit.
+#' rows of E ~ N(0, W^{-1}). Pass B = 0 for a reference-only (two-stage) fit.
 #' Each SNP gets a blocked (I_d, gamma_d) draw with gamma_d integrated out of
 #' the indicator step, followed by a joint refresh of the active set.
 #' @noRd

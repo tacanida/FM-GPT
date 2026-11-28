@@ -4,7 +4,8 @@
 //   Y_tilde  augmented response (n2 x q),  psi  Polya-Gamma / precision weights (n2 x q)
 //   Lambda   loadings (q x m),  F  factor scores (n2 x m)
 //   X_hat    GReX (n2 x p),  B = b o (I_beta 1' o U_beta)  gene effects (p x m)
-//   Omega    factor residual covariance (m x m), W = Omega^{-1}
+//   W        precision of the factor residuals (m x m); fmgpt() passes I_m, the
+//            kernels accept any symmetric positive definite W
 //   gamma    cis-SNP weights (Eq. 1), I_gamma their inclusion indicators
 //
 // All random numbers come from R's RNG (R::norm_rand / R::unif_rand / R::rgamma),
@@ -191,7 +192,7 @@ arma::mat update_Lambda_cpp(const arma::mat& E, const arma::mat& psi,
 //' S_xg = X_hat' G, where G = F - C alpha (factor-level covariates) or F.
 //' For gene j with residual cross-product r_j = X_hat_j'(G - X_hat_{-j} B_{-j}),
 //' c_j = X_hat_j' X_hat_j and D_j = diag(I_j U_j.):
-//'   b_j | rest ~ N(P^{-1} D W r_j, P^{-1}),  P = c_j D W D + W / s2   (exact for any Omega)
+//'   b_j | rest ~ N(P^{-1} D W r_j, P^{-1}),  P = c_j D W D + W / s2   (exact for any W)
 //'   log-odds for an indicator = logit(pi) + ll(beta_1) - ll(beta_0),
 //'   ll(beta) = -0.5 c_j beta' W beta + beta' W r_j.
 //' @noRd
@@ -327,7 +328,7 @@ NumericVector update_r_ridge_cpp(const arma::vec& y, const arma::vec& eta,
 //' sigma2_j ~ IG(a_sig, b_sig) (a_sig = b_sig = 0 gives the Jeffreys prior),
 //' gamma_d ~ I_d N(0, sigma2_j upsilon2_j), I_d ~ Ber(pi_j), pi_j ~ Beta(a_pi, b_pi).
 //' GWAS (feedback) likelihood: G - X_hat_{-j} B_{-j} = Z^G_j gamma_j beta_j' + E,
-//' rows of E ~ N(0, Omega). Pass B = 0 for a reference-only (two-stage) fit.
+//' rows of E ~ N(0, W^{-1}). Pass B = 0 for a reference-only (two-stage) fit.
 //' Each SNP gets a blocked (I_d, gamma_d) draw with gamma_d integrated out of
 //' the indicator step, followed by a joint refresh of the active set.
 //' @noRd

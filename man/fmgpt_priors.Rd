@@ -17,7 +17,6 @@ fmgpt_priors(
   s2_rate = 0.1,
   pi1_beta = c(1, 1),
   pi2_beta = c(1, 1),
-  Omega_df_extra = 2,
   r_shape = 10,
   r_rate = 1,
   upsilon2_shape = 1,
@@ -57,14 +56,10 @@ when \code{count_overdispersion = TRUE}).}
 are standardized internally and are never subject to selection).}
 
 \item{s2_shape, s2_rate}{Inverse-gamma prior on the gene-effect scale \eqn{s^2}
-in \eqn{b_{j} \sim N(0, s^2 \Omega)}.}
+in \eqn{b_{j} \sim N(0, s^2 I_m)}.}
 
 \item{pi1_beta, pi2_beta}{Beta(shape1, shape2) priors on the gene-level and
 gene-by-factor inclusion probabilities \eqn{\pi^{(\beta)}_1, \pi^{(\beta)}_2}.}
-
-\item{Omega_df_extra}{Prior degrees of freedom of the inverse-Wishart prior
-\eqn{\Omega \sim IW(m + }\code{Omega_df_extra}\eqn{, I_m)}; used only when
-\code{Omega = "full"}.}
 
 \item{r_shape, r_rate}{Gamma prior \eqn{Ga(c_1, c_2)} on the negative binomial
 dispersion \eqn{r_k} of count phenotypes.}

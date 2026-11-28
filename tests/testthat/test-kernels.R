@@ -1,4 +1,4 @@
-test_that("B block matches the dense-Kronecker reference (Omega = I and full)", {
+test_that("B block matches the dense-Kronecker reference (W = I and a general W)", {
   set.seed(1)
   n <- 40; p <- 4; m <- 3
   X <- matrix(rnorm(n * p), n, p) + 0.5 * rnorm(n)  # correlated GReX
@@ -16,24 +16,6 @@ test_that("B block matches the dense-Kronecker reference (Omega = I and full)", 
     expect_equal(cpp$U_beta, ref$U_beta)
     expect_equal(cpp$B, ref$B, tolerance = 1e-8)
   }
-})
-
-test_that("old b_j covariance (supplement step 6) is exact only for diagonal Omega", {
-  set.seed(3)
-  m <- 3; s2 <- 0.5; c0 <- 30; z <- c(1, 0, 1)
-  old_cov <- function(Om) {
-    k <- 1 / (c0 + 1 / s2)
-    Ds <- diag(ifelse(z == 1, sqrt(k), sqrt(s2)))
-    Ds %*% Om %*% Ds
-  }
-  exact_cov <- function(Om) {
-    W <- solve(Om)
-    solve(c0 * diag(z) %*% W %*% diag(z) + W / s2)
-  }
-  Om_diag <- diag(c(0.5, 1, 2))
-  expect_equal(old_cov(Om_diag), exact_cov(Om_diag), tolerance = 1e-12)
-  Om_full <- rand_spd(m)
-  expect_gt(max(abs(old_cov(Om_full) - exact_cov(Om_full))), 1e-3)
 })
 
 test_that("gamma block (joint Eq. 1) matches the n-level reference", {
@@ -208,7 +190,7 @@ test_that("adaptive step drops exactly the redundant factors and adds from the p
                         snps_per_gene = 3, q = 5, n_covariates = 2)
   pr <- fmgpt_priors()
   dat <- FMGPT:::prepare_data(sim$Y, sim$response_types, sim$grex_gwas, NULL, NULL, NULL,
-                              NULL, sim$covariates, "factor", "full", FALSE)
+                              NULL, sim$covariates, "factor", FALSE)
   st <- FMGPT:::init_state(dat, pr, 4L)
   st$Lambda[, 2] <- 1e-4
   st$Lambda[, c(1, 3, 4)] <- 1
@@ -217,10 +199,8 @@ test_that("adaptive step drops exactly the redundant factors and adds from the p
   expect_equal(ncol(st2$Lambda), 3)
   expect_equal(st2$F_mat, keep_cols)
   for (nm in c("phi", "b", "U_beta", "B", "alpha")) expect_equal(ncol(st2[[nm]]), 3)
-  expect_equal(dim(st2$Omega), c(3, 3))
   expect_length(st2$vartheta, 3)
   st3 <- FMGPT:::adapt_factors(st2, dat, pr, epsilon = 0.01, m_max = 5)
   expect_equal(ncol(st3$Lambda), 4)
   for (nm in c("phi", "b", "U_beta", "B", "F_mat", "alpha")) expect_equal(ncol(st3[[nm]]), 4)
-  expect_equal(dim(st3$Omega_inv), c(4, 4))
 })

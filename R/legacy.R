@@ -4,8 +4,9 @@
 #' tutorial) still runs. It calls [fmgpt()] in plug-in mode. The group-level
 #' indicator (`group`) and the eQTL-informed prior on \eqn{\pi_1} (`A`) were not
 #' part of the published model and have been removed; these arguments are
-#' ignored. `Sigma.fit = TRUE` maps to `Omega = "full"`, `FALSE` to
-#' `Omega = "identity"`.
+#' ignored. `Sigma.fit` is ignored as well: the factor residual covariance is
+#' always fixed at the identity (see [fmgpt()]), so fits that used the 0.1
+#' default `Sigma.fit = TRUE` can differ.
 #'
 #' @param X GReX matrix (now `X_hat`).
 #' @param Y Phenotype matrix.
@@ -18,7 +19,7 @@
 #' @param burnin,thin Burn-in and thinning.
 #' @param k_fix Fixed number of factors (now `m_fixed`).
 #' @param s2.fit Ignored; \eqn{s^2} is always estimated.
-#' @param Sigma.fit Estimate a full factor covariance (now `Omega`).
+#' @param Sigma.fit Ignored; the factor residual covariance is fixed at the identity.
 #' @param scale.eta Ignored; factor scores are no longer re-centred, phenotype
 #'   intercepts are estimated instead.
 #' @return An `fmgpt` object.
@@ -33,10 +34,13 @@ FMGPT <- function(X, Y, A = NULL, group = NULL, response_types, epsilon, B, burn
   if (!is.null(group) && length(unique(group)) != length(group)) {
     warning("`group` is ignored (group-level indicator removed).", call. = FALSE)
   }
+  if (!missing(Sigma.fit)) {
+    warning("`Sigma.fit` is ignored; the factor residual covariance is fixed at the identity.",
+            call. = FALSE)
+  }
   if (!isTRUE(s2.fit)) warning("`s2.fit = FALSE` is no longer supported; s2 is estimated.", call. = FALSE)
   fmgpt(Y = Y, response_types = response_types, X_hat = X, epsilon = epsilon,
-        n_iter = B, burnin = burnin, thin = thin, m_fixed = k_fix,
-        Omega = if (isTRUE(Sigma.fit)) "full" else "identity")
+        n_iter = B, burnin = burnin, thin = thin, m_fixed = k_fix)
 }
 
 #' @rdname FMGPT-deprecated

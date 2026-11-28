@@ -68,7 +68,7 @@ The factor part of the model is unchanged by any orthogonal rotation $R$
 $$\Lambda F_i = (\Lambda R)(R^\top F_i), \qquad R^\top F_i = (BR)^\top \hat x_i + (\alpha R)^\top c_i + R^\top\epsilon_i, \quad
 \text{Var}(R^\top \epsilon_i) = R^\top R = I .$$
 So $(\Lambda, B, \alpha)$ and $(\Lambda R, BR, \alpha R)$ have exactly the
-same likelihood under $\Omega = I$; only the column-specific shrinkage prior
+same likelihood; only the column-specific shrinkage prior
 on $\Lambda$ distinguishes them, and only weakly. Rotations include permutations
 (label switching) and sign flips. In addition, the number of columns $m_s$
 changes between draws. Averaging $\Lambda^{(s)}$ or $B^{(s)}$ entry by entry
@@ -182,8 +182,8 @@ exploratory factor analysis. Step by step:
    reference ($m_s > k$) it projects them onto $k$ directions, so a factor
    that the sampler happens to split over two columns is merged into one.
 5. **Aligned draws and summaries.** $\Lambda^{(s)}R_s$, $B^{(s)}R_s$ and
-   (factor-level covariates) $\alpha^{(s)}R_s$. With $\Omega = I$ the aligned
-   factors $R_s^\top F$ still have unit residual variance, so the aligned
+   (factor-level covariates) $\alpha^{(s)}R_s$. Because the factor residual
+   covariance is $I$, the aligned factors $R_s^\top F$ still have unit residual variance, so the aligned
    loadings and gene effects stay on the model's scales. Each entry is then
    summarised over draws by its mean and 2.5% and 97.5% quantiles;
    "significant" means the interval excludes 0.

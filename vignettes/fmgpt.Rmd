@@ -172,7 +172,4 @@ should be adjusted for expression covariates (e.g. PEER factors) beforehand.
   `min_loadings` (default 2) of its standardized loadings reach `epsilon`.
   `epsilon^2` is a share of a trait's latent variance, so the same value works
   for every trait type.
-* `Omega = "identity"` (default) fixes the factor residual covariance as in
-  Bhattacharya and Dunson (2011); `Omega = "full"` estimates it but is only
-  weakly identified.
 * All hyperparameters are set through `fmgpt_priors()`.

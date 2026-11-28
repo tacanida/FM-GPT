@@ -51,8 +51,9 @@ reference by orthogonal Procrustes: \eqn{R_s = U V^\top}, where
 \eqn{U D V^\top} is the SVD of \eqn{\Lambda^{(s)\top}\Lambda^*}.
 \item The aligned draws are \eqn{\Lambda^{(s)} R_s}, \eqn{B^{(s)} R_s} and (for
 factor-level covariates) \eqn{\alpha^{(s)} R_s}. With
-\eqn{\Omega = I} the aligned factors \eqn{R_s^\top F} again have unit
-variance, so the gene effects and loadings stay on the model's scales.
+the factor residual covariance fixed at \eqn{I} the aligned factors
+\eqn{R_s^\top F} again have unit residual variance, so the gene effects
+and loadings stay on the model's scales.
 }
 
 Redundant columns (factor splitting) are absorbed by the projection, so a

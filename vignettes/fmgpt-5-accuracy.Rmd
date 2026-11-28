@@ -126,7 +126,7 @@ earned by the model and the varimax criterion.
 * A locus fit sees only the genes of that locus, through imputed GReX.
 * The genetic variance it cannot see stays in the axis's residual. That
   variance comes from causal genes at other loci and from imputation error.
-* FM-GPT fixes the residual variance of each axis at 1 ($\Omega = I$), so
+* FM-GPT fixes the residual variance of each axis at 1 ($\epsilon_i \sim N_m(0, I_m)$), so
   each axis $l$ is re-expressed in units that are larger by a factor
   $c_l = \sqrt{1 + \text{unseen genetic variance}_l}$.
 

@@ -23,12 +23,9 @@
 #' @param alpha_var Prior variance of covariate effects \eqn{\alpha} (covariates
 #'   are standardized internally and are never subject to selection).
 #' @param s2_shape,s2_rate Inverse-gamma prior on the gene-effect scale \eqn{s^2}
-#'   in \eqn{b_{j} \sim N(0, s^2 \Omega)}.
+#'   in \eqn{b_{j} \sim N(0, s^2 I_m)}.
 #' @param pi1_beta,pi2_beta Beta(shape1, shape2) priors on the gene-level and
 #'   gene-by-factor inclusion probabilities \eqn{\pi^{(\beta)}_1, \pi^{(\beta)}_2}.
-#' @param Omega_df_extra Prior degrees of freedom of the inverse-Wishart prior
-#'   \eqn{\Omega \sim IW(m + }`Omega_df_extra`\eqn{, I_m)}; used only when
-#'   `Omega = "full"`.
 #' @param r_shape,r_rate Gamma prior \eqn{Ga(c_1, c_2)} on the negative binomial
 #'   dispersion \eqn{r_k} of count phenotypes.
 #' @param upsilon2_shape,upsilon2_rate Inverse-gamma prior on the slab scale
@@ -52,7 +49,6 @@ fmgpt_priors <- function(nu = 3, nu_discrete = NULL,
                          mu_var = 100, alpha_var = 10,
                          s2_shape = 2, s2_rate = 0.1,
                          pi1_beta = c(1, 1), pi2_beta = c(1, 1),
-                         Omega_df_extra = 2,
                          r_shape = 10, r_rate = 1,
                          upsilon2_shape = 1, upsilon2_rate = 0.1,
                          sigma2_shape = 0, sigma2_rate = 0,
@@ -65,7 +61,7 @@ fmgpt_priors <- function(nu = 3, nu_discrete = NULL,
     stop("`nu_discrete` must be NULL or a single positive number.", call. = FALSE)
   }
   pos <- c("nu", "a_sigma", "b_sigma", "mu_var", "alpha_var", "s2_shape",
-           "s2_rate", "Omega_df_extra", "r_shape", "r_rate", "upsilon2_shape",
+           "s2_rate", "r_shape", "r_rate", "upsilon2_shape",
            "upsilon2_rate")
   for (nm in pos) {
     if (!is.numeric(out[[nm]]) || length(out[[nm]]) != 1L || !(out[[nm]] > 0)) {
