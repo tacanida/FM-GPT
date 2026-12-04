@@ -106,6 +106,32 @@ and the new spike-and-slab option below does not alter them.
   and paths that cancel count as active. Vignettes 2 and 4 describe the
   prior and its outputs.
 
+## Hierarchical inclusion probabilities (`rho_prior = "hierarchical"`)
+
+* `fmgpt(loading_prior = "spike_slab", rho_prior = "hierarchical")` pools
+  the per-factor inclusion probabilities:
+  $\rho_l \sim$ Beta($\kappa\mu$, $\kappa(1-\mu)$), with a common mean
+  $\mu \sim$ Beta(`rho_mu_beta`) and a fixed concentration $\kappa$
+  (`rho_kappa`, default $q$). Both are new in `fmgpt_priors()`. $\mu$ is drawn
+  by a slice sampler on the logit scale, with no tuning. Draws are in
+  `draws$rho_mu`, and `summary()`, `plot_trace("rho_mu")` and `convergence()`
+  report it. A Geweke test covers the sweep. The default
+  `rho_prior = "per_factor"` gives exactly the draws of independent
+  $\rho_l \sim$ Beta(`rho_beta`).
+* Comparison with per-factor rho at $\kappa$ = 6, 12, 24, 48:
+  * On the EHR example (10 data sets, loci A-C), hierarchical rho included
+    fewer true-zero loadings with probability above 0.5 (20 of 360 for
+    per-factor rho; 14, 13, 10 and 7 as $\kappa$ grows). It kept every true
+    loading. Gene selections and trait claims were unchanged (false sign rate
+    9.7-10.5%).
+  * On a second truth with factors loading on 3, 8 and 5 of 12 traits,
+    every true loading was kept in all arms, but the number of factors grew
+    with $\kappa$: a mean $m$ of 5.4 for per-factor rho and 6.2, 8.3, 10.7
+    and 11.3 hierarchically (truth 3). Pooling pulls the $\rho_l$ of nearly
+    empty factors up to $\mu$, so their indicators stay on.
+  * Per-factor rho therefore stays the default. If you use hierarchical rho,
+    keep $\kappa \le q$.
+
 # FMGPT 0.5.0
 
 Default fits are unchanged: with the same seed and data, `fmgpt()` gives

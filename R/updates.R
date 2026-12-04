@@ -181,11 +181,62 @@ update_factor_block <- function(st, dat, pr) {
 
 # Spike-and-slab: per-factor inclusion probabilities
 # rho_l | Z ~ Beta(a_rho + n_l, b_rho + q - n_l), n_l = sum_k z_kl.
+# Hierarchical rho: rho_l | Z, mu ~ Beta(kappa mu + n_l, kappa (1 - mu) + q - n_l),
+# then mu | rho by a slice-sampling update.
 update_rho <- function(st, dat, pr) {
   n_on <- colSums(st$Z_Lambda)
+  if (is_rho_hierarchical(st)) {
+    kappa <- rho_kappa(pr, dat)
+    st$rho <- stats::rbeta(length(n_on), kappa * st$rho_mu + n_on,
+                           kappa * (1 - st$rho_mu) + dat$q - n_on)
+    st$rho_mu <- update_rho_mu(st$rho_mu, st$rho, kappa, pr$rho_mu_beta %||% c(1, 1))
+    return(st)
+  }
   ab <- pr$rho_beta %||% c(1, 1)
   st$rho <- stats::rbeta(length(n_on), ab[1] + n_on, ab[2] + dat$q - n_on)
   st
+}
+
+rho_kappa <- function(pr, dat) pr$rho_kappa %||% dat$q
+
+# Log density of x = logit(mu) given rho, up to a constant:
+#   log Beta(mu; a, b) + sum_l log Beta(rho_l; kappa mu, kappa (1 - mu))
+#   + log(mu (1 - mu))  (Jacobian of mu = plogis(x)).
+rho_mu_logdens <- function(x, rho, kappa, ab) {
+  lmu <- stats::plogis(x, log.p = TRUE)
+  l1mu <- stats::plogis(-x, log.p = TRUE)
+  mu <- exp(lmu)
+  a <- kappa * mu
+  b <- kappa * (1 - mu)
+  if (!(a > 0 && b > 0)) return(-Inf)
+  lr <- log(pmax(rho, .Machine$double.xmin))
+  l1r <- log1p(-pmin(rho, 1 - .Machine$double.eps))
+  ab[1] * lmu + ab[2] * l1mu +
+    length(rho) * (lgamma(kappa) - lgamma(a) - lgamma(b)) + sum((a - 1) * lr + (b - 1) * l1r)
+}
+
+# One stepping-out / shrinkage slice-sampling update (Neal, 2003) of mu on the
+# logit scale. The width w changes only the number of density evaluations,
+# not the invariant distribution.
+update_rho_mu <- function(mu, rho, kappa, ab, w = 1, max_steps = 50L) {
+  slice_update(stats::qlogis(mu), function(x) rho_mu_logdens(x, rho, kappa, ab),
+               w, max_steps, transform = stats::plogis)
+}
+
+slice_update <- function(x0, logdens, w = 1, max_steps = 50L, transform = identity) {
+  ly <- logdens(x0) - stats::rexp(1)
+  lo <- x0 - w * stats::runif(1)
+  hi <- lo + w
+  j <- 0L
+  while (j < max_steps && logdens(lo) > ly) { lo <- lo - w; j <- j + 1L }
+  j <- 0L
+  while (j < max_steps && logdens(hi) > ly) { hi <- hi + w; j <- j + 1L }
+  for (i in seq_len(200L)) {
+    x1 <- lo + (hi - lo) * stats::runif(1)
+    if (logdens(x1) > ly) return(transform(x1))
+    if (x1 < x0) lo <- x1 else hi <- x1
+  }
+  transform(x0)  # numerically degenerate slice: stay
 }
 
 # Degrees of freedom of the local shrinkage for each phenotype (row of Lambda):
@@ -403,8 +454,13 @@ add_factor <- function(st, dat, pr, init = "zero") {
     st$Lambda[, ncol(st$Lambda)] <- 0
     st$Lambdatilde <- cbind(st$Lambdatilde, lt_new)
     st$Z_Lambda <- cbind(st$Z_Lambda, 0)
-    ab <- pr$rho_beta %||% c(1, 1)
-    st$rho <- c(st$rho, stats::rbeta(1, ab[1], ab[2]))
+    st$rho <- c(st$rho, if (is_rho_hierarchical(st)) {
+      kappa <- rho_kappa(pr, dat)
+      stats::rbeta(1, kappa * st$rho_mu, kappa * (1 - st$rho_mu))
+    } else {
+      ab <- pr$rho_beta %||% c(1, 1)
+      stats::rbeta(1, ab[1], ab[2])
+    })
     dimnames(st$Lambdatilde) <- dimnames(st$Z_Lambda) <- NULL
   }
   dimnames(st$Lambda) <- dimnames(st$phi) <- dimnames(st$b) <- NULL

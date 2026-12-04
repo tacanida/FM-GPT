@@ -15,7 +15,8 @@
 #' \eqn{B\Lambda^\top} (gene \eqn{\to} phenotype effects), the communalities,
 #' `mu`, `tau2` (continuous phenotypes), `r` (count phenotypes), `s2`,
 #' `pi1_beta`, `pi2_beta`, the number of factors `m` and, for spike-and-slab
-#' fits, the number of nonzero loadings `n_loadings`. Individual loadings
+#' fits, the number of nonzero loadings `n_loadings` (and the common mean
+#' `rho_mu` with `rho_prior = "hierarchical"`). Individual loadings
 #' and gene effects are never diagnosed: the factors can switch labels and
 #' rotate between chains, so their \eqn{\hat R} would be meaningless. Values
 #' of \eqn{\hat R} above 1.01 (Vehtari et al.'s recommendation) or bulk ESS
@@ -143,6 +144,7 @@ convergence_draws <- function(fit) {
   for (nm in c("s2", "pi1_beta", "pi2_beta", "m")) M <- add(M, as.numeric(d[[nm]]), nm)
   if (is_spike_slab_fit(fit)) {
     M <- add(M, rowSums(matrix(!is.na(d$Lambda) & d$Lambda != 0, S)), "n_loadings")
+    if (!is.null(d$rho_mu)) M <- add(M, d$rho_mu, "rho_mu")
   }
   M
 }

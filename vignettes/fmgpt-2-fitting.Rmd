@@ -779,6 +779,13 @@ traits of that factor is around 0.5 even when the true effect is zero.
 Selecting gene × trait pairs on that PIP at BFDR 0.1 gave 22% false claims,
 against 10.5% for the lfsr with `delta = 0.05`.
 
+`rho_prior = "hierarchical"` pools the $\rho_l$ towards a common mean
+$\mu$ (strength `rho_kappa`, default $q$; see `?fmgpt`). In our simulations
+it included slightly fewer true-zero loadings, but it kept more spurious
+factors, and more so for larger `rho_kappa`. Pooling pulls a nearly empty
+factor's $\rho_l$ up to $\mu$, so its indicators stay on. The default
+`"per_factor"` is the better choice for most analyses.
+
 <div class="calloutwarn">
 With all-continuous phenotypes and large samples, spike-and-slab fits can
 keep extra factors that load strongly on two continuous traits. Such a

@@ -157,7 +157,11 @@ print.fmgpt <- function(x, ...) {
       if (nc > 1L) sprintf("(%d chains)", nc),
       "  runtime:", sprintf("%.1fs", x$settings$runtime), "\n")
   tab <- table(x$draws$m)
-  if (is_spike_slab_fit(x)) cat("  loading prior: spike-and-slab (MGP slab, per-factor rho)\n")
+  if (is_spike_slab_fit(x)) {
+    cat("  loading prior: spike-and-slab (MGP slab, ",
+        if (identical(x$settings$rho_prior, "hierarchical")) "hierarchical" else "per-factor", " rho)\n",
+        sep = "")
+  }
   cat("  number of factors (posterior):", paste(names(tab), tab, sep = ": ", collapse = ", "), "\n")
   p <- sort(pip(x), decreasing = TRUE)
   cat("  top gene PIPs:\n")
@@ -250,6 +254,10 @@ print.summary.fmgpt <- function(x, ...) {
                 ss$total["mean"], ss$total["lower"], ss$total["upper"]))
     cat("By factor label (labels can switch; see align_factors()):\n")
     print(ss$factors, row.names = FALSE, digits = 2)
+    if (!is.null(ss$rho_mu)) {
+      cat(sprintf("Hierarchical rho: common mean mu %.2f (95%% interval %.2f-%.2f), kappa = %g\n",
+                  ss$rho_mu["mean"], ss$rho_mu["lower"], ss$rho_mu["upper"], ss$rho_kappa))
+    }
   }
   fv <- utils::head(x$factor_variance, 6)
   cat("Share of loading variance by eigen-direction of E[Lambda Lambda']:",
@@ -292,7 +300,14 @@ loading_inclusion_summary <- function(fit) {
                     nonzero = vapply(keep, function(l) mean(nz[present[, l], l]), 0),
                     rho = if (!is.null(rho)) vapply(keep, function(l) mean(rho[present[, l], l]), 0) else NA)
   qs <- stats::quantile(tot, c(0.025, 0.975), names = FALSE)
-  list(total = c(mean = mean(tot), lower = qs[1], upper = qs[2]), factors = fac)
+  out <- list(total = c(mean = mean(tot), lower = qs[1], upper = qs[2]), factors = fac)
+  mu <- fit$draws$rho_mu
+  if (!is.null(mu) && !anyNA(mu)) {
+    qm <- stats::quantile(mu, c(0.025, 0.975), names = FALSE)
+    out$rho_mu <- c(mean = mean(mu), lower = qm[1], upper = qm[2])
+    out$rho_kappa <- fit$settings$priors$rho_kappa %||% length(fit$phenotype_names)
+  }
+  out
 }
 
 # Eigenvalue shares of the posterior mean of Lambda Lambda' (rotation invariant).

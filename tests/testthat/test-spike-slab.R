@@ -320,3 +320,107 @@ test_that("spike-and-slab arguments are validated", {
   expect_warning(fmgpt(sim$Y, sim$response_types, X_hat = sim$grex_gwas, n_iter = 10, burnin = 5,
                        loading_prior = "spike_slab", epsilon = 0.2), "epsilon")
 })
+
+# ---- hierarchical rho (rho_prior = "hierarchical") ----
+
+test_that("slice update of mu targets its conditional given rho", {
+  rho <- c(0.15, 0.4, 0.22, 0.6)
+  kappa <- 8
+  ab <- c(2, 3)
+  # grid-normalized target density of mu
+  g <- seq(1e-4, 1 - 1e-4, length.out = 20001)
+  ld <- dbeta(g, ab[1], ab[2], log = TRUE) +
+    vapply(g, function(m) sum(dbeta(rho, kappa * m, kappa * (1 - m), log = TRUE)), 0)
+  w <- exp(ld - max(ld)); w <- w / sum(w)
+  cdf <- cumsum(w)
+  q_true <- approx(cdf, g, c(0.1, 0.25, 0.5, 0.75, 0.9))$y
+  m_true <- sum(g * w)
+  # the log density used by the sampler equals the target on the logit scale
+  x <- qlogis(c(0.1, 0.3, 0.7))
+  ref <- vapply(plogis(x), function(m) dbeta(m, ab[1], ab[2], log = TRUE) +
+                  sum(dbeta(rho, kappa * m, kappa * (1 - m), log = TRUE)), 0) +
+    log(plogis(x) * (1 - plogis(x)))
+  got <- vapply(x, FMGPT:::rho_mu_logdens, 0, rho = rho, kappa = kappa, ab = ab)
+  expect_equal(got - got[1], ref - ref[1], tolerance = 1e-10)
+  # a long slice-sampling chain matches the grid quantiles
+  set.seed(8)
+  n <- 20000
+  mu <- numeric(n)
+  cur <- 0.5
+  for (i in seq_len(n)) mu[i] <- cur <- FMGPT:::update_rho_mu(cur, rho, kappa, ab)
+  se <- sd(mu) / sqrt(coda::effectiveSize(mu))
+  expect_lt(abs(mean(mu) - m_true), 4 * se)
+  expect_equal(unname(quantile(mu, c(0.1, 0.25, 0.5, 0.75, 0.9))), q_true, tolerance = 0.02)
+})
+
+test_that("hierarchical rho: state, adaptation and draws", {
+  s <- ss_state()
+  st <- FMGPT:::init_state(s$dat, s$pr, 3, loading_prior = "spike_slab", rho_prior = "hierarchical")
+  expect_true(FMGPT:::is_rho_hierarchical(st))
+  expect_equal(st$rho_mu, mean(st$rho))
+  pr <- fmgpt_priors(rho_kappa = 5)
+  set.seed(3)
+  up <- FMGPT:::update_rho(st, s$dat, pr)
+  expect_true(up$rho_mu > 0 && up$rho_mu < 1)
+  expect_length(up$rho, 3)
+  # an added factor draws rho from Beta(kappa mu, kappa (1 - mu)); mu is kept
+  set.seed(4)
+  add <- FMGPT:::add_factor(up, s$dat, pr, "zero")
+  expect_length(add$rho, 4)
+  expect_equal(add$rho_mu, up$rho_mu)
+  drop <- FMGPT:::drop_factors(add, s$dat, c(1, 3))
+  expect_equal(drop$rho, add$rho[c(1, 3)])
+  expect_equal(drop$rho_mu, add$rho_mu)
+  # per-factor rho has no mu
+  expect_null(FMGPT:::init_state(s$dat, s$pr, 3, loading_prior = "spike_slab")$rho_mu)
+  # kappa defaults to the number of phenotypes
+  expect_equal(FMGPT:::rho_kappa(fmgpt_priors(), s$dat), s$dat$q)
+})
+
+test_that("hierarchical rho fits store mu, extend exactly and summarise", {
+  skip_on_cran()
+  sim <- ss_fit_data()
+  run <- function(n_iter, ...) {
+    set.seed(6)
+    fmgpt(sim$Y, sim$response_types, X_hat = sim$grex_gwas, n_iter = n_iter, burnin = 20,
+          loading_prior = "spike_slab", rho_prior = "hierarchical", ...)
+  }
+  long <- run(100)
+  expect_length(long$draws$rho_mu, 80)
+  expect_true(all(long$draws$rho_mu > 0 & long$draws$rho_mu < 1))
+  expect_equal(long$settings$rho_prior, "hierarchical")
+  short <- run(60)
+  ext <- fmgpt_extend(short, 40, Y = sim$Y, X_hat = sim$grex_gwas)
+  for (el in names(long$draws)) expect_identical(ext$draws[[el]], long$draws[[el]], label = el)
+  expect_output(print(summary(long)), "Hierarchical rho")
+  expect_output(print(long), "hierarchical rho")
+  expect_true("rho_mu" %in% convergence(long)$parameters$parameter)
+  pdf(NULL)
+  tr <- plot_trace(long, "rho_mu")
+  dev.off()
+  expect_true("rho_mu" %in% names(tr))
+  ch <- run(40, n_chains = 2)
+  expect_length(ch$draws$rho_mu, 40)
+  # per-factor fits have no mu to trace
+  set.seed(6)
+  pf <- fmgpt(sim$Y, sim$response_types, X_hat = sim$grex_gwas, n_iter = 30, burnin = 10,
+              loading_prior = "spike_slab")
+  expect_null(pf$draws$rho_mu)
+  expect_error(plot_trace(pf, "rho_mu"), "hierarchical")
+})
+
+test_that("rho_prior = \"per_factor\" is the default and hierarchical options are validated", {
+  sim <- ss_fit_data()
+  fit <- function(...) {
+    set.seed(9)
+    fmgpt(sim$Y, sim$response_types, X_hat = sim$grex_gwas, n_iter = 30, burnin = 10, ...)
+  }
+  expect_identical(fit(loading_prior = "spike_slab")$draws,
+                   fit(loading_prior = "spike_slab", rho_prior = "per_factor")$draws)
+  expect_warning(g <- fit(rho_prior = "hierarchical"), "only used")
+  expect_identical(g$draws, fit()$draws)
+  expect_error(fmgpt_priors(rho_kappa = 0), "rho_kappa")
+  expect_error(fmgpt_priors(rho_kappa = c(1, 2)), "rho_kappa")
+  expect_error(fmgpt_priors(rho_mu_beta = c(1, -1)), "rho_mu_beta")
+  expect_error(fit(loading_prior = "spike_slab", rho_prior = "pooled"), "should be one of")
+})

@@ -39,7 +39,18 @@
 #'   probability \eqn{\rho_l} of the loadings under
 #'   `loading_prior = "spike_slab"` in [fmgpt()]: \eqn{\rho_l} is the prior
 #'   share of traits that factor \eqn{l} loads on. Unused under the default
-#'   MGP prior.
+#'   MGP prior. With `rho_prior = "hierarchical"` it is not used: the
+#'   \eqn{\rho_l} then share a Beta prior with mean \eqn{\mu} (see `rho_kappa`).
+#' @param rho_kappa,rho_mu_beta Hierarchical inclusion probabilities
+#'   (`rho_prior = "hierarchical"` in [fmgpt()]):
+#'   \eqn{\rho_l \mid \mu \sim Beta(\kappa\mu, \kappa(1-\mu))},
+#'   \eqn{\mu \sim Beta}(`rho_mu_beta`). \eqn{\mu} is the typical share of
+#'   traits a factor loads on, learned from all factors; the fixed
+#'   concentration \eqn{\kappa} (`rho_kappa`) sets how strongly each
+#'   \eqn{\rho_l} is pulled towards it, read as \eqn{\kappa} pseudo-traits
+#'   included at rate \eqn{\mu}. `rho_kappa = NULL` (default) uses the number of
+#'   phenotypes \eqn{q}, so a factor's own indicators and the pooled mean get
+#'   equal weight.
 #' @param adapt_alpha0,adapt_alpha1 Adaptation probability
 #'   \eqn{p(t) = \exp(\alpha_0 + \alpha_1 t)} for the number of factors.
 #' @param adapt_start First iteration at which the number of factors may adapt.
@@ -58,12 +69,17 @@ fmgpt_priors <- function(nu = 3, nu_discrete = NULL,
                          upsilon2_shape = 1, upsilon2_rate = 0.1,
                          sigma2_shape = 0, sigma2_rate = 0,
                          pi_gamma = c(1, 1), rho_beta = c(1, 1),
+                         rho_kappa = NULL, rho_mu_beta = c(1, 1),
                          adapt_alpha0 = -1, adapt_alpha1 = -5e-4,
                          adapt_start = 20) {
   out <- as.list(environment())
   if (!is.null(nu_discrete) &&
       (!is.numeric(nu_discrete) || length(nu_discrete) != 1L || !(nu_discrete > 0))) {
     stop("`nu_discrete` must be NULL or a single positive number.", call. = FALSE)
+  }
+  if (!is.null(rho_kappa) &&
+      (!is.numeric(rho_kappa) || length(rho_kappa) != 1L || !(rho_kappa > 0) || !is.finite(rho_kappa))) {
+    stop("`rho_kappa` must be NULL or a single positive number.", call. = FALSE)
   }
   pos <- c("nu", "a_sigma", "b_sigma", "mu_var", "alpha_var", "s2_shape",
            "s2_rate", "r_shape", "r_rate", "upsilon2_shape",
@@ -78,7 +94,8 @@ fmgpt_priors <- function(nu = 3, nu_discrete = NULL,
       stop("`", nm, "` must be a single non-negative number.", call. = FALSE)
     }
   }
-  for (nm in c("a1_prior", "a2_prior", "pi1_beta", "pi2_beta", "pi_gamma", "rho_beta")) {
+  for (nm in c("a1_prior", "a2_prior", "pi1_beta", "pi2_beta", "pi_gamma", "rho_beta",
+              "rho_mu_beta")) {
     if (!is.numeric(out[[nm]]) || length(out[[nm]]) != 2L || any(out[[nm]] <= 0)) {
       stop("`", nm, "` must be two positive numbers.", call. = FALSE)
     }

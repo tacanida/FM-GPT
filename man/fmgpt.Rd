@@ -24,6 +24,7 @@ fmgpt(
   min_loadings = 2L,
   add_init = c("zero", "prior"),
   loading_prior = c("mgp", "spike_slab"),
+  rho_prior = c("per_factor", "hierarchical"),
   n_iter = 5000,
   burnin = floor(n_iter/2),
   thin = 1,
@@ -137,6 +138,23 @@ lfsr with a minimum effect size (\code{\link[=trait_claims]{trait_claims()}}): t
 is not calibrated for that question (see \code{vignette("fmgpt-2-fitting")}).
 With all-continuous phenotypes and large samples, extra factors on two
 traits can persist; \code{min_loadings = 3} removes them.}
+
+\item{rho_prior}{Prior on the per-factor inclusion probabilities
+\eqn{\rho_l} of \code{loading_prior = "spike_slab"} (ignored, with a warning,
+under \code{"mgp"}). \code{"per_factor"} (default): independent
+\eqn{\rho_l \sim Beta}(\code{rho_beta}). \code{"hierarchical"}:
+\eqn{\rho_l \sim Beta(\kappa\mu, \kappa(1-\mu))} with a common mean
+\eqn{\mu \sim Beta}(\code{rho_mu_beta}) and fixed concentration \eqn{\kappa}
+(\code{rho_kappa}, default \eqn{q}); see \code{\link[=fmgpt_priors]{fmgpt_priors()}}. The posterior mean of
+\eqn{\rho_l} is then \eqn{(\kappa\mu + n_l)/(\kappa + q)}, a weighted average
+of \eqn{\mu} and the factor's share of included loadings \eqn{n_l/q}.
+\eqn{\mu} is drawn by a slice sampler on the logit scale (no tuning);
+its draws are in \code{draws$rho_mu}. In simulations, hierarchical rho
+included slightly fewer true-zero loadings than per-factor rho but kept
+more spurious factors, increasingly so for larger \eqn{\kappa}: pooling
+pulls the \eqn{\rho_l} of nearly empty factors up to \eqn{\mu}, so their
+indicators stay on. Keep the default \code{"per_factor"} unless you want the
+pooling, and then \eqn{\kappa \le q}.}
 
 \item{n_iter, burnin, thin}{Total iterations, burn-in and thinning interval.}
 

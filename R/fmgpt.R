@@ -134,6 +134,22 @@
 #'   is not calibrated for that question (see `vignette("fmgpt-2-fitting")`).
 #'   With all-continuous phenotypes and large samples, extra factors on two
 #'   traits can persist; `min_loadings = 3` removes them.
+#' @param rho_prior Prior on the per-factor inclusion probabilities
+#'   \eqn{\rho_l} of `loading_prior = "spike_slab"` (ignored, with a warning,
+#'   under `"mgp"`). `"per_factor"` (default): independent
+#'   \eqn{\rho_l \sim Beta}(`rho_beta`). `"hierarchical"`:
+#'   \eqn{\rho_l \sim Beta(\kappa\mu, \kappa(1-\mu))} with a common mean
+#'   \eqn{\mu \sim Beta}(`rho_mu_beta`) and fixed concentration \eqn{\kappa}
+#'   (`rho_kappa`, default \eqn{q}); see [fmgpt_priors()]. The posterior mean of
+#'   \eqn{\rho_l} is then \eqn{(\kappa\mu + n_l)/(\kappa + q)}, a weighted average
+#'   of \eqn{\mu} and the factor's share of included loadings \eqn{n_l/q}.
+#'   \eqn{\mu} is drawn by a slice sampler on the logit scale (no tuning);
+#'   its draws are in `draws$rho_mu`. In simulations, hierarchical rho
+#'   included slightly fewer true-zero loadings than per-factor rho but kept
+#'   more spurious factors, increasingly so for larger \eqn{\kappa}: pooling
+#'   pulls the \eqn{\rho_l} of nearly empty factors up to \eqn{\mu}, so their
+#'   indicators stay on. Keep the default `"per_factor"` unless you want the
+#'   pooling, and then \eqn{\kappa \le q}.
 #' @param n_iter,burnin,thin Total iterations, burn-in and thinning interval.
 #' @param n_chains Number of independent chains. With `n_chains > 1` each
 #'   chain gets its own L'Ecuyer-CMRG random-number stream (derived from one
@@ -218,16 +234,23 @@ fmgpt <- function(Y, response_types, X_hat = NULL,
                   m_init = NULL, m_fixed = NULL, m_max = NULL, epsilon = 0.1,
                   truncation = c("standardized", "raw"), min_loadings = 2L,
                   add_init = c("zero", "prior"), loading_prior = c("mgp", "spike_slab"),
+                  rho_prior = c("per_factor", "hierarchical"),
                   n_iter = 5000, burnin = floor(n_iter / 2), thin = 1,
                   n_chains = 1L, cores = 1L, ppc = FALSE, ppc_every = 10L, ppc_seed = NULL,
                   priors = fmgpt_priors(), keep_data = FALSE, verbose = FALSE) {
   call <- match.call()
   set_truncation <- !missing(epsilon) || !missing(truncation)
+  set_rho_prior <- !missing(rho_prior)
   covariate_level <- match.arg(covariate_level)
   pg_sampler <- match.arg(pg_sampler)
   truncation <- match.arg(truncation)
   add_init <- match.arg(add_init)
   loading_prior <- match.arg(loading_prior)
+  rho_prior <- match.arg(rho_prior)
+  if (loading_prior == "mgp" && set_rho_prior) {
+    warning("`rho_prior` is only used with loading_prior = \"spike_slab\".", call. = FALSE)
+  }
+  if (loading_prior == "mgp") rho_prior <- "per_factor"
   if (loading_prior == "spike_slab" && set_truncation) {
     warning("`epsilon` and `truncation` are not used with loading_prior = \"spike_slab\": ",
             "a factor is dropped when fewer than `min_loadings` loadings are nonzero.", call. = FALSE)
@@ -256,12 +279,13 @@ fmgpt <- function(Y, response_types, X_hat = NULL,
                    m_max = m_max, pg_sampler = pg_sampler, m_fixed = m_fixed, priors = priors,
                    count_overdispersion = isTRUE(count_overdispersion), ppc = isTRUE(ppc),
                    ppc_every = ppc_every, loading_prior = loading_prior)
+  if (loading_prior == "spike_slab") settings$rho_prior <- rho_prior
   t0 <- proc.time()[["elapsed"]]
   keep <- seq(burnin + 1, n_iter, by = thin)
   if (n_chains == 1L) {
     # One chain uses the session's random-number stream directly, as before 0.5.0.
     ppc_rng <- if (settings$ppc) init_ppc_rng(ppc_seed)
-    st <- init_state(dat, priors, as.integer(m_init), loading_prior)
+    st <- init_state(dat, priors, as.integer(m_init), loading_prior, rho_prior)
     st$ppc_rng <- ppc_rng
     run <- run_sampler(st, dat, settings, t_range = c(1L, n_iter), keep = keep,
                        verbose = verbose, t0 = t0)
@@ -275,7 +299,7 @@ fmgpt <- function(Y, response_types, X_hat = NULL,
     runs <- run_chains(n_chains, cores, function(ch) {
       assign(".Random.seed", streams[[ch]], envir = globalenv())
       ppc_rng <- if (settings$ppc) init_ppc_rng(if (!is.null(ppc_seed)) ppc_seed + ch - 1L)
-      st <- init_state(dat, priors, as.integer(m_init), loading_prior)
+      st <- init_state(dat, priors, as.integer(m_init), loading_prior, rho_prior)
       st$ppc_rng <- ppc_rng
       run_sampler(st, dat, settings, t_range = c(1L, n_iter), keep = keep,
                   verbose = verbose, t0 = t0, label = sprintf("chain %d: ", ch))
@@ -305,7 +329,8 @@ run_sampler <- function(st, dat, settings, t_range, keep, verbose = FALSE,
                         t0 = proc.time()[["elapsed"]], label = "", s_offset = 0L) {
   st$rng <- NULL
   priors <- settings$priors
-  store <- init_store(dat, length(keep), settings$m_max, spike_slab = is_spike_slab(st))
+  store <- init_store(dat, length(keep), settings$m_max, spike_slab = is_spike_slab(st),
+                      rho_hier = is_rho_hierarchical(st))
   # Posterior predictive replicates at every ppc_every-th retained draw
   # (counting from the start of the run, so an extension keeps the schedule),
   # simulated from their own random-number stream st$ppc_rng.
@@ -796,7 +821,7 @@ prepare_data <- function(Y, response_types, X_hat, Z_ref, X_ref, Z_gwas, snp_gen
   dat
 }
 
-init_state <- function(dat, pr, m, loading_prior = "mgp") {
+init_state <- function(dat, pr, m, loading_prior = "mgp", rho_prior = "per_factor") {
   n2 <- dat$n2
   q <- dat$q
   p <- dat$p
@@ -852,15 +877,16 @@ init_state <- function(dat, pr, m, loading_prior = "mgp") {
     st$Gamma <- gamma_matrix(st$grex$gamma, dat$gx$snp_gene, p)
     st$S_xx <- crossprod(st$Gamma, dat$ZGtZG %*% st$Gamma)
   }
-  if (loading_prior == "spike_slab") st <- init_spike_slab(st, dat)
+  if (loading_prior == "spike_slab") st <- init_spike_slab(st, dat, rho_prior)
   st
 }
 
 # Spike-and-slab start: the spectral loadings are the slab values, and a
 # loading is on where its standardized value reaches 0.1 (the share of the
 # trait's latent variance it carries is then at least 1%). rho_l starts at
-# the share of loadings on, kept inside (0.05, 0.95). Uses no random numbers.
-init_spike_slab <- function(st, dat) {
+# the share of loadings on, kept inside (0.05, 0.95); with hierarchical rho,
+# their common mean mu starts at the mean of the rho_l. Uses no random numbers.
+init_spike_slab <- function(st, dat, rho_prior = "per_factor") {
   # Start from the varimax rotation of the spectral start (F Lambda' unchanged).
   # The principal axes are a dense rotation, and element-wise inclusion updates
   # cannot rotate the factors, so a chain started there can stay in a dense
@@ -876,13 +902,15 @@ init_spike_slab <- function(st, dat) {
   st$Z_Lambda <- (abs(Ls) >= 0.1) * 1
   st$Lambda <- st$Z_Lambda * st$Lambdatilde
   st$rho <- pmin(pmax(colMeans(st$Z_Lambda), 0.05), 0.95)
+  if (rho_prior == "hierarchical") st$rho_mu <- mean(st$rho)
   st
 }
 
 is_spike_slab <- function(st) !is.null(st$Z_Lambda)
+is_rho_hierarchical <- function(st) !is.null(st$rho_mu)
 is_spike_slab_fit <- function(fit) identical(fit$settings$loading_prior, "spike_slab")
 
-init_store <- function(dat, S, m_max, spike_slab = FALSE) {
+init_store <- function(dat, S, m_max, spike_slab = FALSE, rho_hier = FALSE) {
   q <- dat$q
   p <- dat$p
   out <- list(
@@ -900,6 +928,7 @@ init_store <- function(dat, S, m_max, spike_slab = FALSE) {
     a1 = numeric(S), a2 = numeric(S)
   )
   if (spike_slab) out$rho <- matrix(NA_real_, S, m_max)
+  if (rho_hier) out$rho_mu <- numeric(S)
   if (dat$count_od) out$u_var <- matrix(NA_real_, S, q)
   if (dat$has_cov) {
     out$alpha <- if (dat$cov_level == "factor") array(NA_real_, c(S, dat$d, m_max)) else array(NA_real_, c(S, q, dat$d))
@@ -930,6 +959,7 @@ store_draw <- function(store, s, st, dat) {
   store$a1[s] <- st$a1
   store$a2[s] <- st$a2
   if (!is.null(store$rho)) store$rho[s, seq_len(m)] <- st$rho
+  if (!is.null(store$rho_mu)) store$rho_mu[s] <- st$rho_mu
   if (dat$count_od) store$u_var[s, ] <- st$u_var
   if (dat$has_cov) {
     if (dat$cov_level == "factor") store$alpha[s, , seq_len(m)] <- st$alpha else store$alpha[s, , ] <- st$alpha

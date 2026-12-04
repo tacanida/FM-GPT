@@ -52,7 +52,8 @@ identified), chosen by \code{effects};
 \item spike-and-slab fits only: \code{"n_loadings"}, the number of nonzero loadings,
 and \code{"rho"}, the loading inclusion probability of each factor label (up to
 the posterior median of \eqn{m}; labels can switch when factors are
-added or dropped).
+added or dropped); with \code{rho_prior = "hierarchical"} also \code{"rho_mu"},
+the common mean of the \eqn{\rho_l}.
 }
 
 Individual loadings or gene effects are not traced because they are not

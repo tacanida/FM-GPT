@@ -415,7 +415,8 @@ hungarian_max <- function(W) {
 #' - spike-and-slab fits only: `"n_loadings"`, the number of nonzero loadings,
 #'   and `"rho"`, the loading inclusion probability of each factor label (up to
 #'   the posterior median of \eqn{m}; labels can switch when factors are
-#'   added or dropped).
+#'   added or dropped); with `rho_prior = "hierarchical"` also `"rho_mu"`,
+#'   the common mean of the \eqn{\rho_l}.
 #'
 #' Individual loadings or gene effects are not traced because they are not
 #' identified (see [align_factors()]).
@@ -443,9 +444,13 @@ plot_trace <- function(fit, which = c("m", "s2", "pi1_beta", "tau2", "mu", "r", 
                        traits = NULL, effects = 2, alpha = 0.1, layout = TRUE) {
   stopifnot(inherits(fit, "fmgpt"))
   allowed <- c("m", "s2", "pi1_beta", "pi2_beta", "a1", "a2", "tau2", "mu", "r", "effects",
-               "running_pip", "rho", "n_loadings")
+               "running_pip", "rho", "n_loadings", "rho_mu")
   if (any(c("rho", "n_loadings") %in% which) && !is_spike_slab_fit(fit)) {
     stop("\"rho\" and \"n_loadings\" are traced for spike-and-slab fits only.", call. = FALSE)
+  }
+  if ("rho_mu" %in% which && is.null(fit$draws$rho_mu)) {
+    stop("\"rho_mu\" is traced for spike-and-slab fits with rho_prior = \"hierarchical\" only.",
+         call. = FALSE)
   }
   bad <- setdiff(which, allowed)
   if (length(bad)) stop("Unknown `which`: ", paste(bad, collapse = ", "), call. = FALSE)
@@ -457,12 +462,13 @@ plot_trace <- function(fit, which = c("m", "s2", "pi1_beta", "tau2", "mu", "r", 
   }
   labels <- c(m = "Number of factors m", s2 = "Gene-effect scale s2",
               pi1_beta = "Gene inclusion probability pi1", pi2_beta = "Factor inclusion probability pi2",
-              a1 = "Shrinkage shape a1", a2 = "Shrinkage shape a2")
+              a1 = "Shrinkage shape a1", a2 = "Shrinkage shape a2",
+              rho_mu = "Common mean mu of the inclusion probabilities rho")
   panels <- list()
   for (w in which) {
     if (w %in% names(labels)) {
       panels[[w]] <- list(x = fit$draws[[w]], main = labels[[w]], step = w == "m",
-                          ylim = if (w %in% c("pi1_beta", "pi2_beta")) c(0, 1))
+                          ylim = if (w %in% c("pi1_beta", "pi2_beta", "rho_mu")) c(0, 1))
     } else if (w %in% c("tau2", "mu", "r")) {
       keep <- switch(w, tau2 = traits[types[traits] == "continuous"],
                      r = traits[types[traits] == "count"], mu = traits)
