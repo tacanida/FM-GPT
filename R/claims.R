@@ -196,7 +196,8 @@ family_genes <- function(fits, alpha, genes, family) {
 #' groups"; the `selected` column applies [bfdr()] to `p_all` over the genes
 #' shown, so the claims can be selected at a Bayesian FDR like genes and
 #' gene-by-trait claims (the third level of the hierarchy genes, traits,
-#' pleiotropy).
+#' pleiotropy). As in [trait_claims()], a claim is selected only if its error
+#' probability `1 - p_all` is also at most `max_lfsr`.
 #'
 #' @param fit An `fmgpt` object, or a list of them (one per region).
 #' @param groups Named list of character vectors of trait names (or indices),
@@ -210,6 +211,8 @@ family_genes <- function(fits, alpha, genes, family) {
 #' @param alpha BFDR level for the default genes and the `selected` column.
 #' @param scale `"standardized"` (default) or `"latent"`, as in
 #'   [trait_claims()].
+#' @param max_lfsr Largest error probability `1 - p_all` of a selected claim
+#'   (default 0.5); 1 gives the plain BFDR selection. See [trait_claims()].
 #' @return A data frame with one row per gene: `region` (for a list of fits),
 #'   `gene`, `gene_pip`, one column `p_<group>` per group (probability of
 #'   affecting that group), `p_all`, `p_exactly_one` and `selected`.
@@ -223,9 +226,11 @@ family_genes <- function(fits, alpha, genes, family) {
 #' pleiotropy(fit, groups = list(a = 1:3, b = 4:6), genes = fit$gene_names)
 #' @export
 pleiotropy <- function(fit, groups, delta = default_delta, signs = NULL, genes = NULL,
-                       alpha = 0.1, scale = c("standardized", "latent")) {
+                       alpha = 0.1, scale = c("standardized", "latent"),
+                       max_lfsr = default_max_lfsr) {
   scale <- match.arg(scale)
   check_delta(delta)
+  check_max_lfsr(max_lfsr)
   fits <- as_region_list(fit)
   if (!is.list(groups) || !length(groups)) stop("`groups` must be a non-empty list.", call. = FALSE)
   if (is.null(names(groups)) || any(names(groups) == "")) {
@@ -275,9 +280,9 @@ pleiotropy <- function(fit, groups, delta = default_delta, signs = NULL, genes =
   if (is.null(out)) {
     return(structure(data.frame(gene = character(), gene_pip = numeric(), p_all = numeric(),
                                 p_exactly_one = numeric(), selected = logical()),
-                     delta = delta, groups = groups, signs = signs))
+                     delta = delta, groups = groups, signs = signs, max_lfsr = max_lfsr))
   }
-  out$selected <- out$p_all >= bfdr(out$p_all, alpha)
+  out$selected <- out$p_all >= bfdr(out$p_all, alpha) & (1 - out$p_all) <= max_lfsr
   rownames(out) <- NULL
-  structure(out, delta = delta, groups = groups, signs = signs, scale = scale)
+  structure(out, delta = delta, groups = groups, signs = signs, scale = scale, max_lfsr = max_lfsr)
 }

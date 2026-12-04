@@ -162,7 +162,7 @@ test_that("pleiotropy() computes joint probabilities from the draws", {
   ps <- pleiotropy(fit, list(a = 1:2, b = 3:4), delta = 0.05, signs = c("+", "-"), genes = "g1")
   expect_equal(ps$p_b, 3 / 8)
   expect_equal(ps$p_all, 2 / 8)
-  expect_equal(ps$selected, ps$p_all >= bfdr(ps$p_all, 0.1))
+  expect_equal(ps$selected, ps$p_all >= bfdr(ps$p_all, 0.1) & ps$p_all >= 0.5)
   expect_error(pleiotropy(fit, list(a = "zz"), genes = "g1"), "Unknown or empty")
   expect_error(pleiotropy(fit, list(a = 1, b = 2), signs = "+", genes = "g1"), "one entry per group")
 })
@@ -256,4 +256,22 @@ test_that("max_lfsr drops claims that BFDR admits to fill the error budget", {
   for (bad in list(0, 1.5, NA_real_, c(0.2, 0.3), "a")) {
     expect_error(trait_claims(fit, max_lfsr = bad), "max_lfsr")
   }
+})
+
+test_that("pleiotropy() caps the error probability of selected claims", {
+  S <- 100
+  beta <- array(0.3, c(S, 20, 2))
+  beta[, 20, ] <- 0
+  beta[1:5, 20, ] <- 0.3                    # gene 20: p_all 0.05
+  fit <- fake_fit(beta)
+  g <- fit$gene_names
+  plain <- pleiotropy(fit, list(a = 1, b = 2), genes = g, max_lfsr = 1)
+  expect_equal(plain$p_all[20], 0.05)
+  expect_true(all(plain$selected))          # mean error 0.95 / 20 < 0.1
+  capped <- pleiotropy(fit, list(a = 1, b = 2), genes = g)
+  expect_identical(capped$selected, c(rep(TRUE, 19), FALSE))
+  expect_equal(attr(capped, "max_lfsr"), 0.5)
+  expect_identical(pleiotropy(fit, list(a = 1, b = 2), genes = g, max_lfsr = 0.95)$selected,
+                   plain$selected)
+  expect_error(pleiotropy(fit, list(a = 1, b = 2), genes = g, max_lfsr = 0), "max_lfsr")
 })

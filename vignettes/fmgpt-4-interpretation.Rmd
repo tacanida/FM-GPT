@@ -456,7 +456,8 @@ tab(data.frame(gene = pl$gene, `P(cardio)` = pl$p_cardio, `P(metabolic)` = pl$p_
 
 A3 is the only gene with a high probability of acting on both axes, and in
 opposite directions; B6, C2 and C5 each act on one. The probabilities can go
-into `bfdr()` like PIPs (the `selected` column of `pleiotropy()` does this),
+into `bfdr()` like PIPs (the `selected` column of `pleiotropy()` does this,
+with the same cap `max_lfsr` on the error probability $1 - P$),
 completing the hierarchy genes, traits, pleiotropy of vignette 3.
 
 ## Spike-and-slab fits: inclusion probabilities and the lfsr

@@ -68,11 +68,13 @@ pip <- function(fit, by_factor = FALSE) {
 #' @export
 bfdr <- function(pips, alpha = 0.1) {
   stopifnot(is.numeric(pips), all(pips >= 0 & pips <= 1, na.rm = TRUE))
-  phat <- sort(1 - pips)
-  fdr <- cumsum(phat) / seq_along(phat)
+  # the threshold is the k-th largest value itself (not 1 - (1 - value), which can
+  # round above it and drop the boundary claim from pips >= threshold)
+  o <- sort(pips, decreasing = TRUE)
+  fdr <- cumsum(1 - o) / seq_along(o)
   k <- max(c(0, which(fdr <= alpha)))
   if (k == 0) return(1 + .Machine$double.eps)
-  unname(1 - phat[k])
+  unname(o[k])
 }
 
 #' @rdname bfdr

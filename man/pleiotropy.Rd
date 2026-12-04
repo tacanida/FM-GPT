@@ -11,7 +11,8 @@ pleiotropy(
   signs = NULL,
   genes = NULL,
   alpha = 0.1,
-  scale = c("standardized", "latent")
+  scale = c("standardized", "latent"),
+  max_lfsr = default_max_lfsr
 )
 }
 \arguments{
@@ -33,6 +34,9 @@ user.}
 
 \item{scale}{\code{"standardized"} (default) or \code{"latent"}, as in
 \code{\link[=trait_claims]{trait_claims()}}.}
+
+\item{max_lfsr}{Largest error probability \code{1 - p_all} of a selected claim
+(default 0.5); 1 gives the plain BFDR selection. See \code{\link[=trait_claims]{trait_claims()}}.}
 }
 \value{
 A data frame with one row per gene: \code{region} (for a list of fits),
@@ -54,7 +58,8 @@ computed per draw, so it accounts for the dependence between the effects
 groups"; the \code{selected} column applies \code{\link[=bfdr]{bfdr()}} to \code{p_all} over the genes
 shown, so the claims can be selected at a Bayesian FDR like genes and
 gene-by-trait claims (the third level of the hierarchy genes, traits,
-pleiotropy).
+pleiotropy). As in \code{\link[=trait_claims]{trait_claims()}}, a claim is selected only if its error
+probability \code{1 - p_all} is also at most \code{max_lfsr}.
 }
 \examples{
 set.seed(1)

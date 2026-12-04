@@ -231,9 +231,17 @@ and the new spike-and-slab option below does not alter them.
   cut power from 0.95 to 0.81 at `delta = 0.1`. At `delta = 0` the cap changes
   nothing (every lfsr is then at most 0.5), so the minimum effect size is
   still needed.
+* `pleiotropy()` gains the same `max_lfsr` (default 0.5), applied to
+  `1 - p_all`. On the EHR simulation its selections did not change (A3, the
+  one pleiotropic gene, in all 10 data sets, nothing else).
 * This changes the default trait claims of `trait_claims()`, `summary()` and
   `plot_effects()`; posterior draws and gene selections are unchanged.
-  `pleiotropy()` is not capped.
+* Fix: `bfdr()` returned its threshold as `1 - (1 - p)`, which can round
+  above `p`, so `p >= bfdr(p)` could drop the boundary claim (e.g. 19
+  certain claims and one with probability 0.05). It now returns the boundary
+  value itself. Gene and lfsr-claim selections on the simulations were
+  unchanged; 5 of 1548 gene x trait PIP-rule selections gained their
+  boundary claim.
 
 # FMGPT 0.5.0
 
