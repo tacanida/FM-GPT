@@ -1,3 +1,63 @@
+# FMGPT 0.6.0
+
+Default fits are unchanged: with the same seed and data, `fmgpt()` gives
+exactly the posterior draws of 0.5.0 (one draw element, `latent_sd`, is new).
+
+## Which traits does a gene affect? (gene x trait lfsr)
+
+* `gene_trait_effects()` gains `delta` and `scale`, and returns the sign
+  probabilities `prob_pos` $P(\beta_{jk} > \delta)$, `prob_neg` and the local
+  false sign rate `lfsr` = 1 - max(`prob_pos`, `prob_neg`). With the
+  default `delta = 0` this is the usual lfsr; draws in which the gene is out
+  of the model count against both signs, so `lfsr >= 1 - PIP`. Existing
+  elements (`mean`, `lower`, `upper`) are unchanged.
+* `scale = "standardized"` puts each draw of an effect on the latent SD scale
+  of its trait, $\beta^*_{jk} = \beta_{jk}/\sqrt{Var(\theta_k) + v_k}$
+  (the denominator of the standardized loadings), so one effect size means the
+  same for continuous, binary and count traits and does not depend on units.
+  Fits store the latent SD per draw in `draws$latent_sd`; fits made before
+  0.6.0 lack it and allow only `scale = "latent"` (extending such a fit pads
+  the old draws with `NA`).
+* New `trait_claims()`: one row per gene and trait with the estimate on both
+  scales, credible interval, `prob_pos`, `prob_neg`, `lfsr`, `direction` and
+  `selected`. Claims are "gene j changes trait k by at least `delta` latent SD
+  in a direction", selected at Bayesian FDR `alpha` with a hierarchical
+  family by default: genes selected on their PIPs, then the claims of those
+  genes. Works on a list of regions (pooled family) and on multi-chain fits.
+* The default minimum effect size is `delta = 0.05` (latent SD per SD of
+  GReX), chosen by simulation on the EHR example (10 data sets, loci A-C, two
+  chains each). Without it the claims are badly over-called, because loadings
+  under the MGP prior are never exactly zero and every gene on a factor has
+  a small, confidently signed effect on every trait the factor touches:
+
+  | delta | claims | wrong sign or true zero | expected | migraine (negative control) claims |
+  |------:|-------:|------------------------:|---------:|-----------------------------------:|
+  | 0     | 475    | 188 (40%)               | 41       | 38 (in 10 of 10 data sets)         |
+  | 0.02  | 346    | 62 (18%)                | 31       | 5                                  |
+  | 0.05  | 309    | 28 (9.1%)               | 27       | 1                                  |
+  | 0.1   | 249    | 0                       | 22       | 0                                  |
+
+  At `delta = 0.05` the realized false sign rate (9.1%, SE 1.7%) matches the
+  nominal 10% and the model's expected count, and every true effect larger
+  than 0.05 was found with the right sign.
+* New `pleiotropy()`: for each gene and named groups of traits, the posterior
+  probability of an effect beyond `delta` on at least one trait of every
+  group (optionally with signs), computed from the joint draws, with a
+  `selected` column from `bfdr()`.
+* `bfdr()` is documented for any posterior probabilities of claims (gene PIPs,
+  `1 - lfsr`, pleiotropy probabilities); new `bfdr_select()` returns the
+  selection as a logical vector.
+* `summary()` adds a `traits` column for the selected genes (e.g.
+  `"afib+, mi+, bmi-"`, from `trait_claims()` at the summary's `alpha` and
+  `delta`) and keeps the full claims table in `$trait_claims`.
+* `plot_effects()` marks the claims selected by `trait_claims()` by default
+  (`mark = "lfsr"`); `mark = "ci"` gives the credible-interval marks of
+  earlier versions (and is used for covariates and old fits).
+  `values = "prob"` prints `1 - lfsr` in the cells.
+* Vignette 4 explains the lfsr, the minimum effect size (with the migraine
+  negative control) and pleiotropy claims; vignette 3 describes the
+  hierarchical FDR (genes, then traits, then pleiotropy).
+
 # FMGPT 0.5.0
 
 Default fits are unchanged: with the same seed and data, `fmgpt()` gives

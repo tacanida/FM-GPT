@@ -12,6 +12,8 @@ plot_effects(
   alpha = 0.1,
   probs = c(0.025, 0.975),
   values = TRUE,
+  mark = c("lfsr", "ci"),
+  delta = default_delta,
   main = NULL
 )
 }
@@ -25,24 +27,44 @@ are at most 25, otherwise those selected at BFDR \code{alpha}.}
 
 \item{traits}{Phenotypes to show (default: all).}
 
-\item{alpha}{BFDR level used when \code{genes = NULL}.}
+\item{alpha}{BFDR level used when \code{genes = NULL}, and for the claims marked
+by \code{mark = "lfsr"}.}
 
-\item{probs}{Credible interval used for the \code{*} marks.}
+\item{probs}{Credible interval reported (and used by \code{mark = "ci"}).}
 
-\item{values}{Print the posterior means in the cells.}
+\item{values}{\code{TRUE} prints the posterior means in the cells, \code{FALSE}
+nothing, and \code{"prob"} prints \eqn{1 - lfsr_\delta}, the posterior
+probability of an effect beyond \code{delta} in its more likely direction
+(gene effects only).}
+
+\item{mark}{\code{"lfsr"} or \code{"ci"}, see Details.}
+
+\item{delta}{Minimum standardized effect size for \code{mark = "lfsr"} and
+\code{values = "prob"}.}
 
 \item{main}{Plot title.}
 }
 \value{
 The list returned by \code{\link[=gene_trait_effects]{gene_trait_effects()}} or
 \code{\link[=covariate_trait_effects]{covariate_trait_effects()}}, restricted to the plotted rows and columns,
-invisibly.
+with the marks in \code{marked}, invisibly.
 }
 \description{
 Shows the rotation-invariant effects on each phenotype's linear predictor:
 \eqn{B\Lambda^\top} for genes (\code{\link[=gene_trait_effects]{gene_trait_effects()}}) or the covariate
-effects (\code{\link[=covariate_trait_effects]{covariate_trait_effects()}}). Cells whose credible interval excludes
-zero are marked with \code{*}. Blue is negative, red positive; continuous
-phenotypes are standardized, binary and count phenotypes are on the logit
-scale.
+effects (\code{\link[=covariate_trait_effects]{covariate_trait_effects()}}). Blue is negative, red positive;
+continuous phenotypes are standardized, binary and count phenotypes are on
+the logit scale.
+}
+\details{
+Marks (\code{*}): for gene effects, \code{mark = "lfsr"} (default) marks the
+gene-by-trait claims selected by \code{\link[=trait_claims]{trait_claims()}} at BFDR \code{alpha} with
+minimum standardized effect \code{delta}: genes selected at \code{alpha}, then
+effects of at least \code{delta} latent SD in a direction, at a Bayesian FDR of
+\code{alpha} over those claims. \code{mark = "ci"} marks cells whose credible interval
+excludes zero (the rule of earlier versions, and the only one for
+covariates and for fits made before FMGPT 0.6.0). Under the default loading
+prior the credible-interval rule over-calls small effects, because every
+gene on a factor gets a small, confidently signed effect on every trait the
+factor touches.
 }

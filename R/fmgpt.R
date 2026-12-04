@@ -152,6 +152,10 @@
 #'   explained by its linear predictor, \eqn{h^2_k = Var(\theta_k)/(Var(\theta_k) + v_k)}.
 #'   `fmgpt()` warns of possible quasi-separation when a binary trait's
 #'   communality exceeds 0.9 in more than 10% of the draws.
+#'   `draws$latent_sd` (\eqn{S \times q}) is the latent standard deviation
+#'   \eqn{\sqrt{Var(\theta_k) + v_k}} of each trait, used to put
+#'   gene-by-trait effects on a common standardized scale (see
+#'   [gene_trait_effects()] and [trait_claims()]; stored since 0.6.0).
 #'   Use [pip()], [fmgpt_loadings()], [gene_trait_effects()] and `summary()` to
 #'   summarise. `grex_cor` is the \eqn{p \times p} correlation of the GReX
 #'   (at the posterior-mean weights in joint mode), used by [credible_sets()].
@@ -574,10 +578,28 @@ data_fingerprint <- function(dat) {
 }
 
 # Append the draws of `b` to those of `a` along the first dimension.
+# An element present on one side only (e.g. `latent_sd`, stored since 0.6.0,
+# when extending an older fit) is padded with NA for the draws of the other
+# side, so every element keeps one row per draw.
 bind_draws <- function(a, b) {
   nms <- union(names(a), names(b))
-  out <- lapply(stats::setNames(nms, nms), function(nm) bind_rows_any(a[[nm]], b[[nm]]))
+  na <- if (!is.null(a$m)) length(a$m)
+  nb <- if (!is.null(b$m)) length(b$m)
+  out <- lapply(stats::setNames(nms, nms), function(nm) {
+    x <- a[[nm]]
+    y <- b[[nm]]
+    if (is.null(x) && !is.null(y) && !is.null(na)) x <- na_draws_like(y, na)
+    if (is.null(y) && !is.null(x) && !is.null(nb)) y <- na_draws_like(x, nb)
+    bind_rows_any(x, y)
+  })
   out
+}
+
+# NA draws with the layout of `x` (draws along the first dimension) and `n` draws.
+na_draws_like <- function(x, n) {
+  d <- dim(x)
+  if (is.null(d)) return(rep(NA, n))
+  array(NA_real_, c(n, d[-1]), dimnames = c(list(NULL), dimnames(x)[-1]))
 }
 
 bind_rows_any <- function(x, y) {
@@ -812,6 +834,7 @@ init_store <- function(dat, S, m_max) {
     Lambda = array(NA_real_, c(S, q, m_max)),
     Lambda_std = array(NA_real_, c(S, q, m_max)),
     communality = matrix(NA_real_, S, q),
+    latent_sd = matrix(NA_real_, S, q),
     B = array(NA_real_, c(S, p, m_max)),
     I_beta = matrix(NA_real_, S, p),
     m = integer(S),
@@ -838,6 +861,7 @@ store_draw <- function(store, s, st, dat) {
   lv <- latent_variance(st, dat)
   store$Lambda_std[s, , seq_len(m)] <- standardized_loadings(st, dat, lv)
   store$communality[s, ] <- communality(st, dat, lv)
+  store$latent_sd[s, ] <- sqrt(lv$theta + lv$resid)
   store$B[s, , seq_len(m)] <- st$B
   store$I_beta[s, ] <- st$I_beta
   store$m[s] <- m
@@ -867,7 +891,7 @@ name_store <- function(store, dat) {
   dimnames(store$Lambda) <- dimnames(store$Lambda_std) <- list(NULL, pnames, NULL)
   dimnames(store$B) <- list(NULL, gnames, NULL)
   colnames(store$I_beta) <- gnames
-  colnames(store$communality) <- colnames(store$mu) <- colnames(store$tau2) <- colnames(store$r) <- pnames
+  colnames(store$communality) <- colnames(store$latent_sd) <- colnames(store$mu) <- colnames(store$tau2) <- colnames(store$r) <- pnames
   if (dat$has_cov) {
     cnames <- dat$cov_names %||% paste0("cov", seq_len(dat$d))
     if (dat$cov_level == "factor") {

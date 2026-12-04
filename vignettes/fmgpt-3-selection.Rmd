@@ -251,6 +251,25 @@ $\alpha = 0.1$ is a common choice.
 `r if (length(unique(sapply(sel_alpha, paste, collapse = ","))) == 1) "Here the selection is the same at every level in the table, because the causal genes have PIPs near 1 and the null genes stay well below them. With weaker signals it changes with" else "Here the selection changes with"`
 $\alpha$, so fix the level before looking at the genes.
 
+## After the genes: traits and pleiotropy
+
+The same rule selects any family of claims from their posterior
+probabilities: keep the largest set whose mean error probability is at most
+$\alpha$. FM-GPT uses it at three levels, each within the previous one:
+
+1. **genes**, by their PIPs (above);
+2. **gene x trait claims** of the selected genes, "gene $j$ changes trait $k$
+   by at least $\delta$ in direction $\pm$", by their local false sign rate
+   (`trait_claims()`; vignette 4 explains the minimum effect size
+   $\delta$);
+3. **pleiotropy claims**, "gene $j$ affects every group of traits", by their
+   joint posterior probability (`pleiotropy()`).
+
+`bfdr()` accepts any such probabilities, and `bfdr_select()` returns the
+selection directly. Restricting each level to what was selected at the
+previous one keeps the families small and the claims interpretable: a trait
+is attributed only to a gene that is itself credibly causal.
+
 # Borderline genes
 
 A gene in strong LD with a causal gene can reach a moderate PIP in one run

@@ -4,16 +4,28 @@
 \alias{gene_trait_effects}
 \title{Gene-by-phenotype effects}
 \usage{
-gene_trait_effects(fit, probs = c(0.025, 0.975))
+gene_trait_effects(
+  fit,
+  probs = c(0.025, 0.975),
+  delta = 0,
+  scale = c("latent", "standardized")
+)
 }
 \arguments{
 \item{fit}{An \code{fmgpt} object.}
 
 \item{probs}{Quantiles for the credible interval.}
+
+\item{delta}{Minimum effect size for \code{prob_pos}, \code{prob_neg} and \code{lfsr}, on
+the scale given by \code{scale}. The default 0 gives the plain lfsr.}
+
+\item{scale}{\code{"latent"} (default) or \code{"standardized"}, see Details. The
+standardized scale needs \code{fit$draws$latent_sd}, stored by FMGPT 0.6.0 and
+later.}
 }
 \value{
-A list with \code{mean}, \code{lower} and \code{upper}, each a \eqn{p \times q}
-matrix (genes in rows, phenotypes in columns).
+A list of \eqn{p \times q} matrices (genes in rows, phenotypes in
+columns): \code{mean}, \code{lower}, \code{upper}, \code{prob_pos}, \code{prob_neg} and \code{lfsr}.
 }
 \description{
 Summarises \eqn{B\Lambda^\top}, the effect of each gene's GReX on each
@@ -23,9 +35,29 @@ sign, order or rotation of the factors, so it can be compared directly
 across fits or with a simulation truth.
 }
 \details{
-Scales: GReX are standardized (plug-in mode) or on the standardized-genotype
-scale (joint mode); continuous phenotypes are standardized; binary and count
-phenotypes are on the logit scale. Covariates are not included.
+Scales: with \code{scale = "latent"} (default) GReX are standardized (plug-in
+mode) or on the standardized-genotype scale (joint mode); continuous
+phenotypes are standardized; binary and count phenotypes are on the logit
+scale. With \code{scale = "standardized"} every draw of an effect is divided by
+the trait's latent standard deviation in that draw,
+\eqn{\beta^*_{jk} = \beta_{jk} / \sqrt{Var(\theta_k) + v_k}}, where
+\eqn{v_k} is \eqn{\tau_k^2} (continuous), \eqn{\pi^2/3} (binary) or the
+trigamma term of a count trait (the denominator of the standardized
+loadings, see \code{truncation} in \code{\link[=fmgpt]{fmgpt()}}). \eqn{\beta^*} is the change in
+the trait's latent variable, in standard deviations, per standard deviation
+of GReX, so it is comparable across trait types and does not depend on the
+units of a continuous trait. Covariates are not included in the effects.
+
+Sign probabilities: \code{prob_pos} \eqn{= P(\beta_{jk} > \delta)}, \code{prob_neg}
+\eqn{= P(\beta_{jk} < -\delta)} and the local false sign rate
+\code{lfsr} \eqn{= 1 - \max(}\code{prob_pos}, \code{prob_neg}\eqn{)}, on the chosen
+scale. With \code{delta = 0} this is the usual lfsr (Stephens, 2017); draws in
+which the gene is excluded give an exact 0, which counts against both
+signs, so \code{lfsr} is at least \eqn{1 - PIP_j}. A positive \code{delta} asks for
+an effect of at least \code{delta} in the claimed direction. Under the default
+loading prior no loading is exactly zero, so every gene on a factor has a
+small, confidently signed effect on every trait that factor touches; \code{delta}
+keeps those out of the claims (see \code{\link[=trait_claims]{trait_claims()}}).
 }
 \examples{
 set.seed(1)
@@ -34,4 +66,12 @@ sim <- simulate_fmgpt(n1 = 100, n2 = 300, n_regions = 1, genes_per_region = 4,
 fit <- fmgpt(sim$Y, sim$response_types, X_hat = sim$grex_gwas,
              n_iter = 300, burnin = 100)
 round(gene_trait_effects(fit)$mean, 2)
+round(gene_trait_effects(fit, delta = 0.05, scale = "standardized")$lfsr, 2)
+}
+\references{
+Stephens M (2017). False discovery rates: a new deal.
+Biostatistics 18(2), 275-294.
+}
+\seealso{
+\code{\link[=trait_claims]{trait_claims()}}, \code{\link[=pleiotropy]{pleiotropy()}}
 }

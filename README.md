@@ -42,6 +42,7 @@ fit_joint <- fmgpt(sim$Y, sim$response_types, Z_ref = sim$Z_ref, X_ref = sim$X_r
 pips <- pip(fit)                 # gene posterior inclusion probabilities
 pips[pips >= bfdr(pips, 0.1)]    # genes selected at Bayesian FDR 0.1 (pool regions first)
 summary(fit)
+trait_claims(fit)                # which traits each selected gene affects, with direction and lfsr
 fmgpt_loadings(fit)              # unit-scaled loadings and gene effects
 
 # graphics (base R)

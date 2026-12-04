@@ -163,6 +163,10 @@ layout as \code{Lambda}, values in (-1, 1)). \code{draws$communality}
 explained by its linear predictor, \eqn{h^2_k = Var(\theta_k)/(Var(\theta_k) + v_k)}.
 \code{fmgpt()} warns of possible quasi-separation when a binary trait's
 communality exceeds 0.9 in more than 10\% of the draws.
+\code{draws$latent_sd} (\eqn{S \times q}) is the latent standard deviation
+\eqn{\sqrt{Var(\theta_k) + v_k}} of each trait, used to put
+gene-by-trait effects on a common standardized scale (see
+\code{\link[=gene_trait_effects]{gene_trait_effects()}} and \code{\link[=trait_claims]{trait_claims()}}; stored since 0.6.0).
 Use \code{\link[=pip]{pip()}}, \code{\link[=fmgpt_loadings]{fmgpt_loadings()}}, \code{\link[=gene_trait_effects]{gene_trait_effects()}} and \code{summary()} to
 summarise. \code{grex_cor} is the \eqn{p \times p} correlation of the GReX
 (at the posterior-mean weights in joint mode), used by \code{\link[=credible_sets]{credible_sets()}}.

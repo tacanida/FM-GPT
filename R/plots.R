@@ -589,29 +589,52 @@ plot_factors <- function(fit, which = c("m", "variance"), threshold = 0.05, n_sh
 #'
 #' Shows the rotation-invariant effects on each phenotype's linear predictor:
 #' \eqn{B\Lambda^\top} for genes ([gene_trait_effects()]) or the covariate
-#' effects ([covariate_trait_effects()]). Cells whose credible interval excludes
-#' zero are marked with `*`. Blue is negative, red positive; continuous
-#' phenotypes are standardized, binary and count phenotypes are on the logit
-#' scale.
+#' effects ([covariate_trait_effects()]). Blue is negative, red positive;
+#' continuous phenotypes are standardized, binary and count phenotypes are on
+#' the logit scale.
+#'
+#' Marks (`*`): for gene effects, `mark = "lfsr"` (default) marks the
+#' gene-by-trait claims selected by [trait_claims()] at BFDR `alpha` with
+#' minimum standardized effect `delta`: genes selected at `alpha`, then
+#' effects of at least `delta` latent SD in a direction, at a Bayesian FDR of
+#' `alpha` over those claims. `mark = "ci"` marks cells whose credible interval
+#' excludes zero (the rule of earlier versions, and the only one for
+#' covariates and for fits made before FMGPT 0.6.0). Under the default loading
+#' prior the credible-interval rule over-calls small effects, because every
+#' gene on a factor gets a small, confidently signed effect on every trait the
+#' factor touches.
 #'
 #' @param fit An `fmgpt` object.
 #' @param type `"gene"` or `"covariate"`.
 #' @param genes Genes to show (names or indices). By default all genes if there
 #'   are at most 25, otherwise those selected at BFDR `alpha`.
 #' @param traits Phenotypes to show (default: all).
-#' @param alpha BFDR level used when `genes = NULL`.
-#' @param probs Credible interval used for the `*` marks.
-#' @param values Print the posterior means in the cells.
+#' @param alpha BFDR level used when `genes = NULL`, and for the claims marked
+#'   by `mark = "lfsr"`.
+#' @param probs Credible interval reported (and used by `mark = "ci"`).
+#' @param values `TRUE` prints the posterior means in the cells, `FALSE`
+#'   nothing, and `"prob"` prints \eqn{1 - lfsr_\delta}, the posterior
+#'   probability of an effect beyond `delta` in its more likely direction
+#'   (gene effects only).
+#' @param mark `"lfsr"` or `"ci"`, see Details.
+#' @param delta Minimum standardized effect size for `mark = "lfsr"` and
+#'   `values = "prob"`.
 #' @param main Plot title.
 #' @return The list returned by [gene_trait_effects()] or
 #'   [covariate_trait_effects()], restricted to the plotted rows and columns,
-#'   invisibly.
+#'   with the marks in `marked`, invisibly.
 #' @export
 plot_effects <- function(fit, type = c("gene", "covariate"), genes = NULL, traits = NULL,
-                         alpha = 0.1, probs = c(0.025, 0.975), values = TRUE, main = NULL) {
+                         alpha = 0.1, probs = c(0.025, 0.975), values = TRUE,
+                         mark = c("lfsr", "ci"), delta = default_delta, main = NULL) {
   stopifnot(inherits(fit, "fmgpt"))
   type <- match.arg(type)
+  mark <- match.arg(mark)
+  if (!(isTRUE(values) || isFALSE(values) || identical(values, "prob"))) {
+    stop("`values` must be TRUE, FALSE or \"prob\".", call. = FALSE)
+  }
   traits <- .pick_traits(fit, traits)
+  has_sd <- !is.null(fit$draws$latent_sd) && !anyNA(fit$draws$latent_sd)
   if (type == "gene") {
     eff <- gene_trait_effects(fit, probs)
     rows <- .pick_genes(fit, genes, alpha, fallback_all = 25L)
@@ -620,14 +643,47 @@ plot_effects <- function(fit, type = c("gene", "covariate"), genes = NULL, trait
     eff <- covariate_trait_effects(fit, probs)
     rows <- rownames(eff$mean)
     main <- main %||% "Covariate -> phenotype effects"
+    mark <- "ci"
+    if (identical(values, "prob")) stop("values = \"prob\" is for gene effects only.", call. = FALSE)
+  }
+  if (type == "gene" && (mark == "lfsr" || identical(values, "prob")) && !has_sd) {
+    message("This fit has no latent SD draws (made before FMGPT 0.6.0): marking credible ",
+            "intervals instead and printing posterior means.")
+    mark <- "ci"
+    if (identical(values, "prob")) values <- TRUE
   }
   eff <- lapply(eff, function(x) x[rows, traits, drop = FALSE])
-  star <- eff$lower > 0 | eff$upper < 0
+  if (mark == "lfsr") {
+    tc <- trait_claims(fit, alpha = alpha, delta = delta)
+    star <- matrix(FALSE, length(rows), length(traits), dimnames = list(rows, traits))
+    sel <- tc[tc$selected & tc$gene %in% rows & tc$trait %in% traits, , drop = FALSE]
+    star[cbind(sel$gene, sel$trait)] <- TRUE
+    legend <- sprintf("* = effect beyond %g latent SD selected at BFDR %g (trait_claims())", delta, alpha)
+  } else {
+    star <- eff$lower > 0 | eff$upper < 0
+    legend <- sprintf("* = %g%% credible interval excludes 0", 100 * diff(probs))
+  }
+  eff$marked <- star
   op <- .fm_par(mar = c(4, 6, 3, 1))
   on.exit(graphics::par(op), add = TRUE)
-  z <- .heat_panel(eff$mean, main, star = star, values = values && length(eff$mean) <= 400)
-  graphics::mtext(sprintf("blue < 0 < red (scale +/- %.2f); * = %g%% credible interval excludes 0",
-                          z, 100 * diff(probs)), side = 1, line = 2.5, cex = 0.7, col = .fm_col$ink2)
+  show_values <- !isFALSE(values) && length(eff$mean) <= 400
+  if (identical(values, "prob")) {
+    pr <- gene_trait_effects(fit, probs, delta = delta, scale = "standardized")
+    P <- 1 - pr$lfsr[rows, traits, drop = FALSE]
+    z <- .heat_panel(eff$mean, main, star = if (show_values) NULL else star, values = FALSE)
+    if (show_values) {
+      nr <- nrow(P)
+      lab <- sprintf("%.2f", P)
+      lab[star] <- paste0(lab[star], "*")
+      graphics::text(rep(seq_len(ncol(P)), each = nr), rep(nr:1, times = ncol(P)), lab,
+                     cex = 0.75, col = .fm_col$ink)
+    }
+    legend <- paste0(legend, "; values: P(effect beyond delta in its direction)")
+  } else {
+    z <- .heat_panel(eff$mean, main, star = star, values = show_values)
+  }
+  graphics::mtext(sprintf("blue < 0 < red (scale +/- %.2f); %s", z, legend),
+                  side = 1, line = 2.5, cex = 0.7, col = .fm_col$ink2)
   invisible(eff)
 }
 

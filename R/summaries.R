@@ -47,14 +47,24 @@ pip <- function(fit, by_factor = FALSE) {
 #' Canida et al., 2026, Methods section 4). Genes with `pips >= bfdr(pips, alpha)`
 #' are declared putatively causal. Pool the PIPs of all regions before calling.
 #'
-#' @param pips Numeric vector of gene PIPs, e.g. from [pip()].
+#' The same rule selects any family of claims from their posterior
+#' probabilities of being right: the largest set whose mean error probability
+#' is at most `alpha`. Besides gene PIPs, `pips` can be `1 - lfsr` of
+#' gene-by-trait claims ([trait_claims()] does this) or the probabilities of
+#' pleiotropy claims ([pleiotropy()]). `bfdr_select()` returns the selection
+#' directly.
+#'
+#' @param pips Numeric vector of gene PIPs, e.g. from [pip()], or other
+#'   posterior probabilities of claims.
 #' @param alpha Target BFDR level.
-#' @return The PIP threshold (1 if no gene can be selected; values above 1 never
-#'   select anything).
+#' @return `bfdr()`: the probability threshold (1 if no claim can be selected;
+#'   values above 1 never select anything). `bfdr_select()`: a logical vector,
+#'   `pips >= bfdr(pips, alpha)`.
 #' @examples
 #' pips <- c(0.99, 0.95, 0.6, 0.2, 0.01)
 #' thr <- bfdr(pips, 0.1)
 #' pips >= thr
+#' bfdr_select(pips, 0.1)
 #' @export
 bfdr <- function(pips, alpha = 0.1) {
   stopifnot(is.numeric(pips), all(pips >= 0 & pips <= 1, na.rm = TRUE))
@@ -64,6 +74,10 @@ bfdr <- function(pips, alpha = 0.1) {
   if (k == 0) return(1 + .Machine$double.eps)
   unname(1 - phat[k])
 }
+
+#' @rdname bfdr
+#' @export
+bfdr_select <- function(pips, alpha = 0.1) pips >= bfdr(pips, alpha)
 
 #' Posterior summaries of the factor loadings
 #'
@@ -157,9 +171,15 @@ print.fmgpt <- function(x, ...) {
 #'   or phenome-wide control, pool PIPs across regions and use [bfdr()].
 #' @param coverage,min_purity Settings of the gene credible sets, see
 #'   [credible_sets()].
+#' @param delta Minimum standardized effect size of the gene-by-trait claims
+#'   behind the `traits` column (see [trait_claims()]).
 #' @param ... Unused.
 #' @return An object of class `summary.fmgpt` with a gene table (PIP, BFDR
-#'   selection and the credible set of each gene, if any;
+#'   selection and the credible set of each gene, if any; for selected genes,
+#'   `traits` lists the traits the gene affects with its direction, e.g.
+#'   `"afib+, bmi-"`: the gene-by-trait claims selected by [trait_claims()] at
+#'   BFDR `alpha` and minimum effect `delta`, whose full table is kept in
+#'   `trait_claims`;
 #'   for multi-chain fits also the range of the chain PIPs and the
 #'   `unstable` flag of [convergence()]), `credible_sets` (see
 #'   [credible_sets()]; `NULL` for fits made before 0.5.0), `ppc` (counts of
@@ -175,10 +195,21 @@ print.fmgpt <- function(x, ...) {
 #'   on the rotation or labelling of the factors, so it is the better guide to
 #'   the effective number of factors.
 #' @export
-summary.fmgpt <- function(object, alpha = 0.1, coverage = 0.95, min_purity = 0.5, ...) {
+summary.fmgpt <- function(object, alpha = 0.1, coverage = 0.95, min_purity = 0.5,
+                          delta = default_delta, ...) {
   p <- pip(object)
   thr <- bfdr(p, alpha)
   genes <- data.frame(gene = names(p), pip = p, selected = p >= thr, row.names = NULL)
+  tc <- NULL
+  if (!is.null(object$draws$latent_sd) && !anyNA(object$draws$latent_sd)) {
+    tc <- trait_claims(object, alpha = alpha, delta = delta)
+    genes$traits <- vapply(genes$gene, function(g) {
+      x <- tc[tc$gene == g & tc$selected, , drop = FALSE]
+      if (!nrow(x)) return(if (g %in% tc$gene) "(none)" else "")
+      x <- x[order(x$lfsr), , drop = FALSE]
+      paste0(x$trait, x$direction, collapse = ", ")
+    }, "")
+  }
   cs <- if (!is.null(object$grex_cor)) credible_sets(object, coverage, min_purity)
   if (!is.null(cs)) {
     genes$credible_set <- NA_character_
@@ -190,8 +221,9 @@ summary.fmgpt <- function(object, alpha = 0.1, coverage = 0.95, min_purity = 0.5
     genes$chain_range <- gc$range[match(genes$gene, gc$gene)]
     genes$unstable <- gc$unstable[match(genes$gene, gc$gene)]
   }
+  if (!is.null(genes$traits)) genes <- genes[c(setdiff(names(genes), "traits"), "traits")]
   out <- list(genes = genes[order(-genes$pip), ], threshold = thr, alpha = alpha, n_chains = nc,
-              credible_sets = cs,
+              credible_sets = cs, trait_claims = tc, delta = delta,
               m = table(object$draws$m), factor_variance = factor_variance(object),
               mode = object$mode, runtime = object$settings$runtime)
   if (object$mode == "joint") out$pip_snp <- object$pip_snp
@@ -214,6 +246,11 @@ print.summary.fmgpt <- function(x, ...) {
       paste(sprintf("%.2f", fv), collapse = " "), "\n")
   cat(sprintf("\nGenes (BFDR %.2f threshold on PIP = %.3f):\n", x$alpha, x$threshold))
   print(x$genes, row.names = FALSE, digits = 3)
+  if (!is.null(x$trait_claims)) {
+    cat(sprintf(paste0("traits: effects of at least %g latent SD per SD of GReX, selected at BFDR %.2f ",
+                       "over the gene x trait claims of the selected genes (see trait_claims())\n"),
+                x$delta, x$alpha))
+  }
   if (!is.null(x$credible_sets)) {
     cat("\n")
     print(x$credible_sets)
@@ -253,14 +290,42 @@ factor_variance <- function(fit) {
 #' sign, order or rotation of the factors, so it can be compared directly
 #' across fits or with a simulation truth.
 #'
-#' Scales: GReX are standardized (plug-in mode) or on the standardized-genotype
-#' scale (joint mode); continuous phenotypes are standardized; binary and count
-#' phenotypes are on the logit scale. Covariates are not included.
+#' Scales: with `scale = "latent"` (default) GReX are standardized (plug-in
+#' mode) or on the standardized-genotype scale (joint mode); continuous
+#' phenotypes are standardized; binary and count phenotypes are on the logit
+#' scale. With `scale = "standardized"` every draw of an effect is divided by
+#' the trait's latent standard deviation in that draw,
+#' \eqn{\beta^*_{jk} = \beta_{jk} / \sqrt{Var(\theta_k) + v_k}}, where
+#' \eqn{v_k} is \eqn{\tau_k^2} (continuous), \eqn{\pi^2/3} (binary) or the
+#' trigamma term of a count trait (the denominator of the standardized
+#' loadings, see `truncation` in [fmgpt()]). \eqn{\beta^*} is the change in
+#' the trait's latent variable, in standard deviations, per standard deviation
+#' of GReX, so it is comparable across trait types and does not depend on the
+#' units of a continuous trait. Covariates are not included in the effects.
+#'
+#' Sign probabilities: `prob_pos` \eqn{= P(\beta_{jk} > \delta)}, `prob_neg`
+#' \eqn{= P(\beta_{jk} < -\delta)} and the local false sign rate
+#' `lfsr` \eqn{= 1 - \max(}`prob_pos`, `prob_neg`\eqn{)}, on the chosen
+#' scale. With `delta = 0` this is the usual lfsr (Stephens, 2017); draws in
+#' which the gene is excluded give an exact 0, which counts against both
+#' signs, so `lfsr` is at least \eqn{1 - PIP_j}. A positive `delta` asks for
+#' an effect of at least `delta` in the claimed direction. Under the default
+#' loading prior no loading is exactly zero, so every gene on a factor has a
+#' small, confidently signed effect on every trait that factor touches; `delta`
+#' keeps those out of the claims (see [trait_claims()]).
 #'
 #' @param fit An `fmgpt` object.
 #' @param probs Quantiles for the credible interval.
-#' @return A list with `mean`, `lower` and `upper`, each a \eqn{p \times q}
-#'   matrix (genes in rows, phenotypes in columns).
+#' @param delta Minimum effect size for `prob_pos`, `prob_neg` and `lfsr`, on
+#'   the scale given by `scale`. The default 0 gives the plain lfsr.
+#' @param scale `"latent"` (default) or `"standardized"`, see Details. The
+#'   standardized scale needs `fit$draws$latent_sd`, stored by FMGPT 0.6.0 and
+#'   later.
+#' @return A list of \eqn{p \times q} matrices (genes in rows, phenotypes in
+#'   columns): `mean`, `lower`, `upper`, `prob_pos`, `prob_neg` and `lfsr`.
+#' @references Stephens M (2017). False discovery rates: a new deal.
+#'   Biostatistics 18(2), 275-294.
+#' @seealso [trait_claims()], [pleiotropy()]
 #' @examples
 #' set.seed(1)
 #' sim <- simulate_fmgpt(n1 = 100, n2 = 300, n_regions = 1, genes_per_region = 4,
@@ -268,15 +333,53 @@ factor_variance <- function(fit) {
 #' fit <- fmgpt(sim$Y, sim$response_types, X_hat = sim$grex_gwas,
 #'              n_iter = 300, burnin = 100)
 #' round(gene_trait_effects(fit)$mean, 2)
+#' round(gene_trait_effects(fit, delta = 0.05, scale = "standardized")$lfsr, 2)
 #' @export
-gene_trait_effects <- function(fit, probs = c(0.025, 0.975)) {
+gene_trait_effects <- function(fit, probs = c(0.025, 0.975), delta = 0,
+                               scale = c("latent", "standardized")) {
   stopifnot(inherits(fit, "fmgpt"))
-  draws <- gte_array(fit)
+  scale <- match.arg(scale)
+  check_delta(delta)
+  draws <- effect_draws(fit, scale)
   dn <- list(fit$gene_names, fit$phenotype_names)
   out <- list(mean = apply(draws, c(2, 3), mean),
               lower = apply(draws, c(2, 3), stats::quantile, probs[1]),
               upper = apply(draws, c(2, 3), stats::quantile, probs[2]))
-  lapply(out, function(x) { dimnames(x) <- dn; x })
+  out <- c(out, sign_probs(draws, delta))
+  lapply(out, function(x) { x <- matrix(x, length(dn[[1]])); dimnames(x) <- dn; x })
+}
+
+# S x p x q draws of B Lambda', on the latent scale or divided by each trait's
+# latent SD in the same draw (beta*).
+effect_draws <- function(fit, scale = "latent") {
+  draws <- gte_array(fit)
+  if (scale == "standardized") draws <- sweep(draws, c(1, 3), latent_sd_draws(fit), `/`)
+  draws
+}
+
+latent_sd_draws <- function(fit) {
+  sd <- fit$draws$latent_sd
+  if (is.null(sd) || anyNA(sd)) {
+    stop("This fit has no (or incomplete) latent SD draws (`draws$latent_sd`, stored since ",
+         "FMGPT 0.6.0), so effects cannot be put on the standardized scale. Refit with the ",
+         "current version, or use scale = \"latent\" (delta is then on the latent scale).",
+         call. = FALSE)
+  }
+  sd
+}
+
+# prob_pos, prob_neg and lfsr (p x q) from S x p x q draws.
+sign_probs <- function(draws, delta) {
+  pp <- colMeans(draws > delta, dims = 1)
+  pn <- colMeans(draws < -delta, dims = 1)
+  list(prob_pos = pp, prob_neg = pn, lfsr = 1 - pmax(pp, pn))
+}
+
+check_delta <- function(delta) {
+  if (!is.numeric(delta) || length(delta) != 1L || is.na(delta) || delta < 0) {
+    stop("`delta` must be a single non-negative number.", call. = FALSE)
+  }
+  invisible(TRUE)
 }
 
 #' Covariate-by-phenotype effects
