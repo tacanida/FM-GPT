@@ -603,3 +603,45 @@ test_that("common rho: one inclusion probability shared by all factors", {
   for (s in seq_along(f$draws$m)) expect_length(unique(r[s, seq_len(f$draws$m[s])]), 1)
   expect_output(print(f), "common rho")
 })
+
+# ---- traits-affected rule (summary(traits_rule)) ----
+
+traits_column <- function(tc, genes, sel, pip_rule) {
+  vapply(genes, function(g) {
+    x <- tc[tc$gene == g & sel, , drop = FALSE]
+    if (!nrow(x)) return(if (g %in% tc$gene) "(none)" else "")
+    if (pip_rule) paste(x$trait[order(-x$pip)], collapse = ", ")
+    else paste0(x$trait[order(x$lfsr)], x$direction[order(x$lfsr)], collapse = ", ")
+  }, "", USE.NAMES = FALSE)
+}
+
+test_that("trait_claims() adds the PIP rule and summary() switches with traits_rule", {
+  skip_on_cran()
+  f <- ss_fit(n_iter = 300, burnin = 100)$fit
+  tc <- trait_claims(f, family = "all")
+  expect_false(anyNA(tc$pip_selected))
+  thr <- bfdr(tc$pip, 0.1)
+  expect_equal(attr(tc, "pip_threshold"), thr)
+  expect_identical(tc$pip_selected, tc$pip >= thr)
+  sm <- summary(f)
+  expect_equal(sm$traits_rule, "lfsr")
+  tcs <- sm$trait_claims
+  expect_identical(sm$genes$traits, traits_column(tcs, sm$genes$gene, tcs$selected, FALSE))
+  sp <- summary(f, traits_rule = "pip")
+  expect_identical(sp$genes$traits, traits_column(tcs, sp$genes$gene, tcs$pip_selected, TRUE))
+  expect_identical(sp$trait_claims, tcs)
+  expect_output(print(sp), "inclusion probabilities")
+  expect_output(print(sm), "latent SD per SD")
+  expect_error(summary(f, traits_rule = "both"), "should be one of")
+})
+
+test_that("traits_rule = \"pip\" errors informatively for MGP fits", {
+  sim <- ss_fit_data()
+  set.seed(2)
+  f <- fmgpt(sim$Y, sim$response_types, X_hat = sim$grex_gwas, n_iter = 60, burnin = 20)
+  expect_error(summary(f, traits_rule = "pip"), "spike_slab")
+  tc <- trait_claims(f, family = "all")
+  expect_true(all(is.na(tc$pip_selected)))
+  expect_true(is.na(attr(tc, "pip_threshold")))
+  expect_identical(summary(f)$genes, summary(f, traits_rule = "lfsr")$genes)
+})

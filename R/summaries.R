@@ -179,6 +179,16 @@ print.fmgpt <- function(x, ...) {
 #'   [credible_sets()].
 #' @param delta Minimum standardized effect size of the gene-by-trait claims
 #'   behind the `traits` column (see [trait_claims()]).
+#' @param traits_rule Rule behind the `traits` column. `"lfsr"` (default):
+#'   the claims selected by [trait_claims()] on \eqn{lfsr_\delta}, listed with
+#'   their direction. `"pip"` (spike-and-slab fits only): the gene-by-trait
+#'   pairs whose inclusion probability \eqn{P(\beta_{jk} \neq 0)} passes
+#'   [bfdr()] at `alpha` (`trait_claims()$pip_selected`), without direction:
+#'   the gene reaches the trait through at least one active path, whatever the
+#'   size or sign of its net effect. In simulations the PIP rule had the same
+#'   power as the lfsr rule but about twice its false claims (22% against 10%
+#'   at `alpha = 0.1`), mostly zero or negligible effects of a gene on the
+#'   traits of the axis it does not act on.
 #' @param ... Unused.
 #' @return An object of class `summary.fmgpt` with a gene table (PIP, BFDR
 #'   selection and the credible set of each gene, if any; for selected genes,
@@ -202,16 +212,23 @@ print.fmgpt <- function(x, ...) {
 #'   the effective number of factors.
 #' @export
 summary.fmgpt <- function(object, alpha = 0.1, coverage = 0.95, min_purity = 0.5,
-                          delta = default_delta, ...) {
+                          delta = default_delta, traits_rule = c("lfsr", "pip"), ...) {
+  traits_rule <- match.arg(traits_rule)
+  if (traits_rule == "pip" && !is_spike_slab_fit(object)) {
+    stop("traits_rule = \"pip\" needs a fit with loading_prior = \"spike_slab\": ",
+         "MGP loadings are never exactly zero, so there is no gene-by-trait PIP.", call. = FALSE)
+  }
   p <- pip(object)
   thr <- bfdr(p, alpha)
   genes <- data.frame(gene = names(p), pip = p, selected = p >= thr, row.names = NULL)
   tc <- NULL
   if (!is.null(object$draws$latent_sd) && !anyNA(object$draws$latent_sd)) {
     tc <- trait_claims(object, alpha = alpha, delta = delta)
+    sel <- if (traits_rule == "pip") tc$pip_selected else tc$selected
     genes$traits <- vapply(genes$gene, function(g) {
-      x <- tc[tc$gene == g & tc$selected, , drop = FALSE]
+      x <- tc[tc$gene == g & sel, , drop = FALSE]
       if (!nrow(x)) return(if (g %in% tc$gene) "(none)" else "")
+      if (traits_rule == "pip") return(paste(x$trait[order(-x$pip)], collapse = ", "))
       x <- x[order(x$lfsr), , drop = FALSE]
       paste0(x$trait, x$direction, collapse = ", ")
     }, "")
@@ -230,7 +247,7 @@ summary.fmgpt <- function(object, alpha = 0.1, coverage = 0.95, min_purity = 0.5
   if (!is.null(genes$traits)) genes <- genes[c(setdiff(names(genes), "traits"), "traits")]
   ss <- if (is_spike_slab_fit(object)) loading_inclusion_summary(object)
   out <- list(genes = genes[order(-genes$pip), ], threshold = thr, alpha = alpha, n_chains = nc,
-              credible_sets = cs, trait_claims = tc, delta = delta,
+              credible_sets = cs, trait_claims = tc, delta = delta, traits_rule = traits_rule,
               m = table(object$draws$m), factor_variance = factor_variance(object),
               mode = object$mode, runtime = object$settings$runtime,
               loading_prior = object$settings$loading_prior %||% "mgp", spike_slab = ss)
@@ -270,7 +287,12 @@ print.summary.fmgpt <- function(x, ...) {
       paste(sprintf("%.2f", fv), collapse = " "), "\n")
   cat(sprintf("\nGenes (BFDR %.2f threshold on PIP = %.3f):\n", x$alpha, x$threshold))
   print(x$genes, row.names = FALSE, digits = 3)
-  if (!is.null(x$trait_claims)) {
+  if (!is.null(x$trait_claims) && identical(x$traits_rule, "pip")) {
+    cat(sprintf(paste0("traits: gene x trait inclusion probabilities P(beta != 0) selected at BFDR %.2f ",
+                       "over the pairs of the selected genes; no direction or minimum size ",
+                       "(see trait_claims(); the default lfsr rule makes fewer false claims)\n"),
+                x$alpha))
+  } else if (!is.null(x$trait_claims)) {
     cat(sprintf(paste0("traits: effects of at least %g latent SD per SD of GReX, selected at BFDR %.2f ",
                        "over the gene x trait claims of the selected genes (see trait_claims())\n"),
                 x$delta, x$alpha))

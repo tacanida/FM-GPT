@@ -477,10 +477,25 @@ axis's traits is around 0.5 although its true effect there is zero. Paths
 that cancel also count: A3 raises hypertension through one axis and lowers it
 through the other, so its PIP for hypertension is near 1 while its net effect
 is close to 0. Keep the lfsr with a minimum effect size for claims (it is the
-default of `trait_claims()` and `summary()` for both priors). In the EHR
-simulation of vignette 2, selecting gene × trait pairs on the PIP at BFDR 0.1
-gave 22% false claims, against 10.5% for $\text{lfsr}_\delta$ at the default
-$\delta$. Read the PIPs alongside the claims: a claim whose PIP is also near 1
+default of `trait_claims()` and `summary()` for both priors). For spike-and-slab
+fits, `trait_claims()$pip_selected` and `summary(fit, traits_rule = "pip")`
+give the PIP rule instead: the pairs whose PIP passes `bfdr()` at the same
+level, without direction. We compared the two rules on the spike-and-slab
+fits (default settings) of the EHR simulation of vignette 2, over the
+gene × trait pairs of the 43 genes selected at BFDR 0.1:
+
+| | $\text{lfsr}_\delta$ ($\delta = 0.05$, default) | gene × trait PIP |
+|---|---|---|
+| claims | 311 | 367 |
+| false claims (wrong sign, or true effect at most $\delta$) | 10.0% | 23.7% |
+| true effects larger than $\delta$ found | all 280 | all 280 |
+| claims on migraine (no true effect) | 1 | 10 |
+| claims for the 3 selected non-causal genes | 8 | 17 |
+
+The rules agreed on 306 claims. The 61 claims made only by the PIP rule were
+all wrong by this definition: 52 had a true effect of exactly zero, the rest
+at most 0.017. The 5 made only by the lfsr rule had true effect zero too.
+Read the PIPs alongside the claims: a claim whose PIP is also near 1
 rests on paths the model is sure about.
 
 ## Conditional and population-averaged odds ratios

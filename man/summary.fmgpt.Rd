@@ -10,6 +10,7 @@
   coverage = 0.95,
   min_purity = 0.5,
   delta = default_delta,
+  traits_rule = c("lfsr", "pip"),
   ...
 )
 }
@@ -24,6 +25,17 @@ or phenome-wide control, pool PIPs across regions and use \code{\link[=bfdr]{bfd
 
 \item{delta}{Minimum standardized effect size of the gene-by-trait claims
 behind the \code{traits} column (see \code{\link[=trait_claims]{trait_claims()}}).}
+
+\item{traits_rule}{Rule behind the \code{traits} column. \code{"lfsr"} (default):
+the claims selected by \code{\link[=trait_claims]{trait_claims()}} on \eqn{lfsr_\delta}, listed with
+their direction. \code{"pip"} (spike-and-slab fits only): the gene-by-trait
+pairs whose inclusion probability \eqn{P(\beta_{jk} \neq 0)} passes
+\code{\link[=bfdr]{bfdr()}} at \code{alpha} (\code{trait_claims()$pip_selected}), without direction:
+the gene reaches the trait through at least one active path, whatever the
+size or sign of its net effect. In simulations the PIP rule had the same
+power as the lfsr rule but about twice its false claims (22\% against 10\%
+at \code{alpha = 0.1}), mostly zero or negligible effects of a gene on the
+traits of the axis it does not act on.}
 
 \item{...}{Unused.}
 }

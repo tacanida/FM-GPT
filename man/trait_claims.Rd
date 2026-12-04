@@ -41,9 +41,14 @@ A data frame with one row per gene and trait of the family:
 \code{prob_neg}, \code{lfsr}, \code{direction} (\code{"+"}, \code{"-"}, or \code{NA} when neither
 direction has any posterior mass beyond \code{delta}), \code{pip} (gene-by-trait
 inclusion probability \eqn{P(\beta_{jk} \neq 0)} for spike-and-slab fits,
-\code{NA} otherwise; see \code{\link[=gene_trait_effects]{gene_trait_effects()}}) and \code{selected}. The
-attributes \code{alpha}, \code{delta}, \code{scale} and \code{threshold} (the cutoff on
-\code{1 - lfsr}) record the settings.
+\code{NA} otherwise; see \code{\link[=gene_trait_effects]{gene_trait_effects()}}), \code{selected} and
+\code{pip_selected}. \code{pip_selected} applies \code{\link[=bfdr]{bfdr()}} at \code{alpha} to \code{pip}
+over the same family (spike-and-slab fits only, \code{NA} otherwise): the
+alternative rule of \code{summary(traits_rule = "pip")}. It has no direction
+or minimum size, and in simulations its realized FDR was about twice the
+nominal level; \code{selected} is the recommended rule. The
+attributes \code{alpha}, \code{delta}, \code{scale}, \code{threshold} (the cutoff on
+\code{1 - lfsr}) and \code{pip_threshold} record the settings.
 }
 \description{
 Turns the posterior draws of the gene-by-trait effects

@@ -47,9 +47,14 @@ default_delta <- 0.05
 #'   `prob_neg`, `lfsr`, `direction` (`"+"`, `"-"`, or `NA` when neither
 #'   direction has any posterior mass beyond `delta`), `pip` (gene-by-trait
 #'   inclusion probability \eqn{P(\beta_{jk} \neq 0)} for spike-and-slab fits,
-#'   `NA` otherwise; see [gene_trait_effects()]) and `selected`. The
-#'   attributes `alpha`, `delta`, `scale` and `threshold` (the cutoff on
-#'   `1 - lfsr`) record the settings.
+#'   `NA` otherwise; see [gene_trait_effects()]), `selected` and
+#'   `pip_selected`. `pip_selected` applies [bfdr()] at `alpha` to `pip`
+#'   over the same family (spike-and-slab fits only, `NA` otherwise): the
+#'   alternative rule of `summary(traits_rule = "pip")`. It has no direction
+#'   or minimum size, and in simulations its realized FDR was about twice the
+#'   nominal level; `selected` is the recommended rule. The
+#'   attributes `alpha`, `delta`, `scale`, `threshold` (the cutoff on
+#'   `1 - lfsr`) and `pip_threshold` record the settings.
 #' @seealso [gene_trait_effects()], [pleiotropy()], [bfdr()]
 #' @examples
 #' set.seed(1)
@@ -78,8 +83,14 @@ trait_claims <- function(fit, alpha = 0.1, delta = default_delta, genes = NULL,
   if (is.null(out)) out <- empty_claims(is_region_list(fit))
   thr <- if (nrow(out)) bfdr(1 - out$lfsr, alpha) else 1 + .Machine$double.eps
   out$selected <- (1 - out$lfsr) >= thr & !is.na(out$direction)
+  pthr <- NA_real_
+  out$pip_selected <- rep(NA, nrow(out))
+  if (nrow(out) && !anyNA(out$pip)) {
+    pthr <- bfdr(out$pip, alpha)
+    out$pip_selected <- out$pip >= pthr
+  }
   rownames(out) <- NULL
-  structure(out, alpha = alpha, delta = delta, scale = scale, threshold = thr)
+  structure(out, alpha = alpha, delta = delta, scale = scale, threshold = thr, pip_threshold = pthr)
 }
 
 # One data frame of claims for the genes `g` of one fit.
@@ -120,6 +131,7 @@ empty_claims <- function(with_region) {
                     upper_std = numeric(), prob_pos = numeric(), prob_neg = numeric(),
                     lfsr = numeric(), direction = character(), pip = numeric(),
                     stringsAsFactors = FALSE)
+  out$pip_selected <- logical()
   if (with_region) out <- cbind(region = character(), out, stringsAsFactors = FALSE)
   out
 }

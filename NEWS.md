@@ -193,6 +193,25 @@ and the new spike-and-slab option below does not alter them.
   12 (truth 2 or 3), as empty factors kept their indicators on. Per-factor rho
   stays the default.
 
+## "Traits affected" in `summary()` under spike-and-slab (`traits_rule`)
+
+* The `traits` column of `summary()` keeps the lfsr rule by default for every
+  fit: claims selected by `trait_claims()` on $\text{lfsr}_\delta$, with
+  direction.
+* For spike-and-slab fits, `summary(traits_rule = "pip")` lists instead the
+  traits whose gene × trait PIP passes `bfdr()` at `alpha`, without
+  direction. `trait_claims()` gains the column `pip_selected` (and the
+  attribute `pip_threshold`) for this rule, `NA` for MGP fits;
+  `traits_rule = "pip"` on an MGP fit is an error.
+* Comparison on the EHR simulation (30 spike-and-slab fits at the default
+  settings, pairs of the 43 selected genes, `alpha = 0.1`): the lfsr rule made
+  311 claims with 10.0% false (wrong sign or true effect at most $\delta$), the
+  PIP rule 367 with 23.7% false (21.0% with a true effect of exactly zero),
+  both finding all 280 true effects larger than $\delta$. The 61 claims made
+  only by the PIP rule all had true effects of at most 0.017, mostly zero,
+  and migraine (no true effect) got 10 PIP claims against 1. The lfsr rule
+  therefore stays the default.
+
 # FMGPT 0.5.0
 
 Default fits are unchanged: with the same seed and data, `fmgpt()` gives
