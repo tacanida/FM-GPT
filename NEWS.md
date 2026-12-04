@@ -1,3 +1,18 @@
+# FMGPT 0.5.0
+
+## New features
+
+* `fmgpt_extend()` continues a run from its final state and appends the new
+  draws, instead of refitting from scratch when the running PIPs have not
+  settled. The iteration count and the thinning schedule continue, and by
+  default the random-number state saved at the end of the run
+  (`fit$state$rng`) is restored, so a run of 200 iterations extended by 100
+  gives exactly the draws of a single run of 300. Pass the same data as to
+  `fmgpt()`; a fingerprint stored in the fit (`fit$data_fingerprint`) catches
+  different data. `discard_old = TRUE` keeps only the new draws.
+* `fmgpt(keep_data = TRUE)` stores the prepared data in the fit, so
+  `fmgpt_extend()` needs no data arguments.
+
 # FMGPT 0.4.0
 
 ## Breaking changes

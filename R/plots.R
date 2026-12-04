@@ -357,7 +357,8 @@ plot_trace <- function(fit, which = c("m", "s2", "pi1_beta", "tau2", "mu", "r", 
 #'
 #' Plots, for each gene, the PIP computed from the first \eqn{s} retained draws
 #' against \eqn{s}. Curves that have levelled off indicate that the selection
-#' has converged; curves still drifting suggest running the chain longer.
+#' has converged; curves still drifting suggest running the chain longer
+#' (see [fmgpt_extend()]).
 #' Genes selected at BFDR level `alpha` (or those in `genes`) are coloured; up
 #' to eight genes get their own colour, the rest are grey.
 #'

@@ -173,6 +173,21 @@ effects on the phenotypes by at most
 3000–5000 iterations with 1000–2000 burn-in suffice for loci like these;
 check the running PIPs. `thin` reduces storage for long chains.
 
+**Running longer.** If the running PIPs are still drifting, continue the
+chain with `fmgpt_extend()` instead of refitting. It starts from the fit's
+final state, continues the iteration count and the thinning schedule, and
+appends the new draws. Pass the same data as to `fmgpt()` (or fit with
+`keep_data = TRUE`); a fingerprint stored in the fit catches different data.
+By default the random-number state saved at the end of the run is restored,
+so 3000 iterations extended by 2000 give exactly the draws of one run of 5000
+with the same seed.
+
+```r
+fit <- fmgpt_extend(fit, 2000, Y = Y, X_hat = X_hat)         # 2000 more iterations
+fit <- fmgpt_extend(fit, 2000, Y = Y, X_hat = X_hat,
+                    discard_old = TRUE)                      # earlier draws become burn-in
+```
+
 # Number of factors: `epsilon`, `truncation`, `min_loadings`, `add_init` {#truncation}
 
 FM-GPT does not need you to fix the number of factors. The sampler adds and

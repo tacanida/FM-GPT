@@ -27,6 +27,7 @@ fmgpt(
   burnin = floor(n_iter/2),
   thin = 1,
   priors = fmgpt_priors(),
+  keep_data = FALSE,
   verbose = FALSE
 )
 }
@@ -112,6 +113,10 @@ sampler rarely escapes.}
 
 \item{priors}{Hyperparameters, see \code{\link[=fmgpt_priors]{fmgpt_priors()}}.}
 
+\item{keep_data}{If \code{TRUE}, store the prepared data in the fit (\code{fit$data}),
+so \code{\link[=fmgpt_extend]{fmgpt_extend()}} needs no data arguments. Costs memory of the order of
+the phenotype and GReX (or genotype) matrices.}
+
 \item{verbose}{Print progress (every 10 percent) if \code{TRUE}.}
 }
 \value{
@@ -128,7 +133,9 @@ explained by its linear predictor, \eqn{h^2_k = Var(\theta_k)/(Var(\theta_k) + v
 \code{fmgpt()} warns of possible quasi-separation when a binary trait's
 communality exceeds 0.9 in more than 10\% of the draws.
 Use \code{\link[=pip]{pip()}}, \code{\link[=fmgpt_loadings]{fmgpt_loadings()}}, \code{\link[=gene_trait_effects]{gene_trait_effects()}} and \code{summary()} to
-summarise. The final sampler state is in \code{state}.
+summarise. The final sampler state is in \code{state} (including, in
+\code{state$rng}, the random-number state at the end of the run), so the run
+can be continued with \code{\link[=fmgpt_extend]{fmgpt_extend()}}.
 }
 \description{
 Fits the FM-GPT model of Canida et al. (2026) to one genomic region by Gibbs

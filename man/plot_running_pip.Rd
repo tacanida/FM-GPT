@@ -21,7 +21,8 @@ The \eqn{S \times p} matrix of running PIPs, invisibly.
 \description{
 Plots, for each gene, the PIP computed from the first \eqn{s} retained draws
 against \eqn{s}. Curves that have levelled off indicate that the selection
-has converged; curves still drifting suggest running the chain longer.
+has converged; curves still drifting suggest running the chain longer
+(see \code{\link[=fmgpt_extend]{fmgpt_extend()}}).
 Genes selected at BFDR level \code{alpha} (or those in \code{genes}) are coloured; up
 to eight genes get their own colour, the rest are grey.
 }
