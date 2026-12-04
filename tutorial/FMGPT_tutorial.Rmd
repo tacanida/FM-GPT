@@ -328,7 +328,8 @@ here; loci are independent, so they parallelize perfectly.
 1. **`plot_trace()`.** Look at the traces of $m$, the hyperparameters, the
    gene → phenotype effects $B\Lambda^\top$ and the **running PIPs**. Running
    PIPs that have flattened mean that gene selection has converged.
-2. **Several chains.** Refit with different seeds. PIPs and $B\Lambda^\top$
+2. **Several chains.** Fit several chains with `n_chains` (in parallel with
+   `cores`) and compare them with `convergence()`. PIPs and $B\Lambda^\top$
    should agree between chains. Individual loadings need not, because the
    factors can rotate.
 3. **Warnings.** `fmgpt()` warns when a binary trait's latent communality
@@ -340,18 +341,20 @@ plot_trace(fits$C)
 ```
 
 ```{r chains}
-chains_C <- run_jobs(list(chain2_C = fit_locus("C", seed = 2), chain3_C = fit_locus("C", seed = 3)))
-chains_C <- c(list(chain1 = fits$C), unname(chains_C))
-names(chains_C) <- paste0("chain", 1:3)
-pip_chains <- sapply(chains_C, pip)
-gte_chains <- sapply(chains_C, function(f) gene_trait_effects(f)$mean["C2", ])
-tab(pip_chains, caption = "Locus C: gene PIPs in three chains")
+# three chains of locus C in one fit: fit_locus("C", n_chains = 3, cores = 3)
+fit3_C <- run_jobs(list(chains3_C = fit_locus("C", n_chains = 3, cores = 3)))[[1]]
+cv <- convergence(fit3_C)
+tab(cv$genes[, c("gene", "pip", paste0("pip_chain", 1:3), "range", "unstable")],
+    caption = "Locus C: gene PIPs in three chains (convergence(fit3_C)$genes)")
+c2 <- cv$parameters[startsWith(cv$parameters$parameter, "BL[C2,"), ]
 ```
 
-The three chains agree: their PIPs differ by at most
-`r r2(max(apply(pip_chains, 1, function(x) diff(range(x)))))`, and C2's
-effects on the phenotypes by at most
-`r r2(max(apply(gte_chains, 1, function(x) diff(range(x)))))`.
+The three chains agree: their PIPs differ by at most `r r2(max(cv$genes$range))`,
+`r if (any(cv$genes$unstable)) paste("but", lst(cv$genes$gene[cv$genes$unstable]), "is unstable") else "no gene is unstable"`,
+and the rank-normalized $\hat R$ of C2's effects on the phenotypes
+($B\Lambda^\top$) is at most `r r3(max(c2$rhat))`.
+`r if (max(c2$rhat) > 1.01) "That is above the 1.01 recommended by Vehtari et al. (2021): selection has converged, but precise effect sizes would need longer chains (fmgpt_extend()). "`
+`convergence()` prints the quantities with the largest $\hat R$ first.
 
 # Step 4 – which genes are putatively causal?
 

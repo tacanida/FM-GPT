@@ -12,6 +12,25 @@
   different data. `discard_old = TRUE` keeps only the new draws.
 * `fmgpt(keep_data = TRUE)` stores the prepared data in the fit, so
   `fmgpt_extend()` needs no data arguments.
+* Multiple chains built in: `fmgpt(n_chains = 3, cores = 3)` runs independent
+  chains (in parallel on Unix) and stacks their draws, with `draws$chain`
+  giving each draw's chain. Each chain has its own L'Ecuyer-CMRG stream derived
+  from one draw of the session's stream, so `set.seed()` makes the fit
+  reproducible and results do not depend on `cores`. `pip()`,
+  `gene_trait_effects()`, `summary()` and the plots pool the chains;
+  `plot_trace()` and `plot_running_pip()` draw one line per chain;
+  `fmgpt_extend()` extends every chain. `n_chains = 1` (the default) uses the
+  session's stream exactly as before.
+* `convergence()` compares chains: per-gene PIPs in each chain, their range,
+  a Monte Carlo standard error and an `unstable` flag for genes whose chain
+  PIPs straddle the pooled BFDR threshold; and the rank-normalized split
+  R-hat and bulk ESS (Vehtari et al., 2021) of rotation-invariant quantities
+  ($B\Lambda^\top$, communalities, intercepts, dispersions, hyperparameters,
+  $m$). `summary()` reports the number of chains and the unstable genes.
+* `pip()` of a list still means regions, never chains (now documented).
+  `pip(by_factor = TRUE)` and `fmgpt_loadings()` warn on multi-chain fits,
+  because factor labels are not comparable across chains.
+* `parallel` (part of R) is now imported.
 
 # FMGPT 0.4.0
 

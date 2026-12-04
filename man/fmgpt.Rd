@@ -26,6 +26,8 @@ fmgpt(
   n_iter = 5000,
   burnin = floor(n_iter/2),
   thin = 1,
+  n_chains = 1L,
+  cores = 1L,
   priors = fmgpt_priors(),
   keep_data = FALSE,
   verbose = FALSE
@@ -111,6 +113,19 @@ sampler rarely escapes.}
 
 \item{n_iter, burnin, thin}{Total iterations, burn-in and thinning interval.}
 
+\item{n_chains}{Number of independent chains. With \code{n_chains > 1} each
+chain gets its own L'Ecuyer-CMRG random-number stream (derived from one
+draw of the session's stream, so \code{set.seed()} makes the fit reproducible)
+and its own random start; the draws are stacked and \code{draws$chain} says
+which chain each draw came from. All summaries (\code{\link[=pip]{pip()}},
+\code{\link[=gene_trait_effects]{gene_trait_effects()}}, \code{summary()}) then pool the chains; check their
+agreement with \code{\link[=convergence]{convergence()}}. \code{n_chains = 1} (default) uses the
+session's stream directly, exactly as in earlier versions.}
+
+\item{cores}{Number of chains run at the same time (forked processes via
+\code{\link[parallel:mclapply]{parallel::mclapply()}}; on Windows the chains run one after the other).
+Results do not depend on \code{cores}.}
+
 \item{priors}{Hyperparameters, see \code{\link[=fmgpt_priors]{fmgpt_priors()}}.}
 
 \item{keep_data}{If \code{TRUE}, store the prepared data in the fit (\code{fit$data}),
@@ -135,7 +150,9 @@ communality exceeds 0.9 in more than 10\% of the draws.
 Use \code{\link[=pip]{pip()}}, \code{\link[=fmgpt_loadings]{fmgpt_loadings()}}, \code{\link[=gene_trait_effects]{gene_trait_effects()}} and \code{summary()} to
 summarise. The final sampler state is in \code{state} (including, in
 \code{state$rng}, the random-number state at the end of the run), so the run
-can be continued with \code{\link[=fmgpt_extend]{fmgpt_extend()}}.
+can be continued with \code{\link[=fmgpt_extend]{fmgpt_extend()}}. With several chains, \code{state} is a
+list of per-chain states (class \code{fmgpt_states}), \code{draws$chain} gives the
+chain of each draw, and \code{settings$n_chains} the number of chains.
 }
 \description{
 Fits the FM-GPT model of Canida et al. (2026) to one genomic region by Gibbs

@@ -16,7 +16,8 @@ or phenome-wide control, pool PIPs across regions and use \code{\link[=bfdr]{bfd
 }
 \value{
 An object of class \code{summary.fmgpt} with a gene table (PIP and BFDR
-selection), the posterior distribution of the truncation level \eqn{m},
+selection; for multi-chain fits also the range of the chain PIPs and the
+\code{unstable} flag of \code{\link[=convergence]{convergence()}}), \code{n_chains}, the posterior distribution of the truncation level \eqn{m},
 and \code{factor_variance}, the eigenvalue shares of the posterior mean of
 \eqn{\Lambda\Lambda^\top}. The truncation level can exceed the number of
 factors carrying appreciable variance: a column is kept while at least

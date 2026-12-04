@@ -32,7 +32,7 @@ and phenotype names.}
 previous layout afterwards); if \code{FALSE}, draw into the current layout.}
 }
 \value{
-The plotted traces, invisibly, as a named list.
+The plotted traces (pooled over chains), invisibly, as a named list.
 }
 \description{
 Plots the retained (post burn-in, thinned) draws of selected parameters, one
@@ -53,4 +53,9 @@ identified), chosen by \code{effects};
 
 Individual loadings or gene effects are not traced because they are not
 identified (see \code{\link[=align_factors]{align_factors()}}).
+
+For multi-chain fits (\code{n_chains} in \code{\link[=fmgpt]{fmgpt()}}) every panel shows one line
+per chain, in the colours of the package's categorical palette (chain 1
+blue, chain 2 orange, chain 3 green, ...), against the draw number within
+the chain. See \code{\link[=convergence]{convergence()}} for numerical diagnostics.
 }

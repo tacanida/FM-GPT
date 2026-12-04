@@ -401,7 +401,7 @@ to the truth is the subject of vignette 5.
 
 | Question | Where to look | What a good answer looks like |
 |---|---|---|
-| Did the chain converge? | `plot_trace()`, running PIPs, 2–3 chains (vignette 2) | flat running PIPs; PIPs and $B\Lambda^\top$ agree across chains |
+| Did the chain converge? | `plot_trace()`, running PIPs, `n_chains = 3` and `convergence()` (vignette 2) | flat running PIPs; no unstable genes; $\hat R \le 1.01$ for $B\Lambda^\top$ |
 | How many disease axes? | `plot_factors()`, `summary(fit)$factor_variance`, correlation heatmap, scree plot | a clear drop after a few eigen-directions |
 | What is each axis? | `align_factors()`, `plot_loadings()` | each axis loads on a clinically coherent set of codes |
 | Which genes are causal? | `pip()` pooled over loci, then `bfdr()` (vignette 3) | a few genes per locus, not the whole LD block |

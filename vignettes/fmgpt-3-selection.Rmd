@@ -261,8 +261,9 @@ genes in check:
 * **Pool loci and use the BFDR**, not a fixed PIP cut-off: a borderline gene
   is selected only if the selected set as a whole stays below the target
   FDR.
-* **Run more than one chain** for loci that matter, and report genes whose
-  PIPs agree between chains (vignette 2).
+* **Run more than one chain** (`n_chains`) for loci that matter, and report
+  genes whose PIPs agree between chains: `convergence()` flags genes whose
+  chain PIPs fall on both sides of the BFDR threshold (vignette 2).
 * **A sparser prior on the share of causal genes** (`pi1_beta`) when you
   expect about one causal gene per locus in large loci:
 

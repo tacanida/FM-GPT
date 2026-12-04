@@ -16,7 +16,8 @@ plot_running_pip(fit, genes = NULL, alpha = 0.1, main = "Running gene PIP")
 \item{main}{Plot title.}
 }
 \value{
-The \eqn{S \times p} matrix of running PIPs, invisibly.
+The \eqn{S \times p} matrix of running PIPs, invisibly; for
+multi-chain fits an array of draw within chain by gene by chain.
 }
 \description{
 Plots, for each gene, the PIP computed from the first \eqn{s} retained draws
@@ -25,4 +26,9 @@ has converged; curves still drifting suggest running the chain longer
 (see \code{\link[=fmgpt_extend]{fmgpt_extend()}}).
 Genes selected at BFDR level \code{alpha} (or those in \code{genes}) are coloured; up
 to eight genes get their own colour, the rest are grey.
+}
+\details{
+For multi-chain fits each chain gets its own running PIP curve (same colour
+for a gene, line type by chain), so chains that settle at different levels
+are visible; see also \code{\link[=convergence]{convergence()}}.
 }

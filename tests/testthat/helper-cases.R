@@ -31,6 +31,7 @@ ref_cases <- list(
 
 # Run every case with seed 2024; returns their draws.
 run_ref_cases <- function(sim = ref_case_data(), ...) {
+  force(sim)
   lapply(ref_cases, function(f) {
     set.seed(2024)
     suppressWarnings(f(sim, ...))$draws

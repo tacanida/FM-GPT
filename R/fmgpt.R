@@ -113,6 +113,17 @@
 #'   with factor scores lined up with the 0/1 outcome), from which the Gibbs
 #'   sampler rarely escapes.
 #' @param n_iter,burnin,thin Total iterations, burn-in and thinning interval.
+#' @param n_chains Number of independent chains. With `n_chains > 1` each
+#'   chain gets its own L'Ecuyer-CMRG random-number stream (derived from one
+#'   draw of the session's stream, so `set.seed()` makes the fit reproducible)
+#'   and its own random start; the draws are stacked and `draws$chain` says
+#'   which chain each draw came from. All summaries ([pip()],
+#'   [gene_trait_effects()], `summary()`) then pool the chains; check their
+#'   agreement with [convergence()]. `n_chains = 1` (default) uses the
+#'   session's stream directly, exactly as in earlier versions.
+#' @param cores Number of chains run at the same time (forked processes via
+#'   [parallel::mclapply()]; on Windows the chains run one after the other).
+#'   Results do not depend on `cores`.
 #' @param priors Hyperparameters, see [fmgpt_priors()].
 #' @param keep_data If `TRUE`, store the prepared data in the fit (`fit$data`),
 #'   so [fmgpt_extend()] needs no data arguments. Costs memory of the order of
@@ -134,7 +145,9 @@
 #'   Use [pip()], [fmgpt_loadings()], [gene_trait_effects()] and `summary()` to
 #'   summarise. The final sampler state is in `state` (including, in
 #'   `state$rng`, the random-number state at the end of the run), so the run
-#'   can be continued with [fmgpt_extend()].
+#'   can be continued with [fmgpt_extend()]. With several chains, `state` is a
+#'   list of per-chain states (class `fmgpt_states`), `draws$chain` gives the
+#'   chain of each draw, and `settings$n_chains` the number of chains.
 #'
 #' @references Canida T, Ye Z, et al. (2026). FM-GPT: Bayesian fine mapping for
 #'   phenome-wide transcriptome-wide association studies. PLoS Genetics 22(9):
@@ -165,6 +178,7 @@ fmgpt <- function(Y, response_types, X_hat = NULL,
                   truncation = c("standardized", "raw"), min_loadings = 2L,
                   add_init = c("zero", "prior"),
                   n_iter = 5000, burnin = floor(n_iter / 2), thin = 1,
+                  n_chains = 1L, cores = 1L,
                   priors = fmgpt_priors(), keep_data = FALSE, verbose = FALSE) {
   call <- match.call()
   covariate_level <- match.arg(covariate_level)
@@ -174,6 +188,8 @@ fmgpt <- function(Y, response_types, X_hat = NULL,
   check_truncation(epsilon, truncation, min_loadings)
   if (!inherits(priors, "fmgpt_priors")) stop("`priors` must come from fmgpt_priors().", call. = FALSE)
   check_iterations(n_iter, burnin, thin)
+  n_chains <- check_count(n_chains, "n_chains")
+  cores <- check_count(cores, "cores")
   dat <- prepare_data(Y, response_types, X_hat, Z_ref, X_ref, Z_gwas, snp_gene,
                       covariates, covariate_level, count_overdispersion, pg_sampler)
   q <- dat$q
@@ -191,14 +207,33 @@ fmgpt <- function(Y, response_types, X_hat = NULL,
                    m_max = m_max, pg_sampler = pg_sampler, m_fixed = m_fixed, priors = priors,
                    count_overdispersion = isTRUE(count_overdispersion))
   t0 <- proc.time()[["elapsed"]]
-  st <- init_state(dat, priors, as.integer(m_init))
   keep <- seq(burnin + 1, n_iter, by = thin)
-  run <- run_sampler(st, dat, settings, t_range = c(1L, n_iter), keep = keep, verbose = verbose,
-                     t0 = t0)
-  check_separation(run$store$communality, dat)
+  if (n_chains == 1L) {
+    # One chain uses the session's random-number stream directly, as before 0.5.0.
+    st <- init_state(dat, priors, as.integer(m_init))
+    run <- run_sampler(st, dat, settings, t_range = c(1L, n_iter), keep = keep,
+                       verbose = verbose, t0 = t0)
+    store <- run$store
+    state <- run$st
+  } else {
+    streams <- chain_streams(n_chains)
+    user_rng <- save_rng()
+    on.exit(restore_rng(user_rng), add = TRUE)
+    runs <- run_chains(n_chains, cores, function(ch) {
+      assign(".Random.seed", streams[[ch]], envir = globalenv())
+      st <- init_state(dat, priors, as.integer(m_init))
+      run_sampler(st, dat, settings, t_range = c(1L, n_iter), keep = keep,
+                  verbose = verbose, t0 = t0, label = sprintf("chain %d: ", ch))
+    })
+    comb <- combine_chains(runs, dat)
+    store <- comb$store
+    state <- comb$state
+  }
+  check_separation(store$communality, dat)
+  settings$n_chains <- n_chains
   settings$last_keep <- keep[length(keep)]
   settings$runtime <- proc.time()[["elapsed"]] - t0
-  fit <- finish_fit(run$store, run$st, dat, call, settings)
+  fit <- finish_fit(store, state, dat, call, settings)
   fit$data_fingerprint <- data_fingerprint(dat)
   if (isTRUE(keep_data)) fit$data <- dat
   fit
@@ -211,7 +246,7 @@ fmgpt <- function(Y, response_types, X_hat = NULL,
 # Returns the final state, with the RNG state at the end of the run in
 # st$rng, and the store of retained draws.
 run_sampler <- function(st, dat, settings, t_range, keep, verbose = FALSE,
-                        t0 = proc.time()[["elapsed"]]) {
+                        t0 = proc.time()[["elapsed"]], label = "") {
   st$rng <- NULL
   priors <- settings$priors
   store <- init_store(dat, length(keep), settings$m_max)
@@ -232,14 +267,88 @@ run_sampler <- function(st, dat, settings, t_range, keep, verbose = FALSE,
                             settings$truncation, settings$min_loadings, settings$add_init)
       }
       if (verbose && t %% max(1L, n_total %/% 10L) == 0L) {
-        message(sprintf("iteration %d/%d  m = %d  (%.1fs)", t, n_total, ncol(st$Lambda),
+        message(sprintf("%siteration %d/%d  m = %d  (%.1fs)", label, t, n_total, ncol(st$Lambda),
                         proc.time()[["elapsed"]] - t0))
       }
     }
   }
-  st$rng <- list(seed = get(".Random.seed", envir = globalenv()), kind = RNGkind())
+  st$rng <- save_rng()
   list(st = st, store = store)
 }
+
+save_rng <- function() list(seed = get(".Random.seed", envir = globalenv()), kind = RNGkind())
+
+check_count <- function(x, what) {
+  if (!is.numeric(x) || length(x) != 1L || is.na(x) || x < 1 || x != round(x)) {
+    stop("`", what, "` must be a positive integer.", call. = FALSE)
+  }
+  as.integer(x)
+}
+
+# One independent L'Ecuyer-CMRG stream per chain, seeded by one draw from the
+# session's random-number stream; the session's generator kind and state
+# (after that draw) are restored.
+chain_streams <- function(n_chains) {
+  seed <- sample.int(.Machine$integer.max, 1L)
+  user_rng <- save_rng()
+  on.exit(restore_rng(user_rng))
+  RNGkind("L'Ecuyer-CMRG")
+  set.seed(seed)
+  s <- get(".Random.seed", envir = globalenv())
+  out <- vector("list", n_chains)
+  for (ch in seq_len(n_chains)) {
+    out[[ch]] <- s
+    s <- parallel::nextRNGStream(s)
+  }
+  out
+}
+
+# Run fun(1), ..., fun(n_chains), on `cores` forked processes where possible.
+# Each chain sets its own random-number stream, so results do not depend on
+# `cores`.
+run_chains <- function(n_chains, cores, fun) {
+  cores <- min(cores, n_chains)
+  if (cores > 1L && .Platform$OS.type == "windows") {
+    message("cores > 1 needs forking, which Windows lacks: running the chains sequentially.")
+    cores <- 1L
+  }
+  if (cores == 1L) return(lapply(seq_len(n_chains), fun))
+  res <- parallel::mclapply(seq_len(n_chains), fun, mc.cores = cores, mc.set.seed = FALSE,
+                            mc.preschedule = FALSE)
+  bad <- vapply(res, function(r) inherits(r, "try-error") || is.null(r), TRUE)
+  if (any(bad)) {
+    msg <- if (inherits(res[[which(bad)[1]]], "try-error")) {
+      conditionMessage(attr(res[[which(bad)[1]]], "condition"))
+    } else {
+      "a worker process failed"
+    }
+    stop("Chain ", which(bad)[1], " failed: ", msg, call. = FALSE)
+  }
+  res
+}
+
+# Stack the draws of several chains (draws$chain gives each draw's chain) and
+# collect the final states.
+combine_chains <- function(runs, dat) {
+  stores <- lapply(runs, function(r) name_store(r$store, dat))
+  store <- Reduce(bind_draws, stores)
+  store$chain <- rep(seq_along(stores), vapply(stores, function(x) length(x$m), 1L))
+  list(store = store, state = structure(lapply(runs, `[[`, "st"), class = "fmgpt_states"))
+}
+
+# Keep draws `idx` (along the first dimension) of every element of `draws`.
+subset_draws <- function(draws, idx) {
+  lapply(draws, function(x) {
+    if (is.null(x)) return(x)
+    switch(as.character(length(dim(x))),
+           "0" = x[idx], "1" = x[idx], "2" = x[idx, , drop = FALSE],
+           "3" = x[idx, , , drop = FALSE], stop("unexpected draws element"))
+  })
+}
+
+# Number of chains of a fit, and each draw's chain.
+n_chains_of <- function(fit) if (is.null(fit$draws$chain)) 1L else max(fit$draws$chain)
+chain_of <- function(fit) fit$draws$chain %||% rep(1L, length(fit$draws$m))
 
 #' Continue an FM-GPT run
 #'
@@ -315,6 +424,7 @@ fmgpt_extend <- function(fit, n_iter, Y = NULL, X_hat = NULL, Z_ref = NULL, X_re
   runs <- extend_chains(fit, dat, set, c(n_old + 1L, n_new), keep, rng, cores, verbose, t0)
   new_store <- name_store(runs$store, dat)
   store <- if (discard_old) new_store else bind_draws(fit$draws, new_store)
+  if (!is.null(store$chain)) store <- subset_draws(store, order(store$chain))
   set$n_iter <- n_new
   set$last_keep <- keep[length(keep)]
   if (discard_old) set$burnin <- n_old
@@ -328,12 +438,32 @@ fmgpt_extend <- function(fit, n_iter, Y = NULL, X_hat = NULL, Z_ref = NULL, X_re
   out
 }
 
-# Single-chain extension (multi-chain fits are handled in extend_chains()).
+# Run every chain of a fit over t_range, from its final state.
 extend_chains <- function(fit, dat, set, t_range, keep, rng, cores, verbose, t0) {
-  st <- fit$state
-  if (rng == "continue") restore_rng(st$rng)
-  run <- run_sampler(st, dat, set, t_range = t_range, keep = keep, verbose = verbose, t0 = t0)
-  list(state = run$st, store = run$store)
+  if (!inherits(fit$state, "fmgpt_states")) {
+    st <- fit$state
+    if (rng == "continue") restore_rng(st$rng)
+    run <- run_sampler(st, dat, set, t_range = t_range, keep = keep, verbose = verbose, t0 = t0)
+    return(list(state = run$st, store = run$store))
+  }
+  states <- fit$state
+  n_chains <- length(states)
+  if (rng == "continue") {
+    for (st in states) if (is.null(st$rng)) restore_rng(NULL)
+    streams <- lapply(states, function(st) st$rng)
+  } else {
+    streams <- lapply(chain_streams(n_chains), function(s) list(seed = s, kind = NULL))
+  }
+  user_rng <- save_rng()
+  on.exit(restore_rng(user_rng), add = TRUE)
+  runs <- run_chains(n_chains, check_count(cores, "cores"), function(ch) {
+    if (is.null(streams[[ch]]$kind)) RNGkind("L'Ecuyer-CMRG") else do.call(RNGkind, as.list(streams[[ch]]$kind))
+    assign(".Random.seed", streams[[ch]]$seed, envir = globalenv())
+    run_sampler(states[[ch]], dat, set, t_range = t_range, keep = keep, verbose = verbose,
+                t0 = t0, label = sprintf("chain %d: ", ch))
+  })
+  comb <- combine_chains(runs, dat)
+  list(state = comb$state, store = comb$store)
 }
 
 restore_rng <- function(rng) {

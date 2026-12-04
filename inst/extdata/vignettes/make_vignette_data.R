@@ -6,7 +6,7 @@
 #   fit_A.rds ...     the FM-GPT fits of loci A-D (default settings, plug-in
 #   fit_D.rds         GReX), thinned to 1000 draws and trimmed to the factor
 #                     columns the chain used; the sampler state is dropped
-#   summaries.rds     compact summaries of every other fit (extra chains,
+#   summaries.rds     compact summaries of every other fit (three chains,
 #                     GReX modes, truncation rules, fixed m, covariates,
 #                     Polya-Gamma sampler, priors)
 #   replicates.rds    the replicate study: per-dataset PIPs, TWAS p-values,
@@ -120,7 +120,7 @@ names(trunc_jobs) <- paste0("trunc_", rep(names(trunc_grid), each = 2), "_chain"
 fits <- run_jobs(setNames(lapply(loci, fit_locus), paste0("main_", loci)))
 names(fits) <- loci
 sfits <- run_jobs(c(
-  list(chain2_C = fit_locus("C", seed = 2), chain3_C = fit_locus("C", seed = 3)),
+  list(chains_C = fit_locus("C", n_chains = 3)),
   setNames(lapply(loci, fit_joint), paste0("joint_", loci)),
   setNames(lapply(loci, fit_two_stage), paste0("twostage_", loci)),
   setNames(lapply(loci, function(L) fit_locus(L, X = ehr$truth$grex_gwas)), paste0("oracle_", loci)),
@@ -198,6 +198,14 @@ fit_summary <- function(f) {
                                     function(x) max(abs(x), na.rm = TRUE)),
        r = colMeans(f$draws$r[, cnt, drop = FALSE]),
        separation_warning = isTRUE(f$separation_warning),
+       chains = if (isTRUE(f$settings$n_chains > 1)) list(
+         convergence = convergence(f),
+         gene_trait = lapply(split(seq_along(f$draws$m), f$draws$chain), function(i) {
+           g <- f
+           g$draws <- FMGPT:::subset_draws(f$draws, i)
+           g$draws$chain <- NULL
+           gene_trait_effects(g)$mean
+         })),
        X_hat = if (!is.null(f$X_hat)) list(
          sd = apply(f$X_hat, 2, sd),
          cor_true = diag(cor(f$X_hat, ehr$truth$grex_gwas[, colnames(f$X_hat)])),

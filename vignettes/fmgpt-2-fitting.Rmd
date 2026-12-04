@@ -145,8 +145,9 @@ Three checks before interpreting a fit:
    Individual loadings are not identified (the factors can rotate), so they
    are not traced. Running PIPs that have flattened mean that gene selection
    has converged.
-2. **Several chains.** Refit with different seeds. PIPs and $B\Lambda^\top$
-   should agree between chains; individual loadings need not.
+2. **Several chains.** Fit several chains at once with `n_chains`, then
+   compare them with `convergence()`. PIPs and $B\Lambda^\top$ should agree
+   between chains; individual loadings need not.
 3. **Warnings.** `fmgpt()` warns when a binary trait's latent communality
    exceeds 0.9 in many draws, a sign of quasi-separation (see
    [the number of factors](#truncation)).
@@ -155,19 +156,54 @@ Three checks before interpreting a fit:
 plot_trace(fits$C)
 ```
 
-```{r chains}
-chains <- list(chain1 = fits$C, chain2 = smry$chain2_C, chain3 = smry$chain3_C)
-pip_chains <- sapply(chains, function(s) if (inherits(s, "fmgpt")) pip(s) else s$pip)
-gte_chains <- sapply(chains, function(s)
-  (if (inherits(s, "fmgpt")) gene_trait_effects(s) else s$gene_trait)$mean["C2", ])
-tab(pip_chains, caption = "Locus C: gene PIPs in three chains (seeds 1, 2, 3)")
-tab(gte_chains, digits = 2, caption = "Locus C: effect of C2 on each phenotype ($B\\Lambda^\\top$) in three chains")
+## Several chains
+
+`n_chains` runs independent chains from different random starts and stacks
+their draws; `cores` runs them in parallel (forked processes, so one at a time
+on Windows). Each chain has its own random-number stream derived from the
+session's, so `set.seed()` makes the whole fit reproducible and the result does
+not depend on `cores`. Every summary (`pip()`, `gene_trait_effects()`,
+`summary()`, the plots) pools the chains, and `plot_trace()` and
+`plot_running_pip()` draw one line per chain.
+
+```{r chains-call, eval = FALSE}
+fit3 <- fmgpt(Y, types, X_hat = X_en[, genes_of_locus], covariates = covariates,
+              n_iter = 3000, burnin = 1000, n_chains = 3, cores = 3)
+convergence(fit3)
 ```
 
-The three chains agree: their PIPs differ by at most
-`r r2(max(apply(pip_chains, 1, function(x) diff(range(x)))))`, and C2's
-effects on the phenotypes by at most
-`r r2(max(apply(gte_chains, 1, function(x) diff(range(x)))))`.
+`convergence()` reports, for each gene, the PIP in each chain, the range
+between chains, a Monte Carlo standard error and an `unstable` flag. A gene
+is unstable when its chain PIPs fall on both sides of the pooled BFDR
+threshold, so its selection depends on the chain. It also reports the
+rank-normalized split $\hat R$ and bulk effective sample size (Vehtari et
+al., 2021) of quantities that do not depend on the labels of the factors:
+every entry of $B\Lambda^\top$, the communalities, $\mu$, $\tau^2$, $r$, $s^2$,
+$\pi^{(\beta)}_1$, $\pi^{(\beta)}_2$ and $m$. Loadings are left out because
+the factors can switch labels and rotate between chains. For locus C:
+
+```{r chains}
+cv <- smry$chains_C$chains$convergence
+cv
+gte_chains <- sapply(smry$chains_C$chains$gene_trait, function(g) g["C2", ])
+colnames(gte_chains) <- paste0("chain", seq_len(ncol(gte_chains)))
+tab(gte_chains, digits = 2, caption = "Locus C: effect of C2 on each phenotype ($B\\Lambda^\\top$) in three chains")
+worst <- cv$parameters[which.max(cv$parameters$rhat), ]
+```
+
+The three chains agree on selection: their PIPs differ by at most
+`r r2(max(cv$genes$range))` and no gene is unstable. The posterior means of
+C2's effects on the phenotypes differ by at most
+`r r3(max(apply(gte_chains, 1, function(x) diff(range(x)))))` between chains.
+The effects of C5 mix more slowly: the largest $\hat R$ is
+`r r3(worst$rhat)` (`r worst$parameter`), with a bulk ESS of only
+`r round(worst$ess_bulk)` over `r sum(cv$n_draws)` draws. That is above
+the 1.01 that Vehtari et al. recommend. The selection is not in doubt, but for
+precise effect sizes of C5 the chains should run longer.
+
+`pip()` reads a list of fits as **regions**, not chains: `pip(list(fit_A, fit_B))`
+concatenates the PIPs of two loci. To combine chains, fit them together with
+`n_chains` (or continue a fit with `fmgpt_extend()`, which extends every chain).
 
 **Chain length.** `n_iter` defaults to 5000 with `burnin = n_iter / 2`.
 3000–5000 iterations with 1000–2000 burn-in suffice for loci like these;
