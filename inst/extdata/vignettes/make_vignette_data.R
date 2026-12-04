@@ -4,8 +4,9 @@
 #   ehr_example.rds   the simulated EHR + TWAS study (see ehr_example.R): phenotypes, covariates,
 #                     elastic-net GReX, univariate TWAS p-values and the truth
 #   fit_A.rds ...     the FM-GPT fits of loci A-D (default settings, plug-in
-#   fit_D.rds         GReX), thinned to 1000 draws and trimmed to the factor
-#                     columns the chain used; the sampler state is dropped
+#   fit_D.rds         GReX, with posterior predictive checks), thinned to 1000
+#                     draws and trimmed to the factor columns the chain used;
+#                     the sampler state is dropped
 #   summaries.rds     compact summaries of every other fit (three chains, a
 #                     locus with two near-collinear genes,
 #                     GReX modes, truncation rules, fixed m, covariates,
@@ -128,7 +129,7 @@ fit_proxy_C <- function() {
   fmgpt(Y, types, X_hat = X, covariates = ehr$covariates, n_iter = n_iter, burnin = burnin)
 }
 
-fits <- run_jobs(setNames(lapply(loci, fit_locus), paste0("main_", loci)))
+fits <- run_jobs(setNames(lapply(loci, function(L) fit_locus(L, ppc = TRUE)), paste0("main_", loci)))
 names(fits) <- loci
 sfits <- run_jobs(c(
   list(chains_C = fit_locus("C", n_chains = 3), proxy_C = fit_proxy_C),

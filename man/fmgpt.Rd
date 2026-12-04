@@ -28,6 +28,9 @@ fmgpt(
   thin = 1,
   n_chains = 1L,
   cores = 1L,
+  ppc = FALSE,
+  ppc_every = 10L,
+  ppc_seed = NULL,
   priors = fmgpt_priors(),
   keep_data = FALSE,
   verbose = FALSE
@@ -126,6 +129,19 @@ session's stream directly, exactly as in earlier versions.}
 \code{\link[parallel:mclapply]{parallel::mclapply()}}; on Windows the chains run one after the other).
 Results do not depend on \code{cores}.}
 
+\item{ppc}{If \code{TRUE}, run posterior predictive checks during sampling: at
+every \code{ppc_every}-th retained draw, replicate data sets are simulated and
+summarised (see \code{\link[=ppc]{ppc()}} and \code{\link[=plot_ppc]{plot_ppc()}}). The replicates use their own
+random-number stream, so the posterior draws are exactly those of
+\code{ppc = FALSE}.}
+
+\item{ppc_every}{Interval, in retained draws, between posterior predictive
+replicates.}
+
+\item{ppc_seed}{Optional seed of the posterior predictive stream (chain \code{c}
+uses \code{ppc_seed + c - 1}). By default it is drawn from the session's
+stream, whose state is then put back, so \code{set.seed()} fixes it too.}
+
 \item{priors}{Hyperparameters, see \code{\link[=fmgpt_priors]{fmgpt_priors()}}.}
 
 \item{keep_data}{If \code{TRUE}, store the prepared data in the fit (\code{fit$data}),
@@ -155,6 +171,9 @@ The final sampler state is in \code{state} (including, in
 can be continued with \code{\link[=fmgpt_extend]{fmgpt_extend()}}. With several chains, \code{state} is a
 list of per-chain states (class \code{fmgpt_states}), \code{draws$chain} gives the
 chain of each draw, and \code{settings$n_chains} the number of chains.
+With \code{ppc = TRUE}, \code{ppc} holds the posterior predictive statistics (use
+\code{\link[=ppc]{ppc()}}). \code{scaling} holds the centring and scaling of the inputs, used by
+\code{\link[=predict.fmgpt]{predict.fmgpt()}}.
 }
 \description{
 Fits the FM-GPT model of Canida et al. (2026) to one genomic region by Gibbs

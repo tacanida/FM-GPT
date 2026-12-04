@@ -1,5 +1,10 @@
 # FMGPT 0.5.0
 
+Default fits are unchanged: with the same seed and data, `fmgpt()` gives
+exactly the posterior draws of 0.4.0, and none of the new options below
+(`ppc = TRUE`, `keep_data = TRUE`, extending a run) changes them. A test
+compares the draws with ones saved from 0.4.0.
+
 ## New features
 
 * `fmgpt_extend()` continues a run from its final state and appends the new
@@ -41,6 +46,30 @@
   `fit$grex_cor`; `summary()` lists the credible sets and `plot_pip(sets =
   TRUE)` colours the bars by set. Vignette 3 has a new section on credible
   sets.
+* Posterior predictive checks: `fmgpt(ppc = TRUE)` simulates replicate data
+  sets at every `ppc_every`-th retained draw, both given the current factor
+  scores (*conditional*: checks the observation model, i.e. residual variance,
+  prevalence, negative binomial dispersion and zeros) and with new factor
+  scores (*marginal*: checks the factor structure, e.g. the correlations
+  between phenotypes). The replicates use their own random-number stream, so
+  the posterior draws are exactly those of `ppc = FALSE`; `fmgpt_extend()`
+  and multi-chain fits carry the checks on. `ppc()` gives posterior predictive
+  p-values per trait and statistic (mean, variance, skewness, extremes,
+  variance-to-mean ratio, share of zeros) and for every trait correlation.
+  `plot_ppc()` is the graphical check: the observed distribution of each trait
+  against the replicated distributions, histograms of replicated statistics
+  with the observed value, observed against replicated trait correlations, and
+  an overview of all p-values. `summary()` counts the extreme p-values.
+* `predict()` method for fits: aligned latent factors (`type = "factor"`),
+  linear predictors (`"link"`) or expected phenotypes (`"response"`: original
+  units for continuous traits, probabilities for binary traits averaged over
+  the factor residual by Gauss-Hermite quadrature, expected counts) for new
+  GReX (plug-in) or genotypes (joint mode) and covariates, with credible
+  intervals. Fits store the centring and scaling of their inputs
+  (`fit$scaling`) for this.
+* Vignette 2 has a new section on posterior predictive checks and vignette 4
+  one on predicted risks with `predict()`; the main vignette fits are made
+  with `ppc = TRUE`.
 * `parallel` (part of R) is now imported.
 
 # FMGPT 0.4.0

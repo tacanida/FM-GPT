@@ -830,15 +830,16 @@ plot_paths <- function(fit, genes = NULL, alpha = 0.1, traits = NULL, hide_nonsi
 #' @param type One of `"trace"` ([plot_trace()]), `"pip"` ([plot_pip()]),
 #'   `"running_pip"` ([plot_running_pip()]), `"factors"` ([plot_factors()]),
 #'   `"effects"` ([plot_effects()]), `"loadings"` ([plot_loadings()]) or
-#'   `"paths"` ([plot_paths()]).
+#'   `"paths"` ([plot_paths()]) or `"ppc"` ([plot_ppc()], for fits with
+#'   `ppc = TRUE`).
 #' @param ... Passed to the chosen function.
 #' @return The value of the chosen function, invisibly.
 #' @export
 plot.fmgpt <- function(x, type = c("paths", "pip", "trace", "running_pip", "factors", "effects",
-                                   "loadings"), ...) {
+                                   "loadings", "ppc"), ...) {
   type <- match.arg(type)
   f <- switch(type, trace = plot_trace, pip = plot_pip, running_pip = plot_running_pip,
               factors = plot_factors, effects = plot_effects, loadings = plot_loadings,
-              paths = plot_paths)
+              paths = plot_paths, ppc = plot_ppc)
   invisible(f(x, ...))
 }

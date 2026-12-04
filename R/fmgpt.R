@@ -124,6 +124,16 @@
 #' @param cores Number of chains run at the same time (forked processes via
 #'   [parallel::mclapply()]; on Windows the chains run one after the other).
 #'   Results do not depend on `cores`.
+#' @param ppc If `TRUE`, run posterior predictive checks during sampling: at
+#'   every `ppc_every`-th retained draw, replicate data sets are simulated and
+#'   summarised (see [ppc()] and [plot_ppc()]). The replicates use their own
+#'   random-number stream, so the posterior draws are exactly those of
+#'   `ppc = FALSE`.
+#' @param ppc_every Interval, in retained draws, between posterior predictive
+#'   replicates.
+#' @param ppc_seed Optional seed of the posterior predictive stream (chain `c`
+#'   uses `ppc_seed + c - 1`). By default it is drawn from the session's
+#'   stream, whose state is then put back, so `set.seed()` fixes it too.
 #' @param priors Hyperparameters, see [fmgpt_priors()].
 #' @param keep_data If `TRUE`, store the prepared data in the fit (`fit$data`),
 #'   so [fmgpt_extend()] needs no data arguments. Costs memory of the order of
@@ -150,6 +160,9 @@
 #'   can be continued with [fmgpt_extend()]. With several chains, `state` is a
 #'   list of per-chain states (class `fmgpt_states`), `draws$chain` gives the
 #'   chain of each draw, and `settings$n_chains` the number of chains.
+#'   With `ppc = TRUE`, `ppc` holds the posterior predictive statistics (use
+#'   [ppc()]). `scaling` holds the centring and scaling of the inputs, used by
+#'   [predict.fmgpt()].
 #'
 #' @references Canida T, Ye Z, et al. (2026). FM-GPT: Bayesian fine mapping for
 #'   phenome-wide transcriptome-wide association studies. PLoS Genetics 22(9):
@@ -180,7 +193,7 @@ fmgpt <- function(Y, response_types, X_hat = NULL,
                   truncation = c("standardized", "raw"), min_loadings = 2L,
                   add_init = c("zero", "prior"),
                   n_iter = 5000, burnin = floor(n_iter / 2), thin = 1,
-                  n_chains = 1L, cores = 1L,
+                  n_chains = 1L, cores = 1L, ppc = FALSE, ppc_every = 10L, ppc_seed = NULL,
                   priors = fmgpt_priors(), keep_data = FALSE, verbose = FALSE) {
   call <- match.call()
   covariate_level <- match.arg(covariate_level)
@@ -192,6 +205,8 @@ fmgpt <- function(Y, response_types, X_hat = NULL,
   check_iterations(n_iter, burnin, thin)
   n_chains <- check_count(n_chains, "n_chains")
   cores <- check_count(cores, "cores")
+  ppc_every <- check_count(ppc_every, "ppc_every")
+  if (!is.null(ppc_seed)) ppc_seed <- check_count(ppc_seed, "ppc_seed")
   dat <- prepare_data(Y, response_types, X_hat, Z_ref, X_ref, Z_gwas, snp_gene,
                       covariates, covariate_level, count_overdispersion, pg_sampler)
   q <- dat$q
@@ -207,35 +222,42 @@ fmgpt <- function(Y, response_types, X_hat = NULL,
   settings <- list(n_iter = n_iter, burnin = burnin, thin = thin, epsilon = epsilon,
                    truncation = truncation, min_loadings = min_loadings, add_init = add_init,
                    m_max = m_max, pg_sampler = pg_sampler, m_fixed = m_fixed, priors = priors,
-                   count_overdispersion = isTRUE(count_overdispersion))
+                   count_overdispersion = isTRUE(count_overdispersion), ppc = isTRUE(ppc),
+                   ppc_every = ppc_every)
   t0 <- proc.time()[["elapsed"]]
   keep <- seq(burnin + 1, n_iter, by = thin)
   if (n_chains == 1L) {
     # One chain uses the session's random-number stream directly, as before 0.5.0.
+    ppc_rng <- if (settings$ppc) init_ppc_rng(ppc_seed)
     st <- init_state(dat, priors, as.integer(m_init))
+    st$ppc_rng <- ppc_rng
     run <- run_sampler(st, dat, settings, t_range = c(1L, n_iter), keep = keep,
                        verbose = verbose, t0 = t0)
     store <- run$store
     state <- run$st
+    ppc_store <- run$ppc
   } else {
     streams <- chain_streams(n_chains)
     user_rng <- save_rng()
     on.exit(restore_rng(user_rng), add = TRUE)
     runs <- run_chains(n_chains, cores, function(ch) {
       assign(".Random.seed", streams[[ch]], envir = globalenv())
+      ppc_rng <- if (settings$ppc) init_ppc_rng(if (!is.null(ppc_seed)) ppc_seed + ch - 1L)
       st <- init_state(dat, priors, as.integer(m_init))
+      st$ppc_rng <- ppc_rng
       run_sampler(st, dat, settings, t_range = c(1L, n_iter), keep = keep,
                   verbose = verbose, t0 = t0, label = sprintf("chain %d: ", ch))
     })
     comb <- combine_chains(runs, dat)
     store <- comb$store
     state <- comb$state
+    ppc_store <- comb$ppc
   }
   check_separation(store$communality, dat)
   settings$n_chains <- n_chains
   settings$last_keep <- keep[length(keep)]
   settings$runtime <- proc.time()[["elapsed"]] - t0
-  fit <- finish_fit(store, state, dat, call, settings)
+  fit <- finish_fit(store, state, dat, call, settings, ppc_store)
   fit$data_fingerprint <- data_fingerprint(dat)
   if (isTRUE(keep_data)) fit$data <- dat
   fit
@@ -248,10 +270,20 @@ fmgpt <- function(Y, response_types, X_hat = NULL,
 # Returns the final state, with the RNG state at the end of the run in
 # st$rng, and the store of retained draws.
 run_sampler <- function(st, dat, settings, t_range, keep, verbose = FALSE,
-                        t0 = proc.time()[["elapsed"]], label = "") {
+                        t0 = proc.time()[["elapsed"]], label = "", s_offset = 0L) {
   st$rng <- NULL
   priors <- settings$priors
   store <- init_store(dat, length(keep), settings$m_max)
+  # Posterior predictive replicates at every ppc_every-th retained draw
+  # (counting from the start of the run, so an extension keeps the schedule),
+  # simulated from their own random-number stream st$ppc_rng.
+  do_ppc <- isTRUE(settings$ppc)
+  if (do_ppc) {
+    spec <- ppc_spec(dat)
+    ppc_at <- (s_offset + seq_along(keep)) %% settings$ppc_every == 0L
+    ppc <- init_ppc_store(spec, sum(ppc_at))
+    i_ppc <- 0L
+  }
   n_total <- t_range[2]
   s <- 0L
   if (t_range[2] >= t_range[1]) {
@@ -262,6 +294,12 @@ run_sampler <- function(st, dat, settings, t_range, keep, verbose = FALSE,
       if (s < length(keep) && t == keep[s + 1L]) {
         s <- s + 1L
         store <- store_draw(store, s, st, dat)
+        if (do_ppc && ppc_at[s]) {
+          i_ppc <- i_ppc + 1L
+          res <- ppc_draw(st, dat, spec)
+          st$ppc_rng <- res$rng
+          ppc <- store_ppc(ppc, i_ppc, res)
+        }
       }
       if (is.null(settings$m_fixed) && t > priors$adapt_start &&
           stats::runif(1) < exp(priors$adapt_alpha0 + priors$adapt_alpha1 * t)) {
@@ -275,7 +313,7 @@ run_sampler <- function(st, dat, settings, t_range, keep, verbose = FALSE,
     }
   }
   st$rng <- save_rng()
-  list(st = st, store = store)
+  list(st = st, store = store, ppc = if (do_ppc) ppc)
 }
 
 save_rng <- function() list(seed = get(".Random.seed", envir = globalenv()), kind = RNGkind())
@@ -335,7 +373,13 @@ combine_chains <- function(runs, dat) {
   stores <- lapply(runs, function(r) name_store(r$store, dat))
   store <- Reduce(bind_draws, stores)
   store$chain <- rep(seq_along(stores), vapply(stores, function(x) length(x$m), 1L))
-  list(store = store, state = structure(lapply(runs, `[[`, "st"), class = "fmgpt_states"))
+  ppc <- NULL
+  if (!is.null(runs[[1]]$ppc)) {
+    ppc <- Reduce(bind_draws, lapply(runs, `[[`, "ppc"))
+    ppc$chain <- rep(seq_along(runs), vapply(runs, function(r) nrow(r$ppc$cond_stats), 1L))
+  }
+  list(store = store, state = structure(lapply(runs, `[[`, "st"), class = "fmgpt_states"),
+       ppc = ppc)
 }
 
 # Keep draws `idx` (along the first dimension) of every element of `draws`.
@@ -423,16 +467,23 @@ fmgpt_extend <- function(fit, n_iter, Y = NULL, X_hat = NULL, Z_ref = NULL, X_re
   if (!length(keep)) stop("No draw would be retained: use a larger `n_iter` or smaller `thin`.", call. = FALSE)
   t0 <- proc.time()[["elapsed"]]
   set$thin <- thin
-  runs <- extend_chains(fit, dat, set, c(n_old + 1L, n_new), keep, rng, cores, verbose, t0)
+  s_offset <- length(fit$draws$m) %/% n_chains_of(fit)
+  runs <- extend_chains(fit, dat, set, c(n_old + 1L, n_new), keep, rng, cores, verbose, t0, s_offset)
   new_store <- name_store(runs$store, dat)
   store <- if (discard_old) new_store else bind_draws(fit$draws, new_store)
   if (!is.null(store$chain)) store <- subset_draws(store, order(store$chain))
+  ppc <- NULL
+  if (!is.null(runs$ppc)) {
+    old <- fit$ppc[intersect(names(fit$ppc), ppc_draw_names)]
+    ppc <- if (discard_old || is.null(fit$ppc)) runs$ppc else bind_draws(old, runs$ppc)
+    if (!is.null(ppc$chain)) ppc <- subset_draws(ppc, order(ppc$chain))
+  }
   set$n_iter <- n_new
   set$last_keep <- keep[length(keep)]
   if (discard_old) set$burnin <- n_old
   set$runtime <- set$runtime + proc.time()[["elapsed"]] - t0
   check_separation(store$communality, dat)
-  out <- finish_fit(store, runs$state, dat, fit$call, set)
+  out <- finish_fit(store, runs$state, dat, fit$call, set, ppc)
   out$data_fingerprint <- fit$data_fingerprint
   if (!is.null(fit[["data"]])) out[["data"]] <- fit[["data"]]
   copy <- setdiff(names(fit), names(out))
@@ -441,12 +492,13 @@ fmgpt_extend <- function(fit, n_iter, Y = NULL, X_hat = NULL, Z_ref = NULL, X_re
 }
 
 # Run every chain of a fit over t_range, from its final state.
-extend_chains <- function(fit, dat, set, t_range, keep, rng, cores, verbose, t0) {
+extend_chains <- function(fit, dat, set, t_range, keep, rng, cores, verbose, t0, s_offset) {
   if (!inherits(fit$state, "fmgpt_states")) {
     st <- fit$state
     if (rng == "continue") restore_rng(st$rng)
-    run <- run_sampler(st, dat, set, t_range = t_range, keep = keep, verbose = verbose, t0 = t0)
-    return(list(state = run$st, store = run$store))
+    run <- run_sampler(st, dat, set, t_range = t_range, keep = keep, verbose = verbose, t0 = t0,
+                       s_offset = s_offset)
+    return(list(state = run$st, store = run$store, ppc = run$ppc))
   }
   states <- fit$state
   n_chains <- length(states)
@@ -462,10 +514,10 @@ extend_chains <- function(fit, dat, set, t_range, keep, rng, cores, verbose, t0)
     if (is.null(streams[[ch]]$kind)) RNGkind("L'Ecuyer-CMRG") else do.call(RNGkind, as.list(streams[[ch]]$kind))
     assign(".Random.seed", streams[[ch]]$seed, envir = globalenv())
     run_sampler(states[[ch]], dat, set, t_range = t_range, keep = keep, verbose = verbose,
-                t0 = t0, label = sprintf("chain %d: ", ch))
+                t0 = t0, label = sprintf("chain %d: ", ch), s_offset = s_offset)
   })
   comb <- combine_chains(runs, dat)
-  list(state = comb$state, store = comb$store)
+  list(state = comb$state, store = comb$store, ppc = comb$ppc)
 }
 
 restore_rng <- function(rng) {
@@ -827,7 +879,7 @@ name_store <- function(store, dat) {
   store
 }
 
-finish_fit <- function(store, st, dat, call, settings) {
+finish_fit <- function(store, st, dat, call, settings, ppc = NULL) {
   gnames <- dat$gene_names %||% paste0("gene", seq_len(dat$p))
   pnames <- dat$phen_names %||% paste0("y", seq_len(dat$q))
   store <- name_store(store, dat)
@@ -847,9 +899,23 @@ finish_fit <- function(store, st, dat, call, settings) {
     fit$X_hat <- dat$Z_gwas %*% gamma_matrix(g_mean, gx$snp_gene, gx$p)
     colnames(fit$X_hat) <- gnames
     fit$snp_order <- gx$snp_order
+    fit$snp_gene_sorted <- gx$snp_gene
   }
   fit$grex_cor <- grex_correlation(if (dat$mode == "joint") fit$X_hat else dat$X_hat, gnames)
+  fit$scaling <- data_scaling(dat)
+  if (!is.null(ppc)) fit$ppc <- finish_ppc(ppc, dat, settings)
   structure(fit, class = "fmgpt")
+}
+
+# Centring and scaling applied to the inputs, needed to standardize new data
+# in predict(): X_hat (plug-in), Z_gwas (joint, columns in sorted SNP order)
+# and covariates.
+data_scaling <- function(dat) {
+  sc <- function(M) list(center = attr(M, "scaled:center"), scale = attr(M, "scaled:scale"))
+  out <- list()
+  if (dat$mode == "plugin") out$X_hat <- sc(dat$X_hat) else out$Z_gwas <- sc(dat$Z_gwas)
+  if (dat$has_cov) out$covariates <- sc(dat$C)
+  out
 }
 
 # GReX correlation between genes (0 for a gene with constant GReX).

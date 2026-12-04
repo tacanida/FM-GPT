@@ -397,6 +397,43 @@ person-level effect. Report conditional odds ratios as
 comparing with marginal TWAS estimates. How close these estimates are
 to the truth is the subject of vignette 5.
 
+## Predicted risks with `predict()`
+
+`predict()` turns a fit into predictions for given GReX and covariates.
+`type = "response"` gives the expected phenotype, averaged over the factor
+residual $\epsilon_i$: a probability for binary traits (computed by
+quadrature, not the approximation above), an expected count, or a value in
+original units. `type = "link"` gives $\theta$ at $E[F]$, and
+`type = "factor"` the aligned factors. New GReX are standardized with the
+means and standard deviations of the training data, and covariates left out
+are set to their training means. Here are two hypothetical people at locus A
+whose GReX of A3 is 1 SD below and 1 SD above the mean, with every other
+gene at its mean:
+
+```{r predict}
+gA <- fits$A$gene_names
+x0 <- colMeans(ehr$X_en[, gA])
+sd3 <- sd(ehr$X_en[, "A3"])
+newx <- rbind(`A3 -1 SD` = replace(x0, "A3", x0[["A3"]] - sd3),
+              `A3 +1 SD` = replace(x0, "A3", x0[["A3"]] + sd3))
+pr <- predict(fits$A, newdata_X_hat = newx, type = "response")
+odds <- function(p) p / (1 - p)
+pa_or <- sqrt(odds(pr$mean[2, bin_traits]) / odds(pr$mean[1, bin_traits]))  # per SD
+tab(data.frame(`P(trait), A3 -1 SD` = pr$mean[1, bin_traits],
+               `P(trait), A3 +1 SD` = pr$mean[2, bin_traits],
+               `population-averaged OR per SD` = pa_or,
+               `approximation above` = exp(eff["A3", bin_traits] * atten),
+               row.names = bin_traits, check.names = FALSE),
+    caption = "Locus A: predicted prevalence at low and high GReX of A3 (posterior means)")
+```
+
+The odds ratio between the two predicted prevalences, taken per SD, is the
+population-averaged odds ratio. It agrees with the approximation of the
+previous section to within
+`r r2(max(abs(log(pa_or) - eff["A3", bin_traits] * atten)))` on the log
+scale. `pr$lower` and `pr$upper` hold 95% credible intervals for each
+prediction.
+
 # A checklist for a real EHR study
 
 | Question | Where to look | What a good answer looks like |
@@ -408,6 +445,7 @@ to the truth is the subject of vignette 5.
 | Which conditions does a gene affect? | `gene_trait_effects()`, `plot_effects()`, `plot_paths()` | effects consistent with the axes the gene acts on |
 | Is a gene pleiotropic? | `plot_paths()`; signs of $B\Lambda^\top$ | effects on several axes, possibly in opposite directions |
 | Any binary trait unstable? | warnings; `fit$draws$communality` | binary communalities well below 0.9 |
+| Does the model fit the data? | `fmgpt(ppc = TRUE)`, `ppc()`, `plot_ppc()` (vignette 2) | no extreme p-values; replicated distributions and trait correlations cover the observed ones |
 
 **Reporting.** Report the selected genes with their PIPs, the number of axes
 and their loadings, and the gene → phenotype effects as odds or rate ratios

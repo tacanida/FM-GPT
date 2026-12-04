@@ -162,7 +162,9 @@ print.fmgpt <- function(x, ...) {
 #'   selection and the credible set of each gene, if any;
 #'   for multi-chain fits also the range of the chain PIPs and the
 #'   `unstable` flag of [convergence()]), `credible_sets` (see
-#'   [credible_sets()]; `NULL` for fits made before 0.5.0), `n_chains`, the
+#'   [credible_sets()]; `NULL` for fits made before 0.5.0), `ppc` (counts of
+#'   extreme posterior predictive p-values, for fits with `ppc = TRUE`; see
+#'   [ppc()]), `n_chains`, the
 #'   posterior distribution of the truncation level \eqn{m},
 #'   and `factor_variance`, the eigenvalue shares of the posterior mean of
 #'   \eqn{\Lambda\Lambda^\top}. The truncation level can exceed the number of
@@ -193,6 +195,11 @@ summary.fmgpt <- function(object, alpha = 0.1, coverage = 0.95, min_purity = 0.5
               m = table(object$draws$m), factor_variance = factor_variance(object),
               mode = object$mode, runtime = object$settings$runtime)
   if (object$mode == "joint") out$pip_snp <- object$pip_snp
+  if (!is.null(object$ppc) && nrow(object$ppc$cond_stats)) {
+    pc <- ppc(object)
+    out$ppc <- c(extreme = sum(pc$statistics$extreme), statistics = nrow(pc$statistics),
+                 extreme_correlations = sum(pc$correlation$extreme), correlations = nrow(pc$correlation))
+  }
   structure(out, class = "summary.fmgpt")
 }
 
@@ -210,6 +217,11 @@ print.summary.fmgpt <- function(x, ...) {
   if (!is.null(x$credible_sets)) {
     cat("\n")
     print(x$credible_sets)
+  }
+  if (!is.null(x$ppc)) {
+    cat(sprintf("Posterior predictive checks: %d of %d statistics and %d of %d trait correlations extreme (see ppc())\n",
+                x$ppc[["extreme"]], x$ppc[["statistics"]], x$ppc[["extreme_correlations"]],
+                x$ppc[["correlations"]]))
   }
   if (isTRUE(x$n_chains > 1)) {
     nu <- sum(x$genes$unstable)

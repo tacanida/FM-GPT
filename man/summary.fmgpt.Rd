@@ -22,7 +22,9 @@ An object of class \code{summary.fmgpt} with a gene table (PIP, BFDR
 selection and the credible set of each gene, if any;
 for multi-chain fits also the range of the chain PIPs and the
 \code{unstable} flag of \code{\link[=convergence]{convergence()}}), \code{credible_sets} (see
-\code{\link[=credible_sets]{credible_sets()}}; \code{NULL} for fits made before 0.5.0), \code{n_chains}, the
+\code{\link[=credible_sets]{credible_sets()}}; \code{NULL} for fits made before 0.5.0), \code{ppc} (counts of
+extreme posterior predictive p-values, for fits with \code{ppc = TRUE}; see
+\code{\link[=ppc]{ppc()}}), \code{n_chains}, the
 posterior distribution of the truncation level \eqn{m},
 and \code{factor_variance}, the eigenvalue shares of the posterior mean of
 \eqn{\Lambda\Lambda^\top}. The truncation level can exceed the number of
