@@ -164,9 +164,27 @@ update_factor_block <- function(st, dat, pr) {
   E <- factor_response(st, dat)
   st$F_mat <- update_F_cpp(E, st$psi, st$Lambda, factor_prior_mean(st, dat), diag(ncol(st$Lambda)),
                            dat$idx_cont - 1L, dat$idx_disc - 1L)
-  st$Lambda <- update_Lambda_cpp(E, st$psi, st$F_mat, st$phi, cumprod(st$vartheta),
-                                 dat$const_psi)
+  if (is_spike_slab(st)) {
+    res <- update_Lambda_ss_cpp(E, st$psi, st$F_mat, st$phi, cumprod(st$vartheta), st$rho,
+                                st$Z_Lambda, st$Lambdatilde, dat$const_psi)
+    st$Lambda <- res$Lambda
+    st$Lambdatilde <- res$Lambdatilde
+    st$Z_Lambda <- res$Z
+    st <- update_rho(st, dat, pr)
+  } else {
+    st$Lambda <- update_Lambda_cpp(E, st$psi, st$F_mat, st$phi, cumprod(st$vartheta),
+                                   dat$const_psi)
+  }
   st <- update_mgp(st, dat, pr)
+  st
+}
+
+# Spike-and-slab: per-factor inclusion probabilities
+# rho_l | Z ~ Beta(a_rho + n_l, b_rho + q - n_l), n_l = sum_k z_kl.
+update_rho <- function(st, dat, pr) {
+  n_on <- colSums(st$Z_Lambda)
+  ab <- pr$rho_beta %||% c(1, 1)
+  st$rho <- stats::rbeta(length(n_on), ab[1] + n_on, ab[2] + dat$q - n_on)
   st
 }
 
@@ -178,10 +196,12 @@ nu_rows <- function(dat, pr) {
   nu
 }
 
+# Under spike-and-slab the MGP is the prior of the slab values lambdatilde
+# (which exist for every k, l), so the same updates apply to them.
 update_mgp <- function(st, dat, pr) {
   q <- dat$q
   m <- ncol(st$Lambda)
-  L2 <- st$Lambda^2
+  L2 <- if (is_spike_slab(st)) st$Lambdatilde^2 else st$Lambda^2
   eta <- cumprod(st$vartheta)
   # local shrinkage phi_kl ~ Ga((nu_k + 1)/2, (nu_k + eta_l lambda_kl^2)/2)
   nu <- nu_rows(dat, pr)
@@ -258,15 +278,29 @@ update_gene_block <- function(st, dat, pr) {
 # changes the adaptation, not the target.
 adapt_factors <- function(st, dat, pr, epsilon, m_max, truncation = "standardized",
                           min_loadings = 2L, add_init = "zero") {
-  L <- if (truncation == "standardized") standardized_loadings(st, dat) else st$Lambda
-  redundant <- colSums(abs(L) >= epsilon) < min(min_loadings, dat$q)
-  if (!any(redundant)) {
+  red <- redundant_factors(st, dat, epsilon, truncation, min_loadings)
+  if (!any(red$redundant)) {
     if (ncol(st$Lambda) >= m_max) return(st)
     return(add_factor(st, dat, pr, add_init))
   }
-  keep <- which(!redundant)
-  if (!length(keep)) keep <- which.max(colSums(L^2))
+  keep <- which(!red$redundant)
+  if (!length(keep)) keep <- which.max(colSums(red$L^2))
   drop_factors(st, dat, keep)
+}
+
+# Which columns adapt_factors() drops: a logical vector `redundant` and the
+# loadings `L` the rule looked at (used to keep one column if all are redundant).
+redundant_factors <- function(st, dat, epsilon, truncation = "standardized", min_loadings = 2L) {
+  if (is_spike_slab(st)) {
+    # spike-and-slab: a column is redundant when fewer than min_loadings
+    # loadings are nonzero
+    L <- st$Lambda
+    redundant <- colSums(st$Z_Lambda) < min(min_loadings, dat$q)
+  } else {
+    L <- if (truncation == "standardized") standardized_loadings(st, dat) else st$Lambda
+    redundant <- colSums(abs(L) >= epsilon) < min(min_loadings, dat$q)
+  }
+  list(redundant = redundant, L = L)
 }
 
 # Variance v_k of the latent residual of each phenotype on the scale of theta:
@@ -326,6 +360,11 @@ drop_factors <- function(st, dat, keep) {
   st$U_beta <- st$U_beta[, keep, drop = FALSE]
   st$B <- st$B[, keep, drop = FALSE]
   if (dat$has_cov && dat$cov_level == "factor") st$alpha <- st$alpha[, keep, drop = FALSE]
+  if (is_spike_slab(st)) {
+    st$Z_Lambda <- st$Z_Lambda[, keep, drop = FALSE]
+    st$Lambdatilde <- st$Lambdatilde[, keep, drop = FALSE]
+    st$rho <- st$rho[keep]
+  }
   st
 }
 
@@ -356,6 +395,18 @@ add_factor <- function(st, dat, pr, init = "zero") {
     f_mean <- f_mean + dat$C %*% a_new
   }
   st$F_mat <- cbind(st$F_mat, f_mean + stats::rnorm(dat$n2))
+  if (is_spike_slab(st)) {
+    # the new column starts with every indicator off (loadings exactly 0), its
+    # slab values and rho from their priors; with init = "prior" lam_new is
+    # already a prior draw of the slab
+    lt_new <- if (init == "zero") stats::rnorm(q, 0, sqrt(1 / (phi_new * eta_new))) else lam_new
+    st$Lambda[, ncol(st$Lambda)] <- 0
+    st$Lambdatilde <- cbind(st$Lambdatilde, lt_new)
+    st$Z_Lambda <- cbind(st$Z_Lambda, 0)
+    ab <- pr$rho_beta %||% c(1, 1)
+    st$rho <- c(st$rho, stats::rbeta(1, ab[1], ab[2]))
+    dimnames(st$Lambdatilde) <- dimnames(st$Z_Lambda) <- NULL
+  }
   dimnames(st$Lambda) <- dimnames(st$phi) <- dimnames(st$b) <- NULL
   dimnames(st$U_beta) <- dimnames(st$B) <- dimnames(st$F_mat) <- NULL
   if (!is.null(st$alpha)) dimnames(st$alpha) <- NULL

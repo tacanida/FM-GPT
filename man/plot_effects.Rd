@@ -12,8 +12,9 @@ plot_effects(
   alpha = 0.1,
   probs = c(0.025, 0.975),
   values = TRUE,
-  mark = c("lfsr", "ci"),
+  mark = c("lfsr", "ci", "pip"),
   delta = default_delta,
+  pip_threshold = 0.5,
   main = NULL
 )
 }
@@ -37,10 +38,12 @@ nothing, and \code{"prob"} prints \eqn{1 - lfsr_\delta}, the posterior
 probability of an effect beyond \code{delta} in its more likely direction
 (gene effects only).}
 
-\item{mark}{\code{"lfsr"} or \code{"ci"}, see Details.}
+\item{mark}{\code{"lfsr"}, \code{"ci"} or (spike-and-slab fits) \code{"pip"}, see Details.}
 
 \item{delta}{Minimum standardized effect size for \code{mark = "lfsr"} and
 \code{values = "prob"}.}
+
+\item{pip_threshold}{Inclusion probability cut-off for \code{mark = "pip"}.}
 
 \item{main}{Plot title.}
 }
@@ -63,7 +66,10 @@ minimum standardized effect \code{delta}: genes selected at \code{alpha}, then
 effects of at least \code{delta} latent SD in a direction, at a Bayesian FDR of
 \code{alpha} over those claims. \code{mark = "ci"} marks cells whose credible interval
 excludes zero (the rule of earlier versions, and the only one for
-covariates and for fits made before FMGPT 0.6.0). Under the default loading
+covariates and for fits made before FMGPT 0.6.0). For spike-and-slab fits,
+\code{mark = "pip"} marks cells whose gene-by-trait inclusion probability
+\eqn{P(\beta_{jk} \neq 0)} (\code{pip} of \code{\link[=gene_trait_effects]{gene_trait_effects()}}) is at least
+\code{pip_threshold}. Under the default loading
 prior the credible-interval rule over-calls small effects, because every
 gene on a factor gets a small, confidently signed effect on every trait the
 factor touches.

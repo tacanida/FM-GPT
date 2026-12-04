@@ -147,13 +147,27 @@
 #' @param k Number of aligned factors (default: effective factors).
 #' @param threshold Minimum share of loading variance for a direction to count
 #'   as an effective factor (used when `k = NULL`).
-#' @param rotation `"varimax"` (default) or `"none"` (principal directions).
+#' @param rotation How draws are matched to the reference. `"varimax"` and
+#'   `"none"` rotate each draw by orthogonal Procrustes onto the varimax-rotated
+#'   or principal-direction reference (steps 1-3 above). `"match"` only
+#'   permutes and sign-flips each draw's columns: each draw column is assigned
+#'   to at most one reference factor so that the sum of absolute cross-products
+#'   \eqn{|\lambda_l^{(s)\top}\lambda^*_f|} is largest (Hungarian algorithm),
+#'   draw columns left over are discarded and reference factors without a
+#'   column get zeros; the reference is then replaced by the mean of the
+#'   matched draws and the matching repeated once. Matching keeps exact zeros,
+#'   so it is the default for spike-and-slab fits
+#'   (`loading_prior = "spike_slab"`), for which it also reports inclusion
+#'   probabilities; rotating would mix zero and nonzero loadings.
 #' @param probs Quantiles for the credible intervals.
 #' @return An object of class `fmgpt_factors`: lists `Lambda`, `B` and (when
 #'   available) `alpha`, each with posterior `mean`, `lower`, `upper` and
 #'   `significant` (credible interval excludes 0) matrices; the aligned `draws`;
 #'   the `reference` loadings; `k`; `share`, the share of loading variance of
-#'   each aligned factor; and `probs`.
+#'   each aligned factor; `rotation`; and `probs`. With `rotation = "match"`,
+#'   `inclusion` holds the posterior probabilities that each loading
+#'   (`Lambda`, \eqn{q \times k}) and each gene effect (`B`, \eqn{p \times k})
+#'   of the aligned factors is nonzero.
 #' @seealso [plot_paths()], [plot_loadings()]
 #' @examples
 #' set.seed(1)
@@ -164,10 +178,11 @@
 #' af <- align_factors(fit)
 #' round(af$Lambda$mean, 2)
 #' @export
-align_factors <- function(fit, k = NULL, threshold = 0.05, rotation = c("varimax", "none"),
+align_factors <- function(fit, k = NULL, threshold = 0.05, rotation = NULL,
                           probs = c(0.025, 0.975)) {
   stopifnot(inherits(fit, "fmgpt"))
-  rotation <- match.arg(rotation)
+  rotation <- rotation %||% (if (is_spike_slab_fit(fit)) "match" else "varimax")
+  rotation <- match.arg(rotation, c("varimax", "none", "match"))
   L <- fit$draws$Lambda
   B <- fit$draws$B
   S <- dim(L)[1]
@@ -182,14 +197,18 @@ align_factors <- function(fit, k = NULL, threshold = 0.05, rotation = c("varimax
   if (is.null(k)) k <- max(1L, sum(share_all >= threshold))
   k <- as.integer(min(k, q, max(mvec)))
   ref <- e$vectors[, seq_len(k), drop = FALSE] %*% diag(sqrt(ev[seq_len(k)]), k)
-  if (rotation == "varimax" && k > 1) ref <- ref %*% stats::varimax(ref)$rotmat
+  if (rotation %in% c("varimax", "match") && k > 1) ref <- ref %*% stats::varimax(ref)$rotmat
   ref <- ref[, order(-colSums(ref^2)), drop = FALSE]
   # Sign convention: loadings of each factor sum to a positive number (the
   # usual EFA convention); the largest loading decides near-balanced columns.
-  sgn <- sign(colSums(ref))
-  tie <- abs(colSums(ref)) < 1e-8 * sqrt(colSums(ref^2))
-  sgn[tie] <- sign(ref[cbind(apply(abs(ref), 2, which.max), seq_len(k))])[tie]
-  ref <- sweep(ref, 2, sgn, `*`)
+  orient <- function(ref) {
+    sgn <- sign(colSums(ref))
+    tie <- abs(colSums(ref)) < 1e-8 * sqrt(colSums(ref^2))
+    sgn[tie] <- sign(ref[cbind(apply(abs(ref), 2, which.max), seq_len(ncol(ref)))])[tie]
+    sgn[sgn == 0] <- 1
+    sweep(ref, 2, sgn, `*`)
+  }
+  ref <- orient(ref)
   fac <- paste0("F", seq_len(k))
   dimnames(ref) <- list(fit$phenotype_names, fac)
 
@@ -200,14 +219,38 @@ align_factors <- function(fit, k = NULL, threshold = 0.05, rotation = c("varimax
     d <- dim(fit$draws$alpha)[2]
     Aa <- array(NA_real_, c(S, d, k))
   }
-  for (s in seq_len(S)) {
-    ms <- seq_len(mvec[s])
-    Ls <- matrix(L[s, , ms], q)
-    sv <- svd(crossprod(Ls, ref))
-    R <- sv$u %*% t(sv$v)
-    La[s, , ] <- Ls %*% R
-    Ba[s, , ] <- matrix(B[s, , ms], p) %*% R
-    if (has_alpha) Aa[s, , ] <- matrix(fit$draws$alpha[s, , ms], d) %*% R
+  if (rotation == "match") {
+    # match every draw to the reference, then to the mean of the matched draws
+    for (pass in 1:2) {
+      maps <- lapply(seq_len(S), function(s) match_columns(matrix(L[s, , seq_len(mvec[s])], q), ref))
+      Lm <- array(0, c(S, q, k))
+      for (s in seq_len(S)) Lm[s, , ] <- apply_match(matrix(L[s, , seq_len(mvec[s])], q), maps[[s]], k)
+      if (pass == 1) {
+        new_ref <- apply(Lm, c(2, 3), mean)
+        new_ref <- matrix(new_ref, q, k)
+        ok <- colSums(new_ref^2) > 0
+        ref[, ok] <- new_ref[, ok]
+        o <- order(-colSums(ref^2))
+        ref <- orient(ref[, o, drop = FALSE])
+        dimnames(ref) <- list(fit$phenotype_names, fac)
+      }
+    }
+    for (s in seq_len(S)) {
+      ms <- seq_len(mvec[s])
+      La[s, , ] <- Lm[s, , ]
+      Ba[s, , ] <- apply_match(matrix(B[s, , ms], p), maps[[s]], k)
+      if (has_alpha) Aa[s, , ] <- apply_match(matrix(fit$draws$alpha[s, , ms], d), maps[[s]], k)
+    }
+  } else {
+    for (s in seq_len(S)) {
+      ms <- seq_len(mvec[s])
+      Ls <- matrix(L[s, , ms], q)
+      sv <- svd(crossprod(Ls, ref))
+      R <- sv$u %*% t(sv$v)
+      La[s, , ] <- Ls %*% R
+      Ba[s, , ] <- matrix(B[s, , ms], p) %*% R
+      if (has_alpha) Aa[s, , ] <- matrix(fit$draws$alpha[s, , ms], d) %*% R
+    }
   }
   summarise <- function(A, rn) {
     out <- list(mean = apply(A, c(2, 3), mean),
@@ -225,7 +268,14 @@ align_factors <- function(fit, k = NULL, threshold = 0.05, rotation = c("varimax
   dimnames(Ba) <- list(NULL, fit$gene_names, fac)
   out <- list(Lambda = summarise(La, fit$phenotype_names), B = summarise(Ba, fit$gene_names),
               draws = list(Lambda = La, B = Ba), reference = ref, k = k,
-              share = stats::setNames(colSums(ref^2) / sum(ev), fac), probs = probs)
+              share = stats::setNames(colSums(ref^2) / sum(ev), fac), rotation = rotation,
+              probs = probs)
+  if (rotation == "match") {
+    out$inclusion <- list(Lambda = apply(La != 0, c(2, 3), mean), B = apply(Ba != 0, c(2, 3), mean))
+    out$inclusion <- lapply(out$inclusion, function(x) { x <- matrix(x, length(x) / k); x })
+    dimnames(out$inclusion$Lambda) <- list(fit$phenotype_names, fac)
+    dimnames(out$inclusion$B) <- list(fit$gene_names, fac)
+  }
   if (has_alpha) {
     cn <- fit$covariate_names %||% paste0("cov", seq_len(d))
     dimnames(Aa) <- list(NULL, cn, fac)
@@ -237,13 +287,111 @@ align_factors <- function(fit, k = NULL, threshold = 0.05, rotation = c("varimax
 
 #' @export
 print.fmgpt_factors <- function(x, digits = 2, ...) {
-  cat(sprintf("FM-GPT factors aligned across draws: k = %d (%s of the loading variance)\n",
+  cat(sprintf("FM-GPT factors aligned across draws (%s): k = %d (%s of the loading variance)\n",
+              if (identical(x$rotation, "match")) "permutation and sign" else "rotation",
               x$k, paste(sprintf("%.0f%%", 100 * x$share), collapse = ", ")))
+  if (!is.null(x$inclusion)) {
+    cat("Posterior mean loadings [P(loading != 0)] (* = P >= 0.5):\n")
+    I <- x$inclusion$Lambda
+    M <- matrix(sprintf(paste0("%.", digits, "f [%.2f]%s"), x$Lambda$mean, I, ifelse(I >= 0.5, "*", " ")),
+                nrow(I), dimnames = dimnames(I))
+    print(M, quote = FALSE, right = TRUE)
+    cat("Gene -> factor inclusion probabilities P(B != 0):\n")
+    print(round(x$inclusion$B, 2))
+    return(invisible(x))
+  }
   cat("Posterior mean loadings (* = credible interval excludes 0):\n")
   M <- matrix(sprintf(paste0("%.", digits, "f%s"), x$Lambda$mean, ifelse(x$Lambda$significant, "*", " ")),
               nrow(x$Lambda$mean), dimnames = dimnames(x$Lambda$mean))
   print(M, quote = FALSE, right = TRUE)
   invisible(x)
+}
+
+# Assign the columns of a draw's loadings Ls (q x m) to the reference factors
+# (q x k): the assignment maximising the summed |cross-product| (Hungarian
+# algorithm on the padded square problem), with the sign of each assigned
+# column's cross-product. Returns, per reference factor, the draw column (0 =
+# none) and the sign.
+match_columns <- function(Ls, ref) {
+  m <- ncol(Ls)
+  k <- ncol(ref)
+  C <- crossprod(Ls, ref)                       # m x k
+  n <- max(m, k)
+  W <- matrix(0, n, n)
+  W[seq_len(m), seq_len(k)] <- abs(C)
+  a <- hungarian_max(W)                         # a[i] = reference assigned to draw column i
+  col <- integer(k)
+  sgn <- rep(1, k)
+  for (i in seq_len(m)) {
+    f <- a[i]
+    if (f <= k && W[i, f] > 0) {
+      col[f] <- i
+      sgn[f] <- if (C[i, f] < 0) -1 else 1
+    }
+  }
+  list(col = col, sign = sgn)
+}
+
+apply_match <- function(X, map, k) {
+  out <- matrix(0, nrow(X), k)
+  on <- map$col > 0
+  if (any(on)) out[, on] <- sweep(X[, map$col[on], drop = FALSE], 2, map$sign[on], `*`)
+  out
+}
+
+# Hungarian algorithm (Kuhn-Munkres, O(n^3) potentials version) for the
+# assignment maximising sum W[i, a[i]] over permutations a of 1..n.
+hungarian_max <- function(W) {
+  n <- nrow(W)
+  cost <- max(W) - W
+  u <- numeric(n + 1)
+  v <- numeric(n + 1)
+  p <- integer(n + 1)          # p[j + 1]: row matched to column j (0 = none)
+  way <- integer(n + 1)
+  for (i in seq_len(n)) {
+    p[1] <- i
+    j0 <- 0L
+    minv <- rep(Inf, n + 1)
+    used <- rep(FALSE, n + 1)
+    repeat {
+      used[j0 + 1] <- TRUE
+      i0 <- p[j0 + 1]
+      delta <- Inf
+      j1 <- 0L
+      for (j in seq_len(n)) {
+        if (!used[j + 1]) {
+          cur <- cost[i0, j] - u[i0 + 1] - v[j + 1]
+          if (cur < minv[j + 1]) {
+            minv[j + 1] <- cur
+            way[j + 1] <- j0
+          }
+          if (minv[j + 1] < delta) {
+            delta <- minv[j + 1]
+            j1 <- j
+          }
+        }
+      }
+      for (j in 0:n) {
+        if (used[j + 1]) {
+          u[p[j + 1] + 1] <- u[p[j + 1] + 1] + delta
+          v[j + 1] <- v[j + 1] - delta
+        } else {
+          minv[j + 1] <- minv[j + 1] - delta
+        }
+      }
+      j0 <- j1
+      if (p[j0 + 1] == 0L) break
+    }
+    repeat {
+      j1 <- way[j0 + 1]
+      p[j0 + 1] <- p[j1 + 1]
+      j0 <- j1
+      if (j0 == 0L) break
+    }
+  }
+  a <- integer(n)
+  for (j in seq_len(n)) a[p[j + 1]] <- j
+  a
 }
 
 # ---------------------------------------------------------------------------
@@ -263,7 +411,11 @@ print.fmgpt_factors <- function(x, digits = 2, ...) {
 #' - `"effects"`: gene \eqn{\to} phenotype effects \eqn{B\Lambda^\top} (rotation
 #'   invariant, so their traces are meaningful even though the factors are not
 #'   identified), chosen by `effects`;
-#' - `"running_pip"`: see [plot_running_pip()].
+#' - `"running_pip"`: see [plot_running_pip()];
+#' - spike-and-slab fits only: `"n_loadings"`, the number of nonzero loadings,
+#'   and `"rho"`, the loading inclusion probability of each factor label (up to
+#'   the posterior median of \eqn{m}; labels can switch when factors are
+#'   added or dropped).
 #'
 #' Individual loadings or gene effects are not traced because they are not
 #' identified (see [align_factors()]).
@@ -291,7 +443,10 @@ plot_trace <- function(fit, which = c("m", "s2", "pi1_beta", "tau2", "mu", "r", 
                        traits = NULL, effects = 2, alpha = 0.1, layout = TRUE) {
   stopifnot(inherits(fit, "fmgpt"))
   allowed <- c("m", "s2", "pi1_beta", "pi2_beta", "a1", "a2", "tau2", "mu", "r", "effects",
-               "running_pip")
+               "running_pip", "rho", "n_loadings")
+  if (any(c("rho", "n_loadings") %in% which) && !is_spike_slab_fit(fit)) {
+    stop("\"rho\" and \"n_loadings\" are traced for spike-and-slab fits only.", call. = FALSE)
+  }
   bad <- setdiff(which, allowed)
   if (length(bad)) stop("Unknown `which`: ", paste(bad, collapse = ", "), call. = FALSE)
   types <- stats::setNames(fit$response_types, fit$phenotype_names)
@@ -326,6 +481,16 @@ plot_trace <- function(fit, which = c("m", "s2", "pi1_beta", "tau2", "mu", "r", 
       }
     } else if (w == "running_pip") {
       panels[["running_pip"]] <- list(running_pip = TRUE)
+    } else if (w == "n_loadings") {
+      L <- fit$draws$Lambda
+      panels[["n_loadings"]] <- list(x = rowSums(matrix(!is.na(L) & L != 0, dim(L)[1])),
+                                     main = "Number of nonzero loadings", step = TRUE)
+    } else if (w == "rho") {
+      m_med <- max(1L, as.integer(round(stats::median(fit$draws$m))))
+      for (l in seq_len(m_med)) {
+        panels[[paste0("rho:", l)]] <- list(x = fit$draws$rho[, l], ylim = c(0, 1),
+                                            main = sprintf("Loading inclusion rho (factor label %d)", l))
+      }
     }
   }
   if (!length(panels)) stop("Nothing to plot for these `which` and `traits`.", call. = FALSE)
@@ -599,7 +764,10 @@ plot_factors <- function(fit, which = c("m", "variance"), threshold = 0.05, n_sh
 #' effects of at least `delta` latent SD in a direction, at a Bayesian FDR of
 #' `alpha` over those claims. `mark = "ci"` marks cells whose credible interval
 #' excludes zero (the rule of earlier versions, and the only one for
-#' covariates and for fits made before FMGPT 0.6.0). Under the default loading
+#' covariates and for fits made before FMGPT 0.6.0). For spike-and-slab fits,
+#' `mark = "pip"` marks cells whose gene-by-trait inclusion probability
+#' \eqn{P(\beta_{jk} \neq 0)} (`pip` of [gene_trait_effects()]) is at least
+#' `pip_threshold`. Under the default loading
 #' prior the credible-interval rule over-calls small effects, because every
 #' gene on a factor gets a small, confidently signed effect on every trait the
 #' factor touches.
@@ -616,7 +784,8 @@ plot_factors <- function(fit, which = c("m", "variance"), threshold = 0.05, n_sh
 #'   nothing, and `"prob"` prints \eqn{1 - lfsr_\delta}, the posterior
 #'   probability of an effect beyond `delta` in its more likely direction
 #'   (gene effects only).
-#' @param mark `"lfsr"` or `"ci"`, see Details.
+#' @param mark `"lfsr"`, `"ci"` or (spike-and-slab fits) `"pip"`, see Details.
+#' @param pip_threshold Inclusion probability cut-off for `mark = "pip"`.
 #' @param delta Minimum standardized effect size for `mark = "lfsr"` and
 #'   `values = "prob"`.
 #' @param main Plot title.
@@ -626,7 +795,8 @@ plot_factors <- function(fit, which = c("m", "variance"), threshold = 0.05, n_sh
 #' @export
 plot_effects <- function(fit, type = c("gene", "covariate"), genes = NULL, traits = NULL,
                          alpha = 0.1, probs = c(0.025, 0.975), values = TRUE,
-                         mark = c("lfsr", "ci"), delta = default_delta, main = NULL) {
+                         mark = c("lfsr", "ci", "pip"), delta = default_delta,
+                         pip_threshold = 0.5, main = NULL) {
   stopifnot(inherits(fit, "fmgpt"))
   type <- match.arg(type)
   mark <- match.arg(mark)
@@ -653,7 +823,13 @@ plot_effects <- function(fit, type = c("gene", "covariate"), genes = NULL, trait
     if (identical(values, "prob")) values <- TRUE
   }
   eff <- lapply(eff, function(x) x[rows, traits, drop = FALSE])
-  if (mark == "lfsr") {
+  if (mark == "pip") {
+    if (is.null(eff$pip)) {
+      stop("mark = \"pip\" needs a spike-and-slab fit (loading_prior = \"spike_slab\").", call. = FALSE)
+    }
+    star <- eff$pip >= pip_threshold
+    legend <- sprintf("* = P(gene -> trait path active) >= %g", pip_threshold)
+  } else if (mark == "lfsr") {
     tc <- trait_claims(fit, alpha = alpha, delta = delta)
     star <- matrix(FALSE, length(rows), length(traits), dimnames = list(rows, traits))
     sel <- tc[tc$selected & tc$gene %in% rows & tc$trait %in% traits, , drop = FALSE]
@@ -719,11 +895,17 @@ plot_loadings <- function(fit, which = c("Lambda", "B", "alpha"), genes = NULL, 
     M <- x$mean[rows, , drop = FALSE]
     colnames(M) <- fac_lab
     main <- switch(w, Lambda = "Loadings Lambda", B = "Gene effects B", alpha = "Covariate effects alpha")
-    .heat_panel(M, main, star = x$significant[rows, , drop = FALSE], values = length(M) <= 300)
+    incl <- af$inclusion[[w]]
+    star <- if (!is.null(incl)) incl[rows, , drop = FALSE] >= 0.5 else x$significant[rows, , drop = FALSE]
+    .heat_panel(M, main, star = star, values = length(M) <= 300)
   }
-  graphics::mtext(sprintf("Factors aligned across draws (varimax reference); * = %g%% credible interval excludes 0",
-                          100 * diff(af$probs)), side = 1, line = -1.2, outer = layout, cex = 0.7,
-                  col = .fm_col$ink2)
+  legend <- if (!is.null(af$inclusion)) {
+    "Factors matched across draws by permutation and sign; * = P(nonzero) >= 0.5"
+  } else {
+    sprintf("Factors aligned across draws (%s reference); * = %g%% credible interval excludes 0",
+            if (identical(af$rotation, "none")) "principal-direction" else "varimax", 100 * diff(af$probs))
+  }
+  graphics::mtext(legend, side = 1, line = -1.2, outer = layout, cex = 0.7, col = .fm_col$ink2)
   invisible(af)
 }
 
@@ -745,8 +927,14 @@ plot_loadings <- function(fit, which = c("Lambda", "B", "alpha"), genes = NULL, 
 #'   `alpha`).
 #' @param alpha BFDR level used when `genes = NULL`.
 #' @param traits Phenotypes to show (default: all).
-#' @param hide_nonsignificant If `TRUE` (default), omit edges whose credible
-#'   interval includes zero; if `FALSE`, draw them faintly.
+#' @param hide_nonsignificant If `TRUE` (default), omit edges that fail
+#'   `edge_rule`; if `FALSE`, draw them faintly.
+#' @param edge_rule Which edges count as present: `"pip"` (default for
+#'   spike-and-slab fits) when the posterior probability that the gene effect
+#'   or loading is nonzero, from [align_factors()] with `rotation = "match"`,
+#'   is at least `pip_threshold`; `"ci"` (default otherwise) when its credible
+#'   interval excludes zero.
+#' @param pip_threshold Inclusion probability cut-off for `edge_rule = "pip"`.
 #' @param drop_unconnected Omit factors without a drawn gene (or covariate)
 #'   edge, and phenotypes without a drawn loading edge.
 #' @param covariates Also show factor-level covariates as nodes on the left.
@@ -766,27 +954,36 @@ plot_loadings <- function(fit, which = c("Lambda", "B", "alpha"), genes = NULL, 
 #' @export
 plot_paths <- function(fit, genes = NULL, alpha = 0.1, traits = NULL, hide_nonsignificant = TRUE,
                        drop_unconnected = TRUE, covariates = FALSE, aligned = NULL,
+                       edge_rule = NULL, pip_threshold = 0.5,
                        main = "Gene -> factor -> phenotype paths", ...) {
   stopifnot(inherits(fit, "fmgpt"))
   genes <- .pick_genes(fit, genes, alpha)
   traits <- .pick_traits(fit, traits)
   af <- aligned %||% align_factors(fit, ...)
+  edge_rule <- edge_rule %||% (if (!is.null(af$inclusion)) "pip" else "ci")
+  edge_rule <- match.arg(edge_rule, c("pip", "ci"))
+  if (edge_rule == "pip" && is.null(af$inclusion)) {
+    stop("edge_rule = \"pip\" needs inclusion probabilities: a spike-and-slab fit aligned with ",
+         "rotation = \"match\".", call. = FALSE)
+  }
   if (covariates && is.null(af$alpha)) {
     warning("No factor-level covariates in this fit; `covariates` ignored.", call. = FALSE)
     covariates <- FALSE
   }
-  edges <- function(x, rows, from, to) {
+  edges <- function(x, rows, from, to, incl = NULL) {
     d <- expand.grid(from = rows, to = colnames(x$mean), stringsAsFactors = FALSE)
     idx <- cbind(match(d$from, rownames(x$mean)), match(d$to, colnames(x$mean)))
     d$estimate <- x$mean[idx]
     d$lower <- x$lower[idx]
     d$upper <- x$upper[idx]
-    d$significant <- x$significant[idx]
+    if (!is.null(incl)) d$pip <- incl[idx]
+    d$significant <- if (edge_rule == "pip" && !is.null(incl)) incl[idx] >= pip_threshold else x$significant[idx]
     names(d)[1:2] <- c(from, to)
     d
   }
-  gf <- edges(af$B, genes, "gene", "factor")
-  ft <- edges(af$Lambda, traits, "trait", "factor")[, c("factor", "trait", "estimate", "lower", "upper", "significant")]
+  gf <- edges(af$B, genes, "gene", "factor", af$inclusion$B)
+  ft <- edges(af$Lambda, traits, "trait", "factor", af$inclusion$Lambda)
+  ft <- ft[, c("factor", "trait", setdiff(names(ft), c("factor", "trait")))]
   cf <- if (covariates) edges(af$alpha, rownames(af$alpha$mean), "covariate", "factor") else NULL
   # A gene that is in the model in only part of the draws has many exact zeros;
   # treat edges with posterior mean 0 as absent.

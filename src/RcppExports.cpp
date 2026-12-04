@@ -44,6 +44,25 @@ BEGIN_RCPP
     return rcpp_result_gen;
 END_RCPP
 }
+// update_Lambda_ss_cpp
+List update_Lambda_ss_cpp(const arma::mat& E, const arma::mat& psi, const arma::mat& F, const arma::mat& phi, const arma::vec& eta, const arma::vec& rho, arma::mat Z, arma::mat Lt, const LogicalVector& const_psi);
+RcppExport SEXP _FMGPT_update_Lambda_ss_cpp(SEXP ESEXP, SEXP psiSEXP, SEXP FSEXP, SEXP phiSEXP, SEXP etaSEXP, SEXP rhoSEXP, SEXP ZSEXP, SEXP LtSEXP, SEXP const_psiSEXP) {
+BEGIN_RCPP
+    Rcpp::RObject rcpp_result_gen;
+    Rcpp::RNGScope rcpp_rngScope_gen;
+    Rcpp::traits::input_parameter< const arma::mat& >::type E(ESEXP);
+    Rcpp::traits::input_parameter< const arma::mat& >::type psi(psiSEXP);
+    Rcpp::traits::input_parameter< const arma::mat& >::type F(FSEXP);
+    Rcpp::traits::input_parameter< const arma::mat& >::type phi(phiSEXP);
+    Rcpp::traits::input_parameter< const arma::vec& >::type eta(etaSEXP);
+    Rcpp::traits::input_parameter< const arma::vec& >::type rho(rhoSEXP);
+    Rcpp::traits::input_parameter< arma::mat >::type Z(ZSEXP);
+    Rcpp::traits::input_parameter< arma::mat >::type Lt(LtSEXP);
+    Rcpp::traits::input_parameter< const LogicalVector& >::type const_psi(const_psiSEXP);
+    rcpp_result_gen = Rcpp::wrap(update_Lambda_ss_cpp(E, psi, F, phi, eta, rho, Z, Lt, const_psi));
+    return rcpp_result_gen;
+END_RCPP
+}
 // update_B_block_cpp
 List update_B_block_cpp(const arma::mat& S_xx, const arma::mat& S_xg, arma::mat b, arma::vec I_beta, arma::mat U_beta, const arma::mat& W, double s2, double pi1, double pi2);
 RcppExport SEXP _FMGPT_update_B_block_cpp(SEXP S_xxSEXP, SEXP S_xgSEXP, SEXP bSEXP, SEXP I_betaSEXP, SEXP U_betaSEXP, SEXP WSEXP, SEXP s2SEXP, SEXP pi1SEXP, SEXP pi2SEXP) {
@@ -159,6 +178,7 @@ END_RCPP
 static const R_CallMethodDef CallEntries[] = {
     {"_FMGPT_update_F_cpp", (DL_FUNC) &_FMGPT_update_F_cpp, 7},
     {"_FMGPT_update_Lambda_cpp", (DL_FUNC) &_FMGPT_update_Lambda_cpp, 6},
+    {"_FMGPT_update_Lambda_ss_cpp", (DL_FUNC) &_FMGPT_update_Lambda_ss_cpp, 9},
     {"_FMGPT_update_B_block_cpp", (DL_FUNC) &_FMGPT_update_B_block_cpp, 9},
     {"_FMGPT_update_r_cpp", (DL_FUNC) &_FMGPT_update_r_cpp, 5},
     {"_FMGPT_update_r_ridge_cpp", (DL_FUNC) &_FMGPT_update_r_ridge_cpp, 9},

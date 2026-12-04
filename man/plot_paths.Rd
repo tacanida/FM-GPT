@@ -13,6 +13,8 @@ plot_paths(
   drop_unconnected = TRUE,
   covariates = FALSE,
   aligned = NULL,
+  edge_rule = NULL,
+  pip_threshold = 0.5,
   main = "Gene -> factor -> phenotype paths",
   ...
 )
@@ -27,8 +29,8 @@ plot_paths(
 
 \item{traits}{Phenotypes to show (default: all).}
 
-\item{hide_nonsignificant}{If \code{TRUE} (default), omit edges whose credible
-interval includes zero; if \code{FALSE}, draw them faintly.}
+\item{hide_nonsignificant}{If \code{TRUE} (default), omit edges that fail
+\code{edge_rule}; if \code{FALSE}, draw them faintly.}
 
 \item{drop_unconnected}{Omit factors without a drawn gene (or covariate)
 edge, and phenotypes without a drawn loading edge.}
@@ -36,6 +38,14 @@ edge, and phenotypes without a drawn loading edge.}
 \item{covariates}{Also show factor-level covariates as nodes on the left.}
 
 \item{aligned}{Output of \code{\link[=align_factors]{align_factors()}}; computed with \code{...} if \code{NULL}.}
+
+\item{edge_rule}{Which edges count as present: \code{"pip"} (default for
+spike-and-slab fits) when the posterior probability that the gene effect
+or loading is nonzero, from \code{\link[=align_factors]{align_factors()}} with \code{rotation = "match"},
+is at least \code{pip_threshold}; \code{"ci"} (default otherwise) when its credible
+interval excludes zero.}
+
+\item{pip_threshold}{Inclusion probability cut-off for \code{edge_rule = "pip"}.}
 
 \item{main}{Plot title.}
 

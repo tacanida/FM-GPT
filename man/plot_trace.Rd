@@ -48,7 +48,11 @@ one panel per phenotype in \code{traits};
 \item \code{"effects"}: gene \eqn{\to} phenotype effects \eqn{B\Lambda^\top} (rotation
 invariant, so their traces are meaningful even though the factors are not
 identified), chosen by \code{effects};
-\item \code{"running_pip"}: see \code{\link[=plot_running_pip]{plot_running_pip()}}.
+\item \code{"running_pip"}: see \code{\link[=plot_running_pip]{plot_running_pip()}};
+\item spike-and-slab fits only: \code{"n_loadings"}, the number of nonzero loadings,
+and \code{"rho"}, the loading inclusion probability of each factor label (up to
+the posterior median of \eqn{m}; labels can switch when factors are
+added or dropped).
 }
 
 Individual loadings or gene effects are not traced because they are not

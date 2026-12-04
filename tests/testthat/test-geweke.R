@@ -12,7 +12,7 @@ geweke_priors <- function() {
                b_sigma = 3, mu_var = 0.5, alpha_var = 0.3, s2_shape = 6, s2_rate = 1,
                r_shape = 20, r_rate = 4, upsilon2_shape = 6,
                upsilon2_rate = 1, sigma2_shape = 6, sigma2_rate = 3, pi_gamma = c(2, 2),
-               pi1_beta = c(2, 2), pi2_beta = c(2, 2))
+               pi1_beta = c(2, 2), pi2_beta = c(2, 2), rho_beta = c(2, 2))
 }
 
 rtrunc_gamma1 <- function(shape, rate) {
@@ -77,6 +77,13 @@ prior_state <- function(dat, pr) {
     st$Gamma <- FMGPT:::gamma_matrix(gs$gamma, gx$snp_gene, p)
     st$S_xx <- crossprod(st$Gamma, dat$ZGtZG %*% st$Gamma)
   }
+  if (isTRUE(dat$spike_slab)) {
+    # spike-and-slab: lambda = z * lambdatilde, lambdatilde from the MGP prior
+    st$rho <- rbeta(m, pr$rho_beta[1], pr$rho_beta[2])
+    st$Lambdatilde <- st$Lambda
+    st$Z_Lambda <- matrix(rbinom(q * m, 1, rep(st$rho, each = q)), q, m)
+    st$Lambda <- st$Z_Lambda * st$Lambdatilde
+  }
   st$F_mat <- FMGPT:::factor_prior_mean(st, dat) + matrix(rnorm(n2 * m), n2, m)
   st$psi <- matrix(1, n2, q)
   st$Y_tilde <- matrix(0, n2, q)
@@ -109,6 +116,10 @@ test_functions <- function(st, dat) {
            mu = mean(st$mu), mu2 = mean(st$mu^2), tau2 = mean(st$tau2, na.rm = TRUE),
            r = mean(st$r, na.rm = TRUE), F2 = mean(st$F_mat^2), alpha2 = mean(st$alpha^2),
            phi = mean(st$phi))
+  if (isTRUE(dat$spike_slab)) {
+    out <- c(out, Z = mean(st$Z_Lambda), Z1 = mean(st$Z_Lambda[, 1]), rho = mean(st$rho),
+             rho1 = st$rho[1], Lt2 = mean(st$Lambdatilde^2), nz_row1 = sum(st$Lambda[1, ] != 0))
+  }
   if (dat$mode == "joint") {
     g <- st$grex
     out <- c(out, g2 = mean(g$gamma^2), nIg = sum(g$I_gamma), sig2 = mean(g$sigma2),
@@ -120,9 +131,10 @@ test_functions <- function(st, dat) {
 # Monte Carlo standard error of the successive-conditional means uses the
 # effective sample size: the loadings mix slowly (autocorrelation time ~60), so
 # naive or short-batch standard errors would understate it.
-run_geweke <- function(mode, M = 8000, Tsc = 30000) {
+run_geweke <- function(mode, M = 8000, Tsc = 30000, spike_slab = FALSE) {
   pr <- geweke_priors()
   dat0 <- geweke_setup(mode)
+  dat0$spike_slab <- spike_slab
   mc <- t(replicate(M, test_functions(prior_state(dat0, pr), dat0)))
   st <- prior_state(dat0, pr)
   dat <- draw_data(st, dat0)
@@ -150,5 +162,13 @@ test_that("Geweke test: joint GReX (Eq. 1-4)", {
   skip_if_not_installed("coda")
   set.seed(2026)
   z <- run_geweke("joint")
+  expect_true(all(abs(z) < 4.5), info = paste(names(z), round(z, 2), collapse = " "))
+})
+
+test_that("Geweke test: spike-and-slab loadings", {
+  skip_on_cran()
+  skip_if_not_installed("coda")
+  set.seed(2027)
+  z <- run_geweke("plugin", spike_slab = TRUE)
   expect_true(all(abs(z) < 4.5), info = paste(names(z), round(z, 2), collapse = " "))
 })

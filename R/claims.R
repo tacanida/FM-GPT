@@ -45,7 +45,9 @@ default_delta <- 0.05
 #'   `estimate`, `lower`, `upper` (latent scale), `estimate_std`, `lower_std`,
 #'   `upper_std` (standardized scale; `NA` for old fits), `prob_pos`,
 #'   `prob_neg`, `lfsr`, `direction` (`"+"`, `"-"`, or `NA` when neither
-#'   direction has any posterior mass beyond `delta`) and `selected`. The
+#'   direction has any posterior mass beyond `delta`), `pip` (gene-by-trait
+#'   inclusion probability \eqn{P(\beta_{jk} \neq 0)} for spike-and-slab fits,
+#'   `NA` otherwise; see [gene_trait_effects()]) and `selected`. The
 #'   attributes `alpha`, `delta`, `scale` and `threshold` (the cutoff on
 #'   `1 - lfsr`) record the settings.
 #' @seealso [gene_trait_effects()], [pleiotropy()], [bfdr()]
@@ -106,7 +108,7 @@ claim_rows <- function(f, g, delta, scale, probs, region = NULL) {
                     estimate_std = pick(std$mean), lower_std = pick(std$lower),
                     upper_std = pick(std$upper),
                     prob_pos = pp, prob_neg = pn, lfsr = sp$lfsr[idx], direction = dir,
-                    stringsAsFactors = FALSE)
+                    pip = pick(lat$pip), stringsAsFactors = FALSE)
   if (!is.null(region)) out <- cbind(region = region, out, stringsAsFactors = FALSE)
   out
 }
@@ -116,7 +118,8 @@ empty_claims <- function(with_region) {
                     type = character(), estimate = numeric(), lower = numeric(),
                     upper = numeric(), estimate_std = numeric(), lower_std = numeric(),
                     upper_std = numeric(), prob_pos = numeric(), prob_neg = numeric(),
-                    lfsr = numeric(), direction = character(), stringsAsFactors = FALSE)
+                    lfsr = numeric(), direction = character(), pip = numeric(),
+                    stringsAsFactors = FALSE)
   if (with_region) out <- cbind(region = character(), out, stringsAsFactors = FALSE)
   out
 }

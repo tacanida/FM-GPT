@@ -24,6 +24,7 @@ fmgpt_priors(
   sigma2_shape = 0,
   sigma2_rate = 0,
   pi_gamma = c(1, 1),
+  rho_beta = c(1, 1),
   adapt_alpha0 = -1,
   adapt_alpha1 = -5e-04,
   adapt_start = 20
@@ -73,6 +74,12 @@ variance \eqn{\sigma_j^2} in Equation (1) (joint mode); the default \verb{0, 0}
 is the Jeffreys prior \eqn{1/\sigma_j^2}.}
 
 \item{pi_gamma}{Beta(shape1, shape2) prior on \eqn{\pi^{(\gamma)}_j} (joint mode).}
+
+\item{rho_beta}{Beta(shape1, shape2) prior on the per-factor inclusion
+probability \eqn{\rho_l} of the loadings under
+\code{loading_prior = "spike_slab"} in \code{\link[=fmgpt]{fmgpt()}}: \eqn{\rho_l} is the prior
+share of traits that factor \eqn{l} loads on. Unused under the default
+MGP prior.}
 
 \item{adapt_alpha0, adapt_alpha1}{Adaptation probability
 \eqn{p(t) = \exp(\alpha_0 + \alpha_1 t)} for the number of factors.}

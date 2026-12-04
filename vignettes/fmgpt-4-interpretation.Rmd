@@ -454,6 +454,35 @@ opposite directions; B6, C2 and C5 each act on one. The probabilities can go
 into `bfdr()` like PIPs (the `selected` column of `pleiotropy()` does this),
 completing the hierarchy genes, traits, pleiotropy of vignette 3.
 
+## Spike-and-slab fits: inclusion probabilities and the lfsr
+
+With `loading_prior = "spike_slab"` (vignette 2) loadings can be exactly
+zero, which gives three inclusion probabilities:
+
+- **loadings**, $P(\lambda_{kl} \ne 0)$: `align_factors()$inclusion$Lambda`.
+  The default `rotation = "match"` only permutes and flips each draw's factors,
+  so the zeros survive alignment. This makes naming an axis direct: it loads on
+  the traits with high inclusion probability;
+- **paths** gene → factor → trait: the `pip` column of `plot_paths()$edges`,
+  used to draw the edges;
+- **gene × trait**, $P(\beta_{jk} \ne 0)$, the probability that at least one
+  path from gene $j$ to trait $k$ is active: the `pip` column of
+  `gene_trait_effects()` and `trait_claims()`.
+
+The gene × trait PIP answers "is there any path?", not "is the effect
+large enough to matter, and in which direction?". It can be high for an
+effect that is negligible. A gene acting on one axis usually keeps a small
+effect on the other axis in about half of the draws, so its PIP for that
+axis's traits is around 0.5 although its true effect there is zero. Paths
+that cancel also count: A3 raises hypertension through one axis and lowers it
+through the other, so its PIP for hypertension is near 1 while its net effect
+is close to 0. Keep the lfsr with a minimum effect size for claims (it is the
+default of `trait_claims()` and `summary()` for both priors). In the EHR
+simulation of vignette 2, selecting gene × trait pairs on the PIP at BFDR 0.1
+gave 22% false claims, against 10.5% for $\text{lfsr}_\delta$ at the default
+$\delta$. Read the PIPs alongside the claims: a claim whose PIP is also near 1
+rests on paths the model is sure about.
+
 ## Conditional and population-averaged odds ratios
 
 $\theta_{ik}$ includes the person's factor residual $\lambda_k^\top\epsilon_i$,

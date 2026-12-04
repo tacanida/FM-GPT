@@ -39,7 +39,9 @@ A data frame with one row per gene and trait of the family:
 \code{estimate}, \code{lower}, \code{upper} (latent scale), \code{estimate_std}, \code{lower_std},
 \code{upper_std} (standardized scale; \code{NA} for old fits), \code{prob_pos},
 \code{prob_neg}, \code{lfsr}, \code{direction} (\code{"+"}, \code{"-"}, or \code{NA} when neither
-direction has any posterior mass beyond \code{delta}) and \code{selected}. The
+direction has any posterior mass beyond \code{delta}), \code{pip} (gene-by-trait
+inclusion probability \eqn{P(\beta_{jk} \neq 0)} for spike-and-slab fits,
+\code{NA} otherwise; see \code{\link[=gene_trait_effects]{gene_trait_effects()}}) and \code{selected}. The
 attributes \code{alpha}, \code{delta}, \code{scale} and \code{threshold} (the cutoff on
 \code{1 - lfsr}) record the settings.
 }

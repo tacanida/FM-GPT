@@ -21,11 +21,18 @@ the scale given by \code{scale}. The default 0 gives the plain lfsr.}
 
 \item{scale}{\code{"latent"} (default) or \code{"standardized"}, see Details. The
 standardized scale needs \code{fit$draws$latent_sd}, stored by FMGPT 0.6.0 and
-later.}
+later.
+Spike-and-slab fits (\code{loading_prior = "spike_slab"}) also get \code{pip}, the
+gene-by-trait inclusion probability
+\eqn{P(\beta_{jk} \neq 0) = P(\exists l: B_{jl} \neq 0, \lambda_{kl} \neq 0)}:
+the probability that at least one gene -> factor -> trait path is active.
+It needs no alignment of the factors. It says nothing about the size or
+sign of the effect: paths through two factors can cancel.}
 }
 \value{
 A list of \eqn{p \times q} matrices (genes in rows, phenotypes in
-columns): \code{mean}, \code{lower}, \code{upper}, \code{prob_pos}, \code{prob_neg} and \code{lfsr}.
+columns): \code{mean}, \code{lower}, \code{upper}, \code{prob_pos}, \code{prob_neg}, \code{lfsr} and,
+for spike-and-slab fits, \code{pip}.
 }
 \description{
 Summarises \eqn{B\Lambda^\top}, the effect of each gene's GReX on each

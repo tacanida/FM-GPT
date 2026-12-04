@@ -29,6 +29,29 @@ update_Lambda_cpp <- function(E, psi, F, phi, eta, const_psi) {
     .Call(`_FMGPT_update_Lambda_cpp`, E, psi, F, phi, eta, const_psi)
 }
 
+#' Spike-and-slab loadings: lambda_kl = z_kl * lambdatilde_kl
+#'
+#' Prior: lambdatilde_kl ~ N(0, v_kl), v_kl = 1 / (phi_kl eta_l) (the MGP
+#' prior), z_kl ~ Bernoulli(rho_l). For each row k, with
+#' P = F' diag(psi_k) F and h = F' diag(psi_k) e_k:
+#'
+#' 1. For l = 1..m in turn, a joint draw of (z_kl, lambdatilde_kl) given the
+#'    row's other loadings: z_kl with lambdatilde_kl integrated out,
+#'      log odds = logit(rho_l) - 0.5 log(1 + a v) + b^2 v / (2 (1 + a v)),
+#'      a = P_ll,  b = h_l - sum_{j != l} P_lj lambda_kj,
+#'    then lambdatilde_kl | z_kl: N(b / (a + 1/v), 1 / (a + 1/v)) if z_kl = 1,
+#'    its prior N(0, v) if z_kl = 0. Drawing lambdatilde_kl right after z_kl
+#'    keeps the next element's update conditional on a current lambda_kl
+#'    (a valid, partially collapsed Gibbs step).
+#' 2. A joint draw of the included lambdatilde_kS (S = {l : z_kl = 1}) from
+#'    their Gaussian full conditional (precision P_SS + diag(1/v_S)), which
+#'    helps when loadings of one row are correlated.
+#' Returns Lambda, Lambdatilde and Z.
+#' @noRd
+update_Lambda_ss_cpp <- function(E, psi, F, phi, eta, rho, Z, Lt, const_psi) {
+    .Call(`_FMGPT_update_Lambda_ss_cpp`, E, psi, F, phi, eta, rho, Z, Lt, const_psi)
+}
+
 #' Sequential update of (b_j, I_j, U_j.) for every gene (Eq. 2)
 #'
 #' Uses only the sufficient statistics S_xx = X_hat' X_hat and

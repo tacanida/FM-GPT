@@ -23,6 +23,7 @@ fmgpt(
   truncation = c("standardized", "raw"),
   min_loadings = 2L,
   add_init = c("zero", "prior"),
+  loading_prior = c("mgp", "spike_slab"),
   n_iter = 5000,
   burnin = floor(n_iter/2),
   thin = 1,
@@ -113,6 +114,29 @@ parameter is drawn from its prior in both cases. Prior draws can start a
 new factor in a quasi-separated mode for a binary trait (a huge loading
 with factor scores lined up with the 0/1 outcome), from which the Gibbs
 sampler rarely escapes.}
+
+\item{loading_prior}{Prior on the loadings. \code{"mgp"} (default) is the
+multiplicative gamma process shrinkage prior of Bhattacharya and Dunson
+(2011): loadings are shrunk towards zero but never exactly zero.
+\code{"spike_slab"} keeps that prior as the slab and adds element-wise
+inclusion indicators, \eqn{\lambda_{kl} = z_{kl}\tilde\lambda_{kl}},
+\eqn{\tilde\lambda_{kl} \sim N(0, \phi_{kl}^{-1}\eta_l^{-1})},
+\eqn{z_{kl} \sim Bernoulli(\rho_l)}, \eqn{\rho_l \sim Beta}(\code{rho_beta})
+(see \code{\link[=fmgpt_priors]{fmgpt_priors()}}). Loadings are then exactly zero when a trait does
+not load on a factor, which makes the posterior inclusion probabilities of
+loadings, of gene -> factor -> trait paths and of gene-by-trait effects
+(\code{pip} in \code{\link[=gene_trait_effects]{gene_trait_effects()}}) available. A factor is dropped by the
+adaptive step when fewer than \code{min_loadings} of its indicators are on;
+\code{epsilon} and \code{truncation} are not used. Summarise factors with
+\code{\link[=align_factors]{align_factors()}}, whose default is then \code{rotation = "match"} (permutation
+and sign only), which keeps the exact zeros. Spike-and-slab chains start
+from the varimax rotation of the spectral initialization, because
+inclusion updates cannot rotate the factors. Gene-level results are
+essentially those of \code{"mgp"}. For which traits a gene affects, keep the
+lfsr with a minimum effect size (\code{\link[=trait_claims]{trait_claims()}}): the gene-by-trait PIP
+is not calibrated for that question (see \code{vignette("fmgpt-2-fitting")}).
+With all-continuous phenotypes and large samples, extra factors on two
+traits can persist; \code{min_loadings = 3} removes them.}
 
 \item{n_iter, burnin, thin}{Total iterations, burn-in and thinning interval.}
 

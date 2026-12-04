@@ -1,7 +1,8 @@
 # FMGPT 0.6.0
 
 Default fits are unchanged: with the same seed and data, `fmgpt()` gives
-exactly the posterior draws of 0.5.0 (one draw element, `latent_sd`, is new).
+exactly the posterior draws of 0.5.0 (one draw element, `latent_sd`, is new),
+and the new spike-and-slab option below does not alter them.
 
 ## Which traits does a gene affect? (gene x trait lfsr)
 
@@ -57,6 +58,53 @@ exactly the posterior draws of 0.5.0 (one draw element, `latent_sd`, is new).
 * Vignette 4 explains the lfsr, the minimum effect size (with the migraine
   negative control) and pleiotropy claims; vignette 3 describes the
   hierarchical FDR (genes, then traits, then pleiotropy).
+
+## Spike-and-slab prior on the loadings (`loading_prior = "spike_slab"`)
+
+* `fmgpt(loading_prior = "spike_slab")` keeps the MGP prior as the slab and
+  adds an inclusion indicator to each loading: $\lambda_{kl} =
+  z_{kl}\tilde\lambda_{kl}$, $z_{kl} \sim$ Bernoulli($\rho_l$), with a
+  per-factor $\rho_l \sim$ Beta(`rho_beta`) (new in `fmgpt_priors()`,
+  default `c(1, 1)`). Loadings can then be exactly zero. The sampler stays exact
+  Gibbs with nothing to tune: each indicator is drawn with its slab value
+  integrated out, followed by a joint draw of a trait's included loadings.
+  A Geweke test covers the complete sweep. The default
+  `loading_prior = "mgp"` is unchanged.
+* The number of factors adapts as before. Under spike-and-slab, a factor is
+  dropped when fewer than `min_loadings` of its indicators are on; `epsilon`
+  and `truncation` are not used (setting them warns). Spike-and-slab chains
+  start from the varimax rotation of the spectral initialization.
+* New outputs for spike-and-slab fits:
+  * `draws$rho`;
+  * `align_factors(rotation = "match")`, the default for these fits, which
+    matches each draw's factors to the reference by permutation and sign only
+    (Hungarian algorithm), so the zeros are kept. It returns
+    `$inclusion$Lambda` ($P(\lambda_{kl} \ne 0)$) and `$inclusion$B`;
+  * a `pip` column in `gene_trait_effects()` and `trait_claims()` (the
+    probability of at least one active gene → factor → trait path);
+  * edge PIPs in `plot_paths()` (`edge_rule = "pip"`) and `mark = "pip"` in
+    `plot_effects()`;
+  * inclusion stars in `plot_loadings()`;
+  * `"rho"` and `"n_loadings"` traces in `plot_trace()`;
+  * `n_loadings` in `convergence()`;
+  * a spike-and-slab section in `summary()`.
+* Simulation on the EHR example (10 data sets, loci A-C, two chains, against
+  the MGP fits):
+  * every true loading had inclusion probability above 0.9; 20 of 360 true
+    zeros were above 0.5 (2 above 0.9);
+  * hypertension's weaker loading was always kept;
+  * the same 43 genes were selected, and the mean |PIP difference| was 0.015,
+    about the difference between two chains. A few borderline non-causal
+    genes had higher PIPs, confirmed with nine chains per prior (largest:
+    0.52 under MGP, 0.77 under spike-and-slab);
+  * trait claims at the default `delta` had a 10.5% false sign rate (MGP 9.4%);
+  * the mean number of factors was 2.53 (MGP 2.52); run time was 1.03 times MGP.
+
+  The gene × trait PIP is not a substitute for the lfsr with a minimum effect
+  size: claims selected on it at BFDR 0.1 were 22% false. A gene acting on
+  one axis keeps a small effect on the other axis in about half of the draws,
+  and paths that cancel count as active. Vignettes 2 and 4 describe the
+  prior and its outputs.
 
 # FMGPT 0.5.0
 

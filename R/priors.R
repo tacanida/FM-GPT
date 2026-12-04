@@ -35,6 +35,11 @@
 #'   variance \eqn{\sigma_j^2} in Equation (1) (joint mode); the default `0, 0`
 #'   is the Jeffreys prior \eqn{1/\sigma_j^2}.
 #' @param pi_gamma Beta(shape1, shape2) prior on \eqn{\pi^{(\gamma)}_j} (joint mode).
+#' @param rho_beta Beta(shape1, shape2) prior on the per-factor inclusion
+#'   probability \eqn{\rho_l} of the loadings under
+#'   `loading_prior = "spike_slab"` in [fmgpt()]: \eqn{\rho_l} is the prior
+#'   share of traits that factor \eqn{l} loads on. Unused under the default
+#'   MGP prior.
 #' @param adapt_alpha0,adapt_alpha1 Adaptation probability
 #'   \eqn{p(t) = \exp(\alpha_0 + \alpha_1 t)} for the number of factors.
 #' @param adapt_start First iteration at which the number of factors may adapt.
@@ -52,7 +57,7 @@ fmgpt_priors <- function(nu = 3, nu_discrete = NULL,
                          r_shape = 10, r_rate = 1,
                          upsilon2_shape = 1, upsilon2_rate = 0.1,
                          sigma2_shape = 0, sigma2_rate = 0,
-                         pi_gamma = c(1, 1),
+                         pi_gamma = c(1, 1), rho_beta = c(1, 1),
                          adapt_alpha0 = -1, adapt_alpha1 = -5e-4,
                          adapt_start = 20) {
   out <- as.list(environment())
@@ -73,7 +78,7 @@ fmgpt_priors <- function(nu = 3, nu_discrete = NULL,
       stop("`", nm, "` must be a single non-negative number.", call. = FALSE)
     }
   }
-  for (nm in c("a1_prior", "a2_prior", "pi1_beta", "pi2_beta", "pi_gamma")) {
+  for (nm in c("a1_prior", "a2_prior", "pi1_beta", "pi2_beta", "pi_gamma", "rho_beta")) {
     if (!is.numeric(out[[nm]]) || length(out[[nm]]) != 2L || any(out[[nm]] <= 0)) {
       stop("`", nm, "` must be two positive numbers.", call. = FALSE)
     }

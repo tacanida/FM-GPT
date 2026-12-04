@@ -157,6 +157,7 @@ print.fmgpt <- function(x, ...) {
       if (nc > 1L) sprintf("(%d chains)", nc),
       "  runtime:", sprintf("%.1fs", x$settings$runtime), "\n")
   tab <- table(x$draws$m)
+  if (is_spike_slab_fit(x)) cat("  loading prior: spike-and-slab (MGP slab, per-factor rho)\n")
   cat("  number of factors (posterior):", paste(names(tab), tab, sep = ": ", collapse = ", "), "\n")
   p <- sort(pip(x), decreasing = TRUE)
   cat("  top gene PIPs:\n")
@@ -222,10 +223,12 @@ summary.fmgpt <- function(object, alpha = 0.1, coverage = 0.95, min_purity = 0.5
     genes$unstable <- gc$unstable[match(genes$gene, gc$gene)]
   }
   if (!is.null(genes$traits)) genes <- genes[c(setdiff(names(genes), "traits"), "traits")]
+  ss <- if (is_spike_slab_fit(object)) loading_inclusion_summary(object)
   out <- list(genes = genes[order(-genes$pip), ], threshold = thr, alpha = alpha, n_chains = nc,
               credible_sets = cs, trait_claims = tc, delta = delta,
               m = table(object$draws$m), factor_variance = factor_variance(object),
-              mode = object$mode, runtime = object$settings$runtime)
+              mode = object$mode, runtime = object$settings$runtime,
+              loading_prior = object$settings$loading_prior %||% "mgp", spike_slab = ss)
   if (object$mode == "joint") out$pip_snp <- object$pip_snp
   if (!is.null(object$ppc) && nrow(object$ppc$cond_stats)) {
     pc <- ppc(object)
@@ -241,6 +244,13 @@ print.summary.fmgpt <- function(x, ...) {
       ")\n", sep = "")
   cat("Posterior of the truncation level m:\n")
   print(x$m)
+  if (!is.null(x$spike_slab)) {
+    ss <- x$spike_slab
+    cat(sprintf("Spike-and-slab loadings: %.1f nonzero loadings per draw (95%% interval %g-%g)\n",
+                ss$total["mean"], ss$total["lower"], ss$total["upper"]))
+    cat("By factor label (labels can switch; see align_factors()):\n")
+    print(ss$factors, row.names = FALSE, digits = 2)
+  }
   fv <- utils::head(x$factor_variance, 6)
   cat("Share of loading variance by eigen-direction of E[Lambda Lambda']:",
       paste(sprintf("%.2f", fv), collapse = " "), "\n")
@@ -266,6 +276,23 @@ print.summary.fmgpt <- function(x, ...) {
                 if (nu) paste0(" (", paste(x$genes$gene[x$genes$unstable], collapse = ", "), ")") else ""))
   }
   invisible(x)
+}
+
+# Spike-and-slab: posterior number of nonzero loadings (total per draw, and
+# per factor label while the factor exists) and the inclusion probabilities rho.
+loading_inclusion_summary <- function(fit) {
+  L <- fit$draws$Lambda
+  nz <- apply(!is.na(L) & L != 0, c(1, 3), sum)
+  nz <- matrix(nz, dim(L)[1])
+  present <- matrix(!is.na(L[, 1, ]), dim(L)[1])
+  tot <- rowSums(nz)
+  keep <- which(colMeans(present) > 0)
+  rho <- fit$draws$rho
+  fac <- data.frame(factor = keep, present = colMeans(present)[keep],
+                    nonzero = vapply(keep, function(l) mean(nz[present[, l], l]), 0),
+                    rho = if (!is.null(rho)) vapply(keep, function(l) mean(rho[present[, l], l]), 0) else NA)
+  qs <- stats::quantile(tot, c(0.025, 0.975), names = FALSE)
+  list(total = c(mean = mean(tot), lower = qs[1], upper = qs[2]), factors = fac)
 }
 
 # Eigenvalue shares of the posterior mean of Lambda Lambda' (rotation invariant).
@@ -321,8 +348,16 @@ factor_variance <- function(fit) {
 #' @param scale `"latent"` (default) or `"standardized"`, see Details. The
 #'   standardized scale needs `fit$draws$latent_sd`, stored by FMGPT 0.6.0 and
 #'   later.
+#' Spike-and-slab fits (`loading_prior = "spike_slab"`) also get `pip`, the
+#' gene-by-trait inclusion probability
+#' \eqn{P(\beta_{jk} \neq 0) = P(\exists l: B_{jl} \neq 0, \lambda_{kl} \neq 0)}:
+#' the probability that at least one gene -> factor -> trait path is active.
+#' It needs no alignment of the factors. It says nothing about the size or
+#' sign of the effect: paths through two factors can cancel.
+#'
 #' @return A list of \eqn{p \times q} matrices (genes in rows, phenotypes in
-#'   columns): `mean`, `lower`, `upper`, `prob_pos`, `prob_neg` and `lfsr`.
+#'   columns): `mean`, `lower`, `upper`, `prob_pos`, `prob_neg`, `lfsr` and,
+#'   for spike-and-slab fits, `pip`.
 #' @references Stephens M (2017). False discovery rates: a new deal.
 #'   Biostatistics 18(2), 275-294.
 #' @seealso [trait_claims()], [pleiotropy()]
@@ -346,7 +381,22 @@ gene_trait_effects <- function(fit, probs = c(0.025, 0.975), delta = 0,
               lower = apply(draws, c(2, 3), stats::quantile, probs[1]),
               upper = apply(draws, c(2, 3), stats::quantile, probs[2]))
   out <- c(out, sign_probs(draws, delta))
+  if (is_spike_slab_fit(fit)) out$pip <- gene_trait_pip(fit)
   lapply(out, function(x) { x <- matrix(x, length(dn[[1]])); dimnames(x) <- dn; x })
+}
+
+# P(beta_jk != 0): share of draws with an active path gene j -> factor -> trait k.
+gene_trait_pip <- function(fit) {
+  B <- fit$draws$B
+  L <- fit$draws$Lambda
+  p <- dim(B)[2]
+  q <- dim(L)[2]
+  out <- matrix(0, p, q)
+  for (s in seq_len(dim(B)[1])) {
+    ms <- seq_len(fit$draws$m[s])
+    out <- out + (tcrossprod(matrix(B[s, , ms] != 0, p), matrix(L[s, , ms] != 0, q)) > 0)
+  }
+  out / dim(B)[1]
 }
 
 # S x p x q draws of B Lambda', on the latent scale or divided by each trait's

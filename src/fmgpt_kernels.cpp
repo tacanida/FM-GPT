@@ -186,6 +186,78 @@ arma::mat update_Lambda_cpp(const arma::mat& E, const arma::mat& psi,
   return Lambda;
 }
 
+//' Spike-and-slab loadings: lambda_kl = z_kl * lambdatilde_kl
+//'
+//' Prior: lambdatilde_kl ~ N(0, v_kl), v_kl = 1 / (phi_kl eta_l) (the MGP
+//' prior), z_kl ~ Bernoulli(rho_l). For each row k, with
+//' P = F' diag(psi_k) F and h = F' diag(psi_k) e_k:
+//'
+//' 1. For l = 1..m in turn, a joint draw of (z_kl, lambdatilde_kl) given the
+//'    row's other loadings: z_kl with lambdatilde_kl integrated out,
+//'      log odds = logit(rho_l) - 0.5 log(1 + a v) + b^2 v / (2 (1 + a v)),
+//'      a = P_ll,  b = h_l - sum_{j != l} P_lj lambda_kj,
+//'    then lambdatilde_kl | z_kl: N(b / (a + 1/v), 1 / (a + 1/v)) if z_kl = 1,
+//'    its prior N(0, v) if z_kl = 0. Drawing lambdatilde_kl right after z_kl
+//'    keeps the next element's update conditional on a current lambda_kl
+//'    (a valid, partially collapsed Gibbs step).
+//' 2. A joint draw of the included lambdatilde_kS (S = {l : z_kl = 1}) from
+//'    their Gaussian full conditional (precision P_SS + diag(1/v_S)), which
+//'    helps when loadings of one row are correlated.
+//' Returns Lambda, Lambdatilde and Z.
+//' @noRd
+// [[Rcpp::export]]
+List update_Lambda_ss_cpp(const arma::mat& E, const arma::mat& psi,
+                          const arma::mat& F, const arma::mat& phi,
+                          const arma::vec& eta, const arma::vec& rho,
+                          arma::mat Z, arma::mat Lt, const LogicalVector& const_psi) {
+  const arma::uword q = E.n_cols, m = F.n_cols;
+  arma::mat Lambda(q, m);
+  arma::mat FtF = F.t() * F;
+  arma::vec lrho(m);
+  for (arma::uword l = 0; l < m; ++l) lrho(l) = logit(rho(l));
+  for (arma::uword k = 0; k < q; ++k) {
+    arma::mat P;
+    arma::vec h;
+    if (const_psi[k]) {
+      double w = psi(0, k);
+      P = w * FtF;
+      h = w * (F.t() * E.col(k));
+    } else {
+      arma::mat Fw = F.each_col() % psi.col(k);
+      P = F.t() * Fw;
+      h = Fw.t() * E.col(k);
+    }
+    arma::vec v = 1.0 / (phi.row(k).t() % eta);
+    arma::vec lam = (Z.row(k) % Lt.row(k)).t();
+    for (arma::uword l = 0; l < m; ++l) {
+      const double a = P(l, l);
+      const double b = h(l) - arma::dot(P.col(l), lam) + a * lam(l);
+      const double av = a * v(l);
+      const double lo = lrho(l) - 0.5 * std::log1p(av) + 0.5 * b * b * v(l) / (1.0 + av);
+      const int z = rbern_logit(lo);
+      Z(k, l) = z;
+      if (z == 1) {
+        const double prec = a + 1.0 / v(l);
+        Lt(k, l) = b / prec + R::norm_rand() / std::sqrt(prec);
+        lam(l) = Lt(k, l);
+      } else {
+        Lt(k, l) = std::sqrt(v(l)) * R::norm_rand();
+        lam(l) = 0.0;
+      }
+    }
+    arma::uvec S = arma::find(Z.row(k).t() > 0.5);
+    if (S.n_elem > 0) {
+      arma::mat PS = P.submat(S, S);
+      PS.diag() += 1.0 / v.elem(S);
+      arma::vec hS = h.elem(S);
+      arma::vec draw = rmvn_canonical(PS, hS);
+      for (arma::uword i = 0; i < S.n_elem; ++i) Lt(k, S(i)) = draw(i);
+    }
+    Lambda.row(k) = Z.row(k) % Lt.row(k);
+  }
+  return List::create(_["Lambda"] = Lambda, _["Lambdatilde"] = Lt, _["Z"] = Z);
+}
+
 //' Sequential update of (b_j, I_j, U_j.) for every gene (Eq. 2)
 //'
 //' Uses only the sufficient statistics S_xx = X_hat' X_hat and

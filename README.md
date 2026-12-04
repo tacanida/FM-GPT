@@ -5,7 +5,7 @@
 Within each genomic region, FM-GPT:
 
 - regresses a small number of latent phenotype factors on the genetically regulated expression (GReX) of the genes in the region, with gene-level and gene-by-factor selection;
-- links the factors to the phenotypes through sparse loadings, using a multiplicative gamma process shrinkage prior with an adaptively chosen number of factors;
+- links the factors to the phenotypes through sparse loadings, using a multiplicative gamma process shrinkage prior (or, optionally, a spike-and-slab prior that gives each loading an inclusion probability) with an adaptively chosen number of factors;
 - handles continuous, binary and count phenotypes jointly through Pólya–Gamma data augmentation.
 
 GReX can be supplied directly, or estimated jointly from an eQTL reference panel.
