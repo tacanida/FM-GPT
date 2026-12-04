@@ -19,7 +19,7 @@ ss_fit <- function(seed = 11, n_iter = 200, burnin = 100, ...) {
   sim <- ss_fit_data()
   set.seed(seed)
   fit <- fmgpt(sim$Y, sim$response_types, X_hat = sim$grex_gwas, covariates = sim$covariates,
-               n_iter = n_iter, burnin = burnin, loading_prior = "spike_slab", ...)
+               n_iter = n_iter, burnin = burnin, loading_prior = "spike_slab", column_prior = "mgp", ...)
   list(fit = fit, sim = sim)
 }
 
@@ -287,7 +287,7 @@ test_that("spike-and-slab fits extend exactly and run with chains", {
   run <- function(n_iter, ...) {
     set.seed(5)
     fmgpt(sim$Y, sim$response_types, X_hat = sim$grex_gwas, n_iter = n_iter, burnin = 20,
-          loading_prior = "spike_slab", ...)
+          loading_prior = "spike_slab", column_prior = "mgp", ...)
   }
   long <- run(100)
   short <- run(60)
@@ -383,7 +383,7 @@ test_that("hierarchical rho fits store mu, extend exactly and summarise", {
   run <- function(n_iter, ...) {
     set.seed(6)
     fmgpt(sim$Y, sim$response_types, X_hat = sim$grex_gwas, n_iter = n_iter, burnin = 20,
-          loading_prior = "spike_slab", rho_prior = "hierarchical", ...)
+          loading_prior = "spike_slab", rho_prior = "hierarchical", column_prior = "mgp", ...)
   }
   long <- run(100)
   expect_length(long$draws$rho_mu, 80)
@@ -561,14 +561,16 @@ test_that("CUSP fits store column states and count active columns only", {
   expect_length(ch$draws$rho_mu, 60)
 })
 
-test_that("column_prior = \"mgp\" is the default and CUSP options are validated", {
+test_that("column_prior = \"cusp\" is the spike-and-slab default and CUSP options are validated", {
   sim <- ss_fit_data()
   fit <- function(...) {
     set.seed(9)
     fmgpt(sim$Y, sim$response_types, X_hat = sim$grex_gwas, n_iter = 30, burnin = 10, ...)
   }
-  expect_identical(fit(loading_prior = "spike_slab")$draws,
-                   fit(loading_prior = "spike_slab", column_prior = "mgp")$draws)
+  d <- fit(loading_prior = "spike_slab")
+  expect_identical(d$draws, fit(loading_prior = "spike_slab", column_prior = "cusp")$draws)
+  expect_equal(d$settings$column_prior, "cusp")
+  expect_false(is.null(d$draws$n_active))
   expect_warning(g <- fit(column_prior = "cusp"), "only used")
   expect_identical(g$draws, fit()$draws)
   expect_warning(fit(loading_prior = "spike_slab", column_prior = "cusp", min_loadings = 3),
@@ -576,4 +578,28 @@ test_that("column_prior = \"mgp\" is the default and CUSP options are validated"
   expect_error(fmgpt_priors(cusp_alpha = 0), "cusp_alpha")
   expect_error(fmgpt_priors(cusp_theta = c(2, 0)), "cusp_theta")
   expect_error(fmgpt_priors(cusp_theta_inf = -1), "cusp_theta_inf")
+})
+
+test_that("common rho: one inclusion probability shared by all factors", {
+  s <- ss_state()
+  st <- FMGPT:::init_state(s$dat, s$pr, 3, loading_prior = "spike_slab", rho_prior = "common")
+  expect_true(FMGPT:::is_rho_common(st))
+  expect_length(unique(st$rho), 1)
+  expect_equal(st$rho[1], min(max(mean(st$Z_Lambda), 0.05), 0.95))
+  set.seed(3)
+  up <- FMGPT:::update_rho(st, s$dat, s$pr)
+  set.seed(3)
+  n <- sum(st$Z_Lambda)
+  expect_equal(up$rho, rep(rbeta(1, 1 + n, 1 + 6 * 3 - n), 3))
+  set.seed(4)
+  add <- FMGPT:::add_factor(up, s$dat, s$pr, "zero")
+  expect_equal(add$rho, rep(up$rho[1], 4))
+  skip_on_cran()
+  sim <- ss_fit_data()
+  set.seed(6)
+  f <- fmgpt(sim$Y, sim$response_types, X_hat = sim$grex_gwas, n_iter = 80, burnin = 20,
+             loading_prior = "spike_slab", rho_prior = "common")
+  r <- f$draws$rho
+  for (s in seq_along(f$draws$m)) expect_length(unique(r[s, seq_len(f$draws$m[s])]), 1)
+  expect_output(print(f), "common rho")
 })

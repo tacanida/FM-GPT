@@ -24,8 +24,8 @@ fmgpt(
   min_loadings = 2L,
   add_init = c("zero", "prior"),
   loading_prior = c("mgp", "spike_slab"),
-  rho_prior = c("per_factor", "hierarchical"),
-  column_prior = c("mgp", "cusp"),
+  rho_prior = c("per_factor", "hierarchical", "common"),
+  column_prior = c("cusp", "mgp"),
   n_iter = 5000,
   burnin = floor(n_iter/2),
   thin = 1,
@@ -143,7 +143,9 @@ traits can persist; \code{min_loadings = 3} removes them.}
 \item{rho_prior}{Prior on the per-factor inclusion probabilities
 \eqn{\rho_l} of \code{loading_prior = "spike_slab"} (ignored, with a warning,
 under \code{"mgp"}). \code{"per_factor"} (default): independent
-\eqn{\rho_l \sim Beta}(\code{rho_beta}). \code{"hierarchical"}:
+\eqn{\rho_l \sim Beta}(\code{rho_beta}). \code{"common"}: one inclusion probability
+shared by all factors, \eqn{\rho_l = \rho \sim Beta}(\code{rho_beta}), updated
+from the indicators of every factor. \code{"hierarchical"}:
 \eqn{\rho_l \sim Beta(\kappa\mu, \kappa(1-\mu))} with a common mean
 \eqn{\mu \sim Beta}(\code{rho_mu_beta}) and fixed concentration \eqn{\kappa}
 (\code{rho_kappa}, default \eqn{q}); see \code{\link[=fmgpt_priors]{fmgpt_priors()}}. The posterior mean of
@@ -155,13 +157,17 @@ included slightly fewer true-zero loadings than per-factor rho but kept
 more spurious factors, increasingly so for larger \eqn{\kappa}: pooling
 pulls the \eqn{\rho_l} of nearly empty factors up to \eqn{\mu}, so their
 indicators stay on. Keep the default \code{"per_factor"} unless you want the
-pooling, and then \eqn{\kappa \le q}.}
+pooling, and then \eqn{\kappa \le q}.
+A common rho has the same weakness without \code{column_prior = "cusp"}: it
+keeps the indicators of empty factors on, and in simulations the number
+of factors then grew towards \code{m_max}. With CUSP it kept fewer
+false loadings than per-factor rho on mixed-type data, but on data with
+only continuous traits its chains sometimes merged or split factors.
+The default stays \code{"per_factor"}.}
 
 \item{column_prior}{Column-level prior of spike-and-slab loadings
 (\code{loading_prior = "spike_slab"} only; ignored with a warning otherwise).
-\code{"mgp"} (default): the column scales follow the multiplicative gamma
-process, and the adaptive step drops a factor with fewer than
-\code{min_loadings} included loadings. \code{"cusp"}: each column also has an
+\code{"cusp"} (default): each column also has an
 active/inactive state, from the cumulative shrinkage process (CUSP) of
 Legramanti, Durante and Dunson (2020). The prior probability that column
 \eqn{l} is inactive increases with \eqn{l}. An active column's loadings
@@ -175,7 +181,11 @@ posterior quantity. The adaptive step only drops inactive columns, keeping
 one inactive spare, or adds a column when all others are active;
 \code{min_loadings}, \code{epsilon} and \code{truncation} are not used. Inclusion
 probabilities, gene-by-trait PIPs and \code{\link[=align_factors]{align_factors()}} count active
-columns only; \eqn{B\Lambda^\top} includes every column.}
+columns only; \eqn{B\Lambda^\top} includes every column. \code{"mgp"}: the
+column scales follow the multiplicative gamma process, and the adaptive
+step drops a factor with fewer than \code{min_loadings} included loadings. In simulations, \code{"mgp"}
+kept more spurious factors than \code{"cusp"}, most of all with continuous
+traits.}
 
 \item{n_iter, burnin, thin}{Total iterations, burn-in and thinning interval.}
 

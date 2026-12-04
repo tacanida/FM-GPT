@@ -137,7 +137,9 @@
 #' @param rho_prior Prior on the per-factor inclusion probabilities
 #'   \eqn{\rho_l} of `loading_prior = "spike_slab"` (ignored, with a warning,
 #'   under `"mgp"`). `"per_factor"` (default): independent
-#'   \eqn{\rho_l \sim Beta}(`rho_beta`). `"hierarchical"`:
+#'   \eqn{\rho_l \sim Beta}(`rho_beta`). `"common"`: one inclusion probability
+#'   shared by all factors, \eqn{\rho_l = \rho \sim Beta}(`rho_beta`), updated
+#'   from the indicators of every factor. `"hierarchical"`:
 #'   \eqn{\rho_l \sim Beta(\kappa\mu, \kappa(1-\mu))} with a common mean
 #'   \eqn{\mu \sim Beta}(`rho_mu_beta`) and fixed concentration \eqn{\kappa}
 #'   (`rho_kappa`, default \eqn{q}); see [fmgpt_priors()]. The posterior mean of
@@ -150,11 +152,15 @@
 #'   pulls the \eqn{\rho_l} of nearly empty factors up to \eqn{\mu}, so their
 #'   indicators stay on. Keep the default `"per_factor"` unless you want the
 #'   pooling, and then \eqn{\kappa \le q}.
+#'   A common rho has the same weakness without `column_prior = "cusp"`: it
+#'   keeps the indicators of empty factors on, and in simulations the number
+#'   of factors then grew towards `m_max`. With CUSP it kept fewer
+#'   false loadings than per-factor rho on mixed-type data, but on data with
+#'   only continuous traits its chains sometimes merged or split factors.
+#'   The default stays `"per_factor"`.
 #' @param column_prior Column-level prior of spike-and-slab loadings
 #'   (`loading_prior = "spike_slab"` only; ignored with a warning otherwise).
-#'   `"mgp"` (default): the column scales follow the multiplicative gamma
-#'   process, and the adaptive step drops a factor with fewer than
-#'   `min_loadings` included loadings. `"cusp"`: each column also has an
+#'   `"cusp"` (default): each column also has an
 #'   active/inactive state, from the cumulative shrinkage process (CUSP) of
 #'   Legramanti, Durante and Dunson (2020). The prior probability that column
 #'   \eqn{l} is inactive increases with \eqn{l}. An active column's loadings
@@ -168,7 +174,11 @@
 #'   one inactive spare, or adds a column when all others are active;
 #'   `min_loadings`, `epsilon` and `truncation` are not used. Inclusion
 #'   probabilities, gene-by-trait PIPs and [align_factors()] count active
-#'   columns only; \eqn{B\Lambda^\top} includes every column.
+#'   columns only; \eqn{B\Lambda^\top} includes every column. `"mgp"`: the
+#'   column scales follow the multiplicative gamma process, and the adaptive
+#'   step drops a factor with fewer than `min_loadings` included loadings. In simulations, `"mgp"`
+#'   kept more spurious factors than `"cusp"`, most of all with continuous
+#'   traits.
 #' @param n_iter,burnin,thin Total iterations, burn-in and thinning interval.
 #' @param n_chains Number of independent chains. With `n_chains > 1` each
 #'   chain gets its own L'Ecuyer-CMRG random-number stream (derived from one
@@ -253,7 +263,7 @@ fmgpt <- function(Y, response_types, X_hat = NULL,
                   m_init = NULL, m_fixed = NULL, m_max = NULL, epsilon = 0.1,
                   truncation = c("standardized", "raw"), min_loadings = 2L,
                   add_init = c("zero", "prior"), loading_prior = c("mgp", "spike_slab"),
-                  rho_prior = c("per_factor", "hierarchical"), column_prior = c("mgp", "cusp"),
+                  rho_prior = c("per_factor", "hierarchical", "common"), column_prior = c("cusp", "mgp"),
                   n_iter = 5000, burnin = floor(n_iter / 2), thin = 1,
                   n_chains = 1L, cores = 1L, ppc = FALSE, ppc_every = 10L, ppc_seed = NULL,
                   priors = fmgpt_priors(), keep_data = FALSE, verbose = FALSE) {
@@ -962,11 +972,16 @@ init_spike_slab <- function(st, dat, rho_prior = "per_factor") {
   st$Lambda <- st$Z_Lambda * st$Lambdatilde
   st$rho <- pmin(pmax(colMeans(st$Z_Lambda), 0.05), 0.95)
   if (rho_prior == "hierarchical") st$rho_mu <- mean(st$rho)
+  if (rho_prior == "common") {
+    st$rho <- rep(min(max(mean(st$Z_Lambda), 0.05), 0.95), ncol(st$Z_Lambda))
+    st$rho_common <- TRUE
+  }
   st
 }
 
 is_spike_slab <- function(st) !is.null(st$Z_Lambda)
 is_rho_hierarchical <- function(st) !is.null(st$rho_mu)
+is_rho_common <- function(st) isTRUE(st$rho_common)
 is_cusp <- function(st) !is.null(st$cusp_c)
 is_cusp_fit <- function(fit) identical(fit$settings$column_prior, "cusp")
 is_spike_slab_fit <- function(fit) identical(fit$settings$loading_prior, "spike_slab")

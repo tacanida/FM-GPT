@@ -70,7 +70,8 @@ and the new spike-and-slab option below does not alter them.
   integrated out, followed by a joint draw of a trait's included loadings.
   A Geweke test covers the complete sweep. The default
   `loading_prior = "mgp"` is unchanged.
-* The number of factors adapts as before. Under spike-and-slab, a factor is
+* With `column_prior = "mgp"` (the CUSP default is described below), the
+  number of factors adapts as before, but a factor is
   dropped when fewer than `min_loadings` of its indicators are on; `epsilon`
   and `truncation` are not used (setting them warns). Spike-and-slab chains
   start from the varimax rotation of the spectral initialization.
@@ -170,8 +171,27 @@ and the new spike-and-slab option below does not alter them.
     selections and trait claims were unchanged.
   * CUSP's remaining extra active columns have no or negligible loadings and
     follow the prior; `cusp_alpha = 2` lowered the EHR count to 2.3.
-* Defaults are unchanged: `column_prior = "mgp"` gives exactly the draws of
-  the previous spike-and-slab sampler.
+* `column_prior = "cusp"` is the default for spike-and-slab fits;
+  `column_prior = "mgp"` gives exactly the draws of the F1 spike-and-slab
+  sampler. MGP fits (`loading_prior = "mgp"`, the default) are unchanged.
+* `cusp_alpha` stays at 5. `cusp_alpha = 2` gave the right number of factors
+  more often on the three data sets above (EHR 2.3, all-continuous 2.6,
+  density 3.2 active factors), but on a truth with 6 factors on 24 mixed
+  traits it dropped a real factor in 37% of draws (23% for 5; in one data
+  set 84% against 14%). With `min_loadings = 2` that truth gave 15.6 factors.
+
+## Common inclusion probability (`rho_prior = "common"`)
+
+* `rho_prior = "common"` shares one inclusion probability across all factors,
+  $\rho_l = \rho \sim$ Beta(`rho_beta`), drawn from the indicators of every
+  factor. A Geweke test covers it with CUSP.
+* With CUSP it kept fewer false loadings on mixed-type data (EHR: 6 of 360
+  true zeros above 0.5, against 17 with per-factor rho) and fewer extra
+  factors. On all-continuous data, though, its chains sometimes merged or
+  split factors: false loadings rose from 1 to 7 and one true loading fell
+  below 0.5. With `column_prior = "mgp"` the number of factors grew to about
+  12 (truth 2 or 3), as empty factors kept their indicators on. Per-factor rho
+  stays the default.
 
 # FMGPT 0.5.0
 

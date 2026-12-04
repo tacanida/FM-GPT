@@ -159,7 +159,8 @@ print.fmgpt <- function(x, ...) {
   tab <- table(x$draws$m)
   if (is_spike_slab_fit(x)) {
     cat("  loading prior: spike-and-slab (MGP slab, ",
-        if (identical(x$settings$rho_prior, "hierarchical")) "hierarchical" else "per-factor", " rho",
+        switch(x$settings$rho_prior %||% "per_factor", hierarchical = "hierarchical",
+               common = "common", "per-factor"), " rho",
         if (is_cusp_fit(x)) ", CUSP column inclusion", ")\n", sep = "")
   }
   cat("  number of factors (posterior):", paste(names(tab), tab, sep = ": ", collapse = ", "), "\n")

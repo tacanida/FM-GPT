@@ -81,7 +81,10 @@ prior_state <- function(dat, pr) {
   }
   if (isTRUE(dat$spike_slab)) {
     # spike-and-slab: lambda = z * lambdatilde, lambdatilde from the MGP prior
-    if (isTRUE(dat$rho_hier)) {
+    if (isTRUE(dat$rho_common)) {
+      st$rho <- rep(rbeta(1, pr$rho_beta[1], pr$rho_beta[2]), m)
+      st$rho_common <- TRUE
+    } else if (isTRUE(dat$rho_hier)) {
       st$rho_mu <- rbeta(1, pr$rho_mu_beta[1], pr$rho_mu_beta[2])
       st$rho <- rbeta(m, pr$rho_kappa * st$rho_mu, pr$rho_kappa * (1 - st$rho_mu))
     } else {
@@ -160,12 +163,13 @@ test_functions <- function(st, dat) {
 # effective sample size: the loadings mix slowly (autocorrelation time ~60), so
 # naive or short-batch standard errors would understate it.
 run_geweke <- function(mode, M = 8000, Tsc = 30000, spike_slab = FALSE, rho_hier = FALSE,
-                       cusp = FALSE, m = 2) {
+                       cusp = FALSE, m = 2, rho_common = FALSE) {
   pr <- geweke_priors()
   dat0 <- geweke_setup(mode, m = m)
   dat0$spike_slab <- spike_slab
   dat0$rho_hier <- rho_hier
   dat0$cusp <- cusp
+  dat0$rho_common <- rho_common
   mc <- t(replicate(M, test_functions(prior_state(dat0, pr), dat0)))
   st <- prior_state(dat0, pr)
   dat <- draw_data(st, dat0)
@@ -217,5 +221,13 @@ test_that("Geweke test: spike-and-slab loadings with CUSP column inclusion", {
   skip_if_not_installed("coda")
   set.seed(2029)
   z <- run_geweke("plugin", spike_slab = TRUE, cusp = TRUE, m = 3)
+  expect_true(all(abs(z) < 4.5), info = paste(names(z), round(z, 2), collapse = " "))
+})
+
+test_that("Geweke test: CUSP column inclusion with a common rho", {
+  skip_on_cran()
+  skip_if_not_installed("coda")
+  set.seed(2030)
+  z <- run_geweke("plugin", spike_slab = TRUE, cusp = TRUE, m = 3, rho_common = TRUE)
   expect_true(all(abs(z) < 4.5), info = paste(names(z), round(z, 2), collapse = " "))
 })

@@ -187,6 +187,13 @@ update_factor_block <- function(st, dat, pr) {
 # then mu | rho by a slice-sampling update.
 update_rho <- function(st, dat, pr) {
   n_on <- colSums(st$Z_Lambda)
+  if (is_rho_common(st)) {
+    # one rho for all factors: rho | Z ~ Beta(a + sum n_l, b + q m - sum n_l)
+    ab <- pr$rho_beta %||% c(1, 1)
+    n <- sum(n_on)
+    st$rho <- rep(stats::rbeta(1, ab[1] + n, ab[2] + dat$q * length(n_on) - n), length(n_on))
+    return(st)
+  }
   if (is_rho_hierarchical(st)) {
     kappa <- rho_kappa(pr, dat)
     st$rho <- stats::rbeta(length(n_on), kappa * st$rho_mu + n_on,
@@ -537,7 +544,9 @@ add_factor <- function(st, dat, pr, init = "zero") {
     st$Lambda[, ncol(st$Lambda)] <- 0
     st$Lambdatilde <- cbind(st$Lambdatilde, lt_new)
     st$Z_Lambda <- cbind(st$Z_Lambda, 0)
-    st$rho <- c(st$rho, if (is_rho_hierarchical(st)) {
+    st$rho <- c(st$rho, if (is_rho_common(st)) {
+      st$rho[1]
+    } else if (is_rho_hierarchical(st)) {
       kappa <- rho_kappa(pr, dat)
       stats::rbeta(1, kappa * st$rho_mu, kappa * (1 - st$rho_mu))
     } else {
