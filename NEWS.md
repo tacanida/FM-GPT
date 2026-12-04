@@ -132,6 +132,47 @@ and the new spike-and-slab option below does not alter them.
   * Per-factor rho therefore stays the default. If you use hierarchical rho,
     keep $\kappa \le q$.
 
+## Column-level inclusion (`column_prior = "cusp"`)
+
+* `fmgpt(loading_prior = "spike_slab", column_prior = "cusp")` adds an
+  active/inactive state to every factor. It uses the cumulative shrinkage
+  process of Legramanti, Durante and Dunson (2020): column $l$ is active when
+  its indicator $c_l > l$, with stick-breaking weights from $v_h \sim$
+  Beta(1, `cusp_alpha`). An active column's loading scale is
+  $\theta_l \sim$ IG(`cusp_theta`), an inactive column's the small
+  `cusp_theta_inf` (new in `fmgpt_priors()`, defaults 5, `c(2, 2)` and 0.05).
+  The prior probability that a column is inactive increases with its index.
+  Each column's state is drawn with $\theta_l$ and its excluded loadings
+  integrated out (exact Gibbs, with nothing to tune), so the number of active
+  factors (`draws$n_active`) is a posterior quantity. The adaptive step only
+  removes inactive columns, keeping one inactive spare, or adds a column when
+  all others are active; `min_loadings`, `epsilon` and `truncation` are not
+  used. Under CUSP the loadings have no local Student-t scales, as in the
+  original: with them, the spike could imitate the slab.
+* Inclusion probabilities, gene × trait PIPs, `align_factors()`,
+  `n_loadings` and `summary()` count active columns only; `draws$theta`,
+  `draws$active` and `draws$n_active` are stored, and `plot_trace("n_active")`
+  and `convergence()` report the number of active factors. A Geweke test
+  covers the sweep.
+* Simulation comparing factor-number control under spike-and-slab (F1's
+  `min_loadings = 2`, `min_loadings = 3`, a rule allowing two-trait factors
+  only on binary or count traits, and CUSP):
+  * On the EHR example (truth 2 factors), all rules gave about 2.5 factors per
+    draw. The extra column carried no substantive loading under any rule.
+  * On all-continuous data (truth 2), the mean number of factors was 4.7 with
+    `min_loadings = 2`, 3.0 with `min_loadings = 3` and 2.9 active with CUSP.
+  * On a truth with factors on 3, 8 and 5 traits (truth 3), it was 5.4, 3.7
+    and 3.4 active.
+  * Counting only factors with at least two standardized loadings of 0.1 or
+    more, CUSP matched the truth in at least 99.7% of draws on all three data
+    sets (`min_loadings = 3`: 92-100%; `min_loadings = 2`: 67-100%).
+  * No rule lost a true loading or the narrow 3-trait factor, and gene
+    selections and trait claims were unchanged.
+  * CUSP's remaining extra active columns have no or negligible loadings and
+    follow the prior; `cusp_alpha = 2` lowered the EHR count to 2.3.
+* Defaults are unchanged: `column_prior = "mgp"` gives exactly the draws of
+  the previous spike-and-slab sampler.
+
 # FMGPT 0.5.0
 
 Default fits are unchanged: with the same seed and data, `fmgpt()` gives

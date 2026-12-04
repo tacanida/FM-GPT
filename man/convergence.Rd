@@ -35,7 +35,8 @@ depend on the labelling or rotation of the factors: every entry of
 \code{mu}, \code{tau2} (continuous phenotypes), \code{r} (count phenotypes), \code{s2},
 \code{pi1_beta}, \code{pi2_beta}, the number of factors \code{m} and, for spike-and-slab
 fits, the number of nonzero loadings \code{n_loadings} (and the common mean
-\code{rho_mu} with \code{rho_prior = "hierarchical"}). Individual loadings
+\code{rho_mu} with \code{rho_prior = "hierarchical"}, the number of active factors
+\code{n_active} with \code{column_prior = "cusp"}). Individual loadings
 and gene effects are never diagnosed: the factors can switch labels and
 rotate between chains, so their \eqn{\hat R} would be meaningless. Values
 of \eqn{\hat R} above 1.01 (Vehtari et al.'s recommendation) or bulk ESS

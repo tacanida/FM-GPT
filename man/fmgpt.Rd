@@ -25,6 +25,7 @@ fmgpt(
   add_init = c("zero", "prior"),
   loading_prior = c("mgp", "spike_slab"),
   rho_prior = c("per_factor", "hierarchical"),
+  column_prior = c("mgp", "cusp"),
   n_iter = 5000,
   burnin = floor(n_iter/2),
   thin = 1,
@@ -155,6 +156,26 @@ more spurious factors, increasingly so for larger \eqn{\kappa}: pooling
 pulls the \eqn{\rho_l} of nearly empty factors up to \eqn{\mu}, so their
 indicators stay on. Keep the default \code{"per_factor"} unless you want the
 pooling, and then \eqn{\kappa \le q}.}
+
+\item{column_prior}{Column-level prior of spike-and-slab loadings
+(\code{loading_prior = "spike_slab"} only; ignored with a warning otherwise).
+\code{"mgp"} (default): the column scales follow the multiplicative gamma
+process, and the adaptive step drops a factor with fewer than
+\code{min_loadings} included loadings. \code{"cusp"}: each column also has an
+active/inactive state, from the cumulative shrinkage process (CUSP) of
+Legramanti, Durante and Dunson (2020). The prior probability that column
+\eqn{l} is inactive increases with \eqn{l}. An active column's loadings
+have scale \eqn{\theta_l \sim IG}, an inactive column's the small
+\code{cusp_theta_inf} (see \code{\link[=fmgpt_priors]{fmgpt_priors()}}). As in Legramanti et al., the
+loadings have no local (Student-t) scales under CUSP; with them, the spike
+could imitate the slab. Each column's state is drawn with
+\eqn{\theta_l} and its excluded loadings integrated out (exact Gibbs, no
+tuning). The number of active factors (\code{draws$n_active}) is then a
+posterior quantity. The adaptive step only drops inactive columns, keeping
+one inactive spare, or adds a column when all others are active;
+\code{min_loadings}, \code{epsilon} and \code{truncation} are not used. Inclusion
+probabilities, gene-by-trait PIPs and \code{\link[=align_factors]{align_factors()}} count active
+columns only; \eqn{B\Lambda^\top} includes every column.}
 
 \item{n_iter, burnin, thin}{Total iterations, burn-in and thinning interval.}
 

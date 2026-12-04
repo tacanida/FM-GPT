@@ -787,13 +787,47 @@ factor's $\rho_l$ up to $\mu$, so its indicators stay on. The default
 `"per_factor"` is the better choice for most analyses.
 
 <div class="calloutwarn">
-With all-continuous phenotypes and large samples, spike-and-slab fits can
-keep extra factors that load strongly on two continuous traits. Such a
-factor absorbs residual covariance that a two-indicator factor cannot be
-told apart from. Check `summary()` and the trace of $m$. If the extra
-factors carry little loading variance, `align_factors()` with the `k` you
-expect summarises the main ones; `min_loadings = 3` also removes them.
+Spike-and-slab fits with the default `min_loadings = 2` rule can keep extra,
+nearly empty factors, especially with many continuous phenotypes and large
+samples. A factor whose loadings are all tiny has inclusion indicators that
+follow $\rho_l$, so it rarely falls below two included loadings. Check
+`summary()` and the trace of $m$. `column_prior = "cusp"` (below) or
+`min_loadings = 3` removes most of them.
 </div>
+
+## Column-level inclusion: `column_prior = "cusp"`
+
+`column_prior = "cusp"` gives every factor an active/inactive state, from
+the cumulative shrinkage process (CUSP) of Legramanti, Durante and Dunson
+(2020). The prior probability that factor $l$ is inactive grows with $l$.
+An inactive factor's loadings are confined to a small variance
+(`cusp_theta_inf`), and each factor's state is drawn from the data. The
+number of active factors is then a posterior quantity (`draws$n_active`,
+`summary()`, `plot_trace(fit, "n_active")`), and the adaptive step only
+removes factors the sampler has already switched off.
+
+```{r cusp-call, eval = FALSE}
+fit_cusp <- fmgpt(Y, types, X_hat = X_en[, genes_A], covariates = covariates,
+                  n_iter = 3000, burnin = 1000, n_chains = 2,
+                  loading_prior = "spike_slab", column_prior = "cusp")
+table(fit_cusp$draws$n_active)
+```
+
+Simulation results, comparing the mean number of factors per draw (active
+factors for CUSP):
+
+| data (true number of factors) | `min_loadings = 2` | `min_loadings = 3` | CUSP |
+|---|---|---|---|
+| EHR example (2) | 2.53 | 2.51 | 2.70 |
+| 12 continuous traits, $n = 2000$ (2) | 4.69 | 2.95 | 2.89 |
+| factors on 3, 8 and 5 of 12 traits (3) | 5.39 | 3.72 | 3.36 |
+
+Counting only factors with at least two standardized loadings of 0.1 or more,
+CUSP matched the truth in at least 99.7% of draws on all three data sets. No
+rule lost a true loading, and gene selections did not change. CUSP's
+remaining extra active factors are empty and follow the prior: with
+`fmgpt_priors(cusp_alpha = 2)`, which expects fewer active factors than the
+default 5, the EHR count fell to 2.30.
 
 # Priors (`fmgpt_priors()`)
 
@@ -825,6 +859,7 @@ fmgpt(Y, types, X_hat = X_en[, genes_C], covariates = covariates, n_iter = 3000,
 | `min_loadings` | 2 | 1 | 2 |
 | `add_init` | `"zero"` | `"prior"` | `"zero"` |
 | `loading_prior` | `"mgp"` | `"spike_slab"` | MGP; spike-and-slab when you want inclusion probabilities for loadings and paths |
+| `rho_prior`, `column_prior` (spike-and-slab) | `"per_factor"`, `"mgp"` | `"hierarchical"`, `"cusp"` | per-factor rho; `"cusp"` when spike-and-slab fits keep extra factors |
 | `m_fixed` | `NULL` (adaptive) | an integer | adaptive first, then fix $m$ for the full genome-wide run |
 | `pg_sampler` | `"series"` | `"hybrid"` | series; hybrid only to cross-check count-driven results |
 | `n_iter`, `burnin` | 5000, `n_iter/2` | – | 3000–5000 with 1000–2000 burn-in; check the running PIPs |

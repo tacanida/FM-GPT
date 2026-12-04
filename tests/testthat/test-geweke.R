@@ -13,7 +13,8 @@ geweke_priors <- function() {
                r_shape = 20, r_rate = 4, upsilon2_shape = 6,
                upsilon2_rate = 1, sigma2_shape = 6, sigma2_rate = 3, pi_gamma = c(2, 2),
                pi1_beta = c(2, 2), pi2_beta = c(2, 2), rho_beta = c(2, 2),
-               rho_kappa = 4, rho_mu_beta = c(3, 3))
+               rho_kappa = 4, rho_mu_beta = c(3, 3), cusp_alpha = 2, cusp_theta = c(6, 5),
+               cusp_theta_inf = 0.05)
 }
 
 rtrunc_gamma1 <- function(shape, rate) {
@@ -87,6 +88,18 @@ prior_state <- function(dat, pr) {
       st$rho <- rbeta(m, pr$rho_beta[1], pr$rho_beta[2])
     }
     st$Lambdatilde <- st$Lambda
+    if (isTRUE(dat$cusp)) {
+      # CUSP: sticks, column indicators, column scales; no local scales
+      st$cusp_v <- c(rbeta(m - 1, 1, pr$cusp_alpha), 1)
+      w <- FMGPT:::stick_weights(st$cusp_v)
+      st$cusp_c <- sample.int(m, m, replace = TRUE, prob = w)
+      act <- st$cusp_c > seq_len(m)
+      st$theta <- ifelse(act, 1 / rgamma(m, pr$cusp_theta[1], pr$cusp_theta[2]), pr$cusp_theta_inf)
+      st$phi[] <- 1
+      st$Lambdatilde <- matrix(rnorm(q * m, 0, rep(sqrt(st$theta), each = q)), q, m)
+      st$a1 <- st$a2 <- NA_real_
+      st$vartheta <- rep(NA_real_, m)
+    }
     st$Z_Lambda <- matrix(rbinom(q * m, 1, rep(st$rho, each = q)), q, m)
     st$Lambda <- st$Z_Lambda * st$Lambdatilde
   }
@@ -122,6 +135,14 @@ test_functions <- function(st, dat) {
            mu = mean(st$mu), mu2 = mean(st$mu^2), tau2 = mean(st$tau2, na.rm = TRUE),
            r = mean(st$r, na.rm = TRUE), F2 = mean(st$F_mat^2), alpha2 = mean(st$alpha^2),
            phi = mean(st$phi))
+  if (isTRUE(dat$cusp)) {
+    # the MGP quantities and the local scales are not part of the CUSP model
+    out <- out[setdiff(names(out), c("a1", "a2", "vt1", "vt2", "phi"))]
+    m <- length(st$cusp_c)
+    out <- c(out, n_active = sum(st$cusp_c > seq_len(m)), ltheta = mean(log(st$theta)),
+             act1 = st$cusp_c[1] > 1, c1 = st$cusp_c[1], c2 = st$cusp_c[2], v1 = st$cusp_v[1],
+             theta1 = st$theta[1])
+  }
   if (isTRUE(dat$spike_slab)) {
     out <- c(out, Z = mean(st$Z_Lambda), Z1 = mean(st$Z_Lambda[, 1]), rho = mean(st$rho),
              rho1 = st$rho[1], Lt2 = mean(st$Lambdatilde^2), nz_row1 = sum(st$Lambda[1, ] != 0))
@@ -138,11 +159,13 @@ test_functions <- function(st, dat) {
 # Monte Carlo standard error of the successive-conditional means uses the
 # effective sample size: the loadings mix slowly (autocorrelation time ~60), so
 # naive or short-batch standard errors would understate it.
-run_geweke <- function(mode, M = 8000, Tsc = 30000, spike_slab = FALSE, rho_hier = FALSE) {
+run_geweke <- function(mode, M = 8000, Tsc = 30000, spike_slab = FALSE, rho_hier = FALSE,
+                       cusp = FALSE, m = 2) {
   pr <- geweke_priors()
-  dat0 <- geweke_setup(mode)
+  dat0 <- geweke_setup(mode, m = m)
   dat0$spike_slab <- spike_slab
   dat0$rho_hier <- rho_hier
+  dat0$cusp <- cusp
   mc <- t(replicate(M, test_functions(prior_state(dat0, pr), dat0)))
   st <- prior_state(dat0, pr)
   dat <- draw_data(st, dat0)
@@ -186,5 +209,13 @@ test_that("Geweke test: spike-and-slab loadings with hierarchical rho", {
   skip_if_not_installed("coda")
   set.seed(2028)
   z <- run_geweke("plugin", spike_slab = TRUE, rho_hier = TRUE)
+  expect_true(all(abs(z) < 4.5), info = paste(names(z), round(z, 2), collapse = " "))
+})
+
+test_that("Geweke test: spike-and-slab loadings with CUSP column inclusion", {
+  skip_on_cran()
+  skip_if_not_installed("coda")
+  set.seed(2029)
+  z <- run_geweke("plugin", spike_slab = TRUE, cusp = TRUE, m = 3)
   expect_true(all(abs(z) < 4.5), info = paste(names(z), round(z, 2), collapse = " "))
 })

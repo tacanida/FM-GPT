@@ -51,6 +51,14 @@
 #'   included at rate \eqn{\mu}. `rho_kappa = NULL` (default) uses the number of
 #'   phenotypes \eqn{q}, so a factor's own indicators and the pooled mean get
 #'   equal weight.
+#' @param cusp_alpha,cusp_theta,cusp_theta_inf Column-level inclusion
+#'   (`column_prior = "cusp"` in [fmgpt()]; cumulative shrinkage process of
+#'   Legramanti, Durante and Dunson, 2020). Column \eqn{l} is active when its
+#'   indicator \eqn{c_l > l}, with \eqn{P(c_l = h) = \omega_h} from stick-breaking
+#'   weights \eqn{v_h \sim Beta(1, \alpha)} (`cusp_alpha`, about the prior expected
+#'   number of active columns). An active column's loading scale is
+#'   \eqn{\theta_l \sim IG}(`cusp_theta`); an inactive column's is the small
+#'   fixed `cusp_theta_inf`. The defaults are those of Legramanti et al.
 #' @param adapt_alpha0,adapt_alpha1 Adaptation probability
 #'   \eqn{p(t) = \exp(\alpha_0 + \alpha_1 t)} for the number of factors.
 #' @param adapt_start First iteration at which the number of factors may adapt.
@@ -70,6 +78,7 @@ fmgpt_priors <- function(nu = 3, nu_discrete = NULL,
                          sigma2_shape = 0, sigma2_rate = 0,
                          pi_gamma = c(1, 1), rho_beta = c(1, 1),
                          rho_kappa = NULL, rho_mu_beta = c(1, 1),
+                         cusp_alpha = 5, cusp_theta = c(2, 2), cusp_theta_inf = 0.05,
                          adapt_alpha0 = -1, adapt_alpha1 = -5e-4,
                          adapt_start = 20) {
   out <- as.list(environment())
@@ -83,7 +92,7 @@ fmgpt_priors <- function(nu = 3, nu_discrete = NULL,
   }
   pos <- c("nu", "a_sigma", "b_sigma", "mu_var", "alpha_var", "s2_shape",
            "s2_rate", "r_shape", "r_rate", "upsilon2_shape",
-           "upsilon2_rate")
+           "upsilon2_rate", "cusp_alpha", "cusp_theta_inf")
   for (nm in pos) {
     if (!is.numeric(out[[nm]]) || length(out[[nm]]) != 1L || !(out[[nm]] > 0)) {
       stop("`", nm, "` must be a single positive number.", call. = FALSE)
@@ -95,7 +104,7 @@ fmgpt_priors <- function(nu = 3, nu_discrete = NULL,
     }
   }
   for (nm in c("a1_prior", "a2_prior", "pi1_beta", "pi2_beta", "pi_gamma", "rho_beta",
-              "rho_mu_beta")) {
+              "rho_mu_beta", "cusp_theta")) {
     if (!is.numeric(out[[nm]]) || length(out[[nm]]) != 2L || any(out[[nm]] <= 0)) {
       stop("`", nm, "` must be two positive numbers.", call. = FALSE)
     }

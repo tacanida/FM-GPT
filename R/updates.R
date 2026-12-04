@@ -165,12 +165,14 @@ update_factor_block <- function(st, dat, pr) {
   st$F_mat <- update_F_cpp(E, st$psi, st$Lambda, factor_prior_mean(st, dat), diag(ncol(st$Lambda)),
                            dat$idx_cont - 1L, dat$idx_disc - 1L)
   if (is_spike_slab(st)) {
-    res <- update_Lambda_ss_cpp(E, st$psi, st$F_mat, st$phi, cumprod(st$vartheta), st$rho,
+    eta <- if (is_cusp(st)) 1 / st$theta else cumprod(st$vartheta)
+    res <- update_Lambda_ss_cpp(E, st$psi, st$F_mat, st$phi, eta, st$rho,
                                 st$Z_Lambda, st$Lambdatilde, dat$const_psi)
     st$Lambda <- res$Lambda
     st$Lambdatilde <- res$Lambdatilde
     st$Z_Lambda <- res$Z
     st <- update_rho(st, dat, pr)
+    if (is_cusp(st)) return(update_cusp(st, dat, pr))
   } else {
     st$Lambda <- update_Lambda_cpp(E, st$psi, st$F_mat, st$phi, cumprod(st$vartheta),
                                    dat$const_psi)
@@ -199,6 +201,79 @@ update_rho <- function(st, dat, pr) {
 
 rho_kappa <- function(pr, dat) pr$rho_kappa %||% dat$q
 
+# Stick-breaking weights omega_h = v_h prod_{j<h} (1 - v_j) (v_H = 1).
+stick_weights <- function(v) v * cumprod(c(1, 1 - v[-length(v)]))
+
+# CUSP column block (column_prior = "cusp"), after the loading kernel:
+# 1. For each column l, a joint draw of (c_l, theta_l, excluded lambdatilde)
+#    given the included slab values lambdatilde_{S,l} (S = rows with z_kl = 1):
+#      P(c_l = h) propto omega_h f_h, f_h the density of lambdatilde_{S,l}
+#      given phi with theta_l integrated out: N(0, theta_inf / phi_kl) for
+#      h <= l (spike, inactive); the inverse-gamma marginal for h > l (slab,
+#      active). The factors prod sqrt(phi_kl / (2 pi)) cancel. Then
+#      theta_l | c_l (theta_inf, or IG(a + n/2, b + sum_S phi lambdatilde^2 / 2))
+#      and the excluded lambdatilde from N(0, theta_l / phi_kl). The excluded
+#      values are not in the likelihood, so this is an exact block draw.
+# 2. v_h | c ~ Beta(1 + #{c_l = h}, alpha + #{c_l > h}), h < H; v_H = 1.
+# There are no local scales under CUSP (phi_kl = 1, as in Legramanti et al.):
+# with Student-t local scales a small phi_kl lets the spike N(0, theta_inf /
+# phi_kl) fit large loadings, and columns with clear signal switched to
+# inactive in a large share of draws.
+update_cusp <- function(st, dat, pr) {
+  q <- dat$q
+  H <- ncol(st$Lambda)
+  a <- pr$cusp_theta[1]
+  b <- pr$cusp_theta[2]
+  tinf <- pr$cusp_theta_inf
+  lom <- log(stick_weights(st$cusp_v))
+  for (l in seq_len(H)) {
+    S <- st$Z_Lambda[, l] > 0.5
+    n <- sum(S)
+    ss <- sum(st$phi[S, l] * st$Lambdatilde[S, l]^2)
+    lp <- lom + ifelse(seq_len(H) <= l, cusp_log_spike(n, ss, tinf), cusp_log_slab(n, ss, a, b))
+    w <- exp(lp - max(lp))
+    st$cusp_c[l] <- min(H, sum(cumsum(w) < stats::runif(1) * sum(w)) + 1L)
+    st$theta[l] <- if (st$cusp_c[l] > l) 1 / stats::rgamma(1, a + n / 2, b + ss / 2) else tinf
+    if (n < q) st$Lambdatilde[!S, l] <- stats::rnorm(q - n, 0, sqrt(st$theta[l] / st$phi[!S, l]))
+  }
+  if (H > 1) {
+    cnt <- tabulate(st$cusp_c, H)
+    above <- rev(cumsum(rev(cnt)))[-1]          # #{c_l > h}, h = 1..H-1
+    st$cusp_v <- c(stats::rbeta(H - 1, 1 + cnt[-H], pr$cusp_alpha + above), 1)
+  } else {
+    st$cusp_v <- 1
+  }
+  st
+}
+
+cusp_log_spike <- function(n, ss, tinf) -0.5 * n * log(tinf) - 0.5 * ss / tinf
+cusp_log_slab <- function(n, ss, a, b) {
+  a * log(b) + lgamma(a + n / 2) - lgamma(a) - (a + n / 2) * log(b + ss / 2)
+}
+
+# CUSP adaptation (Legramanti et al. 2020): with H* active columns, drop the
+# inactive ones but keep one inactive spare when H* < H - 1, otherwise add an
+# inactive column (up to m_max). Kept columns keep their order with the spare
+# last; their sticks are kept by position and v_H = 1.
+adapt_cusp <- function(st, dat, pr, m_max, add_init = "zero") {
+  H <- ncol(st$Lambda)
+  act <- st$cusp_c > seq_len(H)
+  Hs <- sum(act)
+  if (Hs < H - 1) {
+    keep <- c(which(act), max(which(!act)))
+    v <- st$cusp_v
+    st <- drop_factors(st, dat, keep)
+    Hn <- length(keep)
+    st$cusp_c <- c(rep(Hn, Hs), Hn)
+    st$cusp_v <- c(v[seq_len(Hn - 1)], 1)
+    return(st)
+  }
+  if (H >= m_max) return(st)
+  st <- add_factor(st, dat, pr, add_init)
+  st$cusp_c <- c(st$cusp_c, H + 1L)
+  st$cusp_v <- c(st$cusp_v[-H], stats::rbeta(1, 1, pr$cusp_alpha), 1)
+  st
+}
 # Log density of x = logit(mu) given rho, up to a constant:
 #   log Beta(mu; a, b) + sum_l log Beta(rho_l; kappa mu, kappa (1 - mu))
 #   + log(mu (1 - mu))  (Jacobian of mu = plogis(x)).
@@ -329,6 +404,7 @@ update_gene_block <- function(st, dat, pr) {
 # changes the adaptation, not the target.
 adapt_factors <- function(st, dat, pr, epsilon, m_max, truncation = "standardized",
                           min_loadings = 2L, add_init = "zero") {
+  if (is_cusp(st)) return(adapt_cusp(st, dat, pr, m_max, add_init))
   red <- redundant_factors(st, dat, epsilon, truncation, min_loadings)
   if (!any(red$redundant)) {
     if (ncol(st$Lambda) >= m_max) return(st)
@@ -416,6 +492,7 @@ drop_factors <- function(st, dat, keep) {
     st$Lambdatilde <- st$Lambdatilde[, keep, drop = FALSE]
     st$rho <- st$rho[keep]
   }
+  if (is_cusp(st)) st$theta <- st$theta[keep]
   st
 }
 
@@ -426,9 +503,15 @@ add_factor <- function(st, dat, pr, init = "zero") {
   q <- dat$q
   p <- nrow(st$b)
   nu <- nu_rows(dat, pr)
-  phi_new <- stats::rgamma(q, nu / 2, nu / 2)
-  vt_new <- stats::rgamma(1, st$a2, 1)
-  eta_new <- prod(st$vartheta) * vt_new
+  phi_new <- if (is_cusp(st)) rep(1, q) else stats::rgamma(q, nu / 2, nu / 2)
+  if (is_cusp(st)) {
+    # CUSP: the new column is inactive, its slab values drawn at theta_inf
+    vt_new <- NA_real_
+    eta_new <- 1 / pr$cusp_theta_inf
+  } else {
+    vt_new <- stats::rgamma(1, st$a2, 1)
+    eta_new <- prod(st$vartheta) * vt_new
+  }
   lam_new <- if (init == "zero") numeric(q) else stats::rnorm(q, 0, sqrt(1 / (phi_new * eta_new)))
   b_new <- stats::rnorm(p, 0, sqrt(st$s2))
   U_new <- as.numeric(stats::runif(p) < st$pi2)
@@ -462,6 +545,7 @@ add_factor <- function(st, dat, pr, init = "zero") {
       stats::rbeta(1, ab[1], ab[2])
     })
     dimnames(st$Lambdatilde) <- dimnames(st$Z_Lambda) <- NULL
+    if (is_cusp(st)) st$theta <- c(st$theta, pr$cusp_theta_inf)
   }
   dimnames(st$Lambda) <- dimnames(st$phi) <- dimnames(st$b) <- NULL
   dimnames(st$U_beta) <- dimnames(st$B) <- dimnames(st$F_mat) <- NULL

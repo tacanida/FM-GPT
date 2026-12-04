@@ -27,6 +27,9 @@ fmgpt_priors(
   rho_beta = c(1, 1),
   rho_kappa = NULL,
   rho_mu_beta = c(1, 1),
+  cusp_alpha = 5,
+  cusp_theta = c(2, 2),
+  cusp_theta_inf = 0.05,
   adapt_alpha0 = -1,
   adapt_alpha1 = -5e-04,
   adapt_start = 20
@@ -94,6 +97,15 @@ concentration \eqn{\kappa} (\code{rho_kappa}) sets how strongly each
 included at rate \eqn{\mu}. \code{rho_kappa = NULL} (default) uses the number of
 phenotypes \eqn{q}, so a factor's own indicators and the pooled mean get
 equal weight.}
+
+\item{cusp_alpha, cusp_theta, cusp_theta_inf}{Column-level inclusion
+(\code{column_prior = "cusp"} in \code{\link[=fmgpt]{fmgpt()}}; cumulative shrinkage process of
+Legramanti, Durante and Dunson, 2020). Column \eqn{l} is active when its
+indicator \eqn{c_l > l}, with \eqn{P(c_l = h) = \omega_h} from stick-breaking
+weights \eqn{v_h \sim Beta(1, \alpha)} (\code{cusp_alpha}, about the prior expected
+number of active columns). An active column's loading scale is
+\eqn{\theta_l \sim IG}(\code{cusp_theta}); an inactive column's is the small
+fixed \code{cusp_theta_inf}. The defaults are those of Legramanti et al.}
 
 \item{adapt_alpha0, adapt_alpha1}{Adaptation probability
 \eqn{p(t) = \exp(\alpha_0 + \alpha_1 t)} for the number of factors.}

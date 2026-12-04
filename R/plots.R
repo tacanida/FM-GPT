@@ -183,8 +183,9 @@ align_factors <- function(fit, k = NULL, threshold = 0.05, rotation = NULL,
   stopifnot(inherits(fit, "fmgpt"))
   rotation <- rotation %||% (if (is_spike_slab_fit(fit)) "match" else "varimax")
   rotation <- match.arg(rotation, c("varimax", "none", "match"))
-  L <- fit$draws$Lambda
-  B <- fit$draws$B
+  # CUSP fits: only active factors are aligned (inactive columns set to zero)
+  L <- active_lambda_draws(fit)
+  B <- active_lambda_draws(fit, fit$draws$B)
   S <- dim(L)[1]
   q <- dim(L)[2]
   p <- dim(B)[2]
@@ -416,7 +417,8 @@ hungarian_max <- function(W) {
 #'   and `"rho"`, the loading inclusion probability of each factor label (up to
 #'   the posterior median of \eqn{m}; labels can switch when factors are
 #'   added or dropped); with `rho_prior = "hierarchical"` also `"rho_mu"`,
-#'   the common mean of the \eqn{\rho_l}.
+#'   the common mean of the \eqn{\rho_l}; with `column_prior = "cusp"` also
+#'   `"n_active"`, the number of active factors.
 #'
 #' Individual loadings or gene effects are not traced because they are not
 #' identified (see [align_factors()]).
@@ -444,9 +446,12 @@ plot_trace <- function(fit, which = c("m", "s2", "pi1_beta", "tau2", "mu", "r", 
                        traits = NULL, effects = 2, alpha = 0.1, layout = TRUE) {
   stopifnot(inherits(fit, "fmgpt"))
   allowed <- c("m", "s2", "pi1_beta", "pi2_beta", "a1", "a2", "tau2", "mu", "r", "effects",
-               "running_pip", "rho", "n_loadings", "rho_mu")
+               "running_pip", "rho", "n_loadings", "rho_mu", "n_active")
   if (any(c("rho", "n_loadings") %in% which) && !is_spike_slab_fit(fit)) {
     stop("\"rho\" and \"n_loadings\" are traced for spike-and-slab fits only.", call. = FALSE)
+  }
+  if ("n_active" %in% which && is.null(fit$draws$n_active)) {
+    stop("\"n_active\" is traced for fits with column_prior = \"cusp\" only.", call. = FALSE)
   }
   if ("rho_mu" %in% which && is.null(fit$draws$rho_mu)) {
     stop("\"rho_mu\" is traced for spike-and-slab fits with rho_prior = \"hierarchical\" only.",
@@ -463,11 +468,13 @@ plot_trace <- function(fit, which = c("m", "s2", "pi1_beta", "tau2", "mu", "r", 
   labels <- c(m = "Number of factors m", s2 = "Gene-effect scale s2",
               pi1_beta = "Gene inclusion probability pi1", pi2_beta = "Factor inclusion probability pi2",
               a1 = "Shrinkage shape a1", a2 = "Shrinkage shape a2",
-              rho_mu = "Common mean mu of the inclusion probabilities rho")
+              rho_mu = "Common mean mu of the inclusion probabilities rho",
+              n_active = "Number of active factors (CUSP)")
   panels <- list()
   for (w in which) {
     if (w %in% names(labels)) {
-      panels[[w]] <- list(x = fit$draws[[w]], main = labels[[w]], step = w == "m",
+      panels[[w]] <- list(x = as.numeric(fit$draws[[w]]), main = labels[[w]],
+                          step = w %in% c("m", "n_active"),
                           ylim = if (w %in% c("pi1_beta", "pi2_beta", "rho_mu")) c(0, 1))
     } else if (w %in% c("tau2", "mu", "r")) {
       keep <- switch(w, tau2 = traits[types[traits] == "continuous"],
@@ -488,7 +495,7 @@ plot_trace <- function(fit, which = c("m", "s2", "pi1_beta", "tau2", "mu", "r", 
     } else if (w == "running_pip") {
       panels[["running_pip"]] <- list(running_pip = TRUE)
     } else if (w == "n_loadings") {
-      L <- fit$draws$Lambda
+      L <- active_lambda_draws(fit)
       panels[["n_loadings"]] <- list(x = rowSums(matrix(!is.na(L) & L != 0, dim(L)[1])),
                                      main = "Number of nonzero loadings", step = TRUE)
     } else if (w == "rho") {

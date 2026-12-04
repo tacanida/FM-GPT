@@ -424,3 +424,156 @@ test_that("rho_prior = \"per_factor\" is the default and hierarchical options ar
   expect_error(fmgpt_priors(rho_mu_beta = c(1, -1)), "rho_mu_beta")
   expect_error(fit(loading_prior = "spike_slab", rho_prior = "pooled"), "should be one of")
 })
+
+# ---- column-level inclusion (column_prior = "cusp") ----
+
+cusp_state <- function(H = 4) {
+  s <- ss_state(m = 3)
+  pr <- fmgpt_priors(cusp_alpha = 3)
+  st <- FMGPT:::init_state(s$dat, pr, H, loading_prior = "spike_slab", column_prior = "cusp")
+  list(dat = s$dat, st = st, pr = pr)
+}
+
+test_that("CUSP start: last column is the inactive spare, no local scales, no random numbers", {
+  s <- cusp_state(4)
+  st <- s$st
+  expect_true(FMGPT:::is_cusp(st))
+  expect_equal(st$cusp_c, rep(4, 4))
+  expect_equal(st$cusp_c > 1:4, c(TRUE, TRUE, TRUE, FALSE))
+  expect_equal(st$Lambda[, 4], rep(0, 6))
+  expect_equal(st$theta[4], s$pr$cusp_theta_inf)
+  expect_equal(st$cusp_v, c(rep(1 / 4, 3), 1))
+  expect_true(all(st$phi == 1))
+  set.seed(1); a <- FMGPT:::init_state(s$dat, s$pr, 4, loading_prior = "spike_slab", column_prior = "cusp")
+  ra <- .Random.seed
+  set.seed(1); b <- FMGPT:::init_state(s$dat, s$pr, 4, loading_prior = "spike_slab")
+  expect_identical(ra, .Random.seed)
+})
+
+test_that("column indicator probabilities match a brute-force integration over theta", {
+  s <- cusp_state(4)
+  st <- s$st
+  pr <- s$pr
+  l <- 2
+  st$Z_Lambda[, l] <- c(1, 1, 0, 1, 0, 0)
+  st$Lambdatilde[, l] <- c(0.6, -0.3, 2, 0.25, -1, 0.1)
+  st$cusp_v <- c(0.3, 0.5, 0.4, 1)
+  lt <- st$Lambdatilde[st$Z_Lambda[, l] == 1, l]
+  a <- pr$cusp_theta[1]; b <- pr$cusp_theta[2]; tinf <- pr$cusp_theta_inf
+  slab <- integrate(function(th) vapply(th, function(t) prod(dnorm(lt, 0, sqrt(t))), 0) *
+                      exp(a * log(b) - lgamma(a) - (a + 1) * log(th) - b / th), 0, Inf)$value
+  spike <- prod(dnorm(lt, 0, sqrt(tinf)))
+  w <- FMGPT:::stick_weights(st$cusp_v)
+  expect_equal(sum(w), 1)
+  p <- w * ifelse(seq_len(4) <= l, spike, slab)
+  p <- p / sum(p)
+  # the closed-form marginals agree with the integrals (up to the common factor)
+  n <- length(lt); ss <- sum(lt^2)
+  expect_equal(FMGPT:::cusp_log_slab(n, ss, a, b) - FMGPT:::cusp_log_spike(n, ss, tinf),
+               log(slab) - log(spike), tolerance = 1e-6)
+  # draws of c_l from update_cusp() follow p
+  set.seed(4)
+  draws <- replicate(6000, FMGPT:::update_cusp(st, s$dat, pr)$cusp_c[l])
+  freq <- tabulate(draws, 4) / 6000
+  expect_true(all(abs(freq - p) < 4 * sqrt(p * (1 - p) / 6000) + 1e-3),
+              info = paste(round(freq, 3), round(p, 3)))
+})
+
+test_that("CUSP adaptation drops inactive columns but keeps one spare, or adds one", {
+  s <- cusp_state(5)
+  st <- s$st
+  st$Z_Lambda[, 1:4] <- 1
+  st$Lambda <- st$Z_Lambda * st$Lambdatilde
+  # columns 2 and 4 inactive, 5 inactive (spare): keep 1, 3 and the last inactive (5)
+  st$cusp_c <- c(5, 1, 5, 2, 5)
+  st$theta <- c(1.1, 0.05, 0.9, 0.05, 0.05)
+  st$cusp_v <- c(0.2, 0.3, 0.4, 0.5, 1)
+  out <- FMGPT:::adapt_cusp(st, s$dat, s$pr, 8)
+  expect_equal(ncol(out$Lambda), 3)
+  expect_equal(out$Lambda, st$Lambda[, c(1, 3, 5)])
+  expect_equal(out$theta, st$theta[c(1, 3, 5)])
+  expect_equal(out$rho, st$rho[c(1, 3, 5)])
+  expect_equal(out$F_mat, st$F_mat[, c(1, 3, 5)])
+  expect_equal(out$cusp_c > 1:3, c(TRUE, TRUE, FALSE))
+  expect_equal(out$cusp_v, c(0.2, 0.3, 1))
+  # every column but the spare active: a column is added, inactive, after it
+  st2 <- out
+  set.seed(2)
+  add <- FMGPT:::adapt_cusp(st2, s$dat, s$pr, 8)
+  expect_equal(ncol(add$Lambda), 4)
+  expect_equal(add$cusp_c > 1:4, c(TRUE, TRUE, FALSE, FALSE))
+  expect_equal(add$theta[4], s$pr$cusp_theta_inf)
+  expect_equal(add$Lambda[, 4], rep(0, 6))
+  expect_equal(length(add$cusp_v), 4)
+  expect_equal(add$cusp_v[4], 1)
+  expect_true(all(add$phi == 1))
+  # at m_max nothing is added
+  expect_equal(ncol(FMGPT:::adapt_cusp(st2, s$dat, s$pr, 3)$Lambda), 3)
+  # adapt_factors() dispatches to the CUSP rule whatever min_loadings is
+  expect_equal(FMGPT:::adapt_factors(st, s$dat, s$pr, 0.1, 8, min_loadings = 6)$cusp_c > 1:3,
+               c(TRUE, TRUE, FALSE))
+})
+
+test_that("CUSP fits store column states and count active columns only", {
+  skip_on_cran()
+  sim <- ss_fit_data()
+  run <- function(n_iter, ...) {
+    set.seed(12)
+    fmgpt(sim$Y, sim$response_types, X_hat = sim$grex_gwas, n_iter = n_iter, burnin = 20,
+          loading_prior = "spike_slab", column_prior = "cusp", ...)
+  }
+  long <- run(120)
+  d <- long$draws
+  expect_equal(long$settings$column_prior, "cusp")
+  expect_equal(dim(d$active), dim(d$theta))
+  expect_equal(d$n_active, rowSums(d$active, na.rm = TRUE))
+  for (s in seq_along(d$m)) {
+    ms <- seq_len(d$m[s])
+    expect_false(d$active[s, d$m[s]])      # the last column is always inactive
+    expect_true(all(d$theta[s, ms][!d$active[s, ms]] == 0.05))
+  }
+  expect_true(all(is.na(d$a1)))
+  # gene x trait PIP counts active paths only
+  B <- d$B; L <- d$Lambda
+  man <- matrix(0, dim(B)[2], dim(L)[2])
+  for (s in seq_along(d$m)) {
+    ms <- seq_len(d$m[s])
+    on <- d$active[s, ms]
+    man <- man + ((matrix(B[s, , ms] != 0, dim(B)[2]) %*%
+                     t(matrix(L[s, , ms] != 0, dim(L)[2]) * rep(on, each = dim(L)[2]))) > 0)
+  }
+  expect_equal(unname(gene_trait_effects(long)$pip), man / length(d$m))
+  expect_output(print(summary(long)), "active factors")
+  expect_output(print(long), "CUSP")
+  expect_true("n_active" %in% convergence(long)$parameters$parameter)
+  pdf(NULL)
+  tr <- plot_trace(long, c("n_active", "m"))
+  dev.off()
+  expect_true("n_active" %in% names(tr))
+  af <- align_factors(long, k = 1)
+  expect_true(all(af$inclusion$Lambda >= 0 & af$inclusion$Lambda <= 1))
+  # extend reproduces a longer run; chains run
+  short <- run(70)
+  ext <- fmgpt_extend(short, 50, Y = sim$Y, X_hat = sim$grex_gwas)
+  for (el in names(long$draws)) expect_identical(ext$draws[[el]], long$draws[[el]], label = el)
+  ch <- run(50, n_chains = 2, priors = fmgpt_priors(cusp_alpha = 2), rho_prior = "hierarchical")
+  expect_length(ch$draws$n_active, 60)
+  expect_length(ch$draws$rho_mu, 60)
+})
+
+test_that("column_prior = \"mgp\" is the default and CUSP options are validated", {
+  sim <- ss_fit_data()
+  fit <- function(...) {
+    set.seed(9)
+    fmgpt(sim$Y, sim$response_types, X_hat = sim$grex_gwas, n_iter = 30, burnin = 10, ...)
+  }
+  expect_identical(fit(loading_prior = "spike_slab")$draws,
+                   fit(loading_prior = "spike_slab", column_prior = "mgp")$draws)
+  expect_warning(g <- fit(column_prior = "cusp"), "only used")
+  expect_identical(g$draws, fit()$draws)
+  expect_warning(fit(loading_prior = "spike_slab", column_prior = "cusp", min_loadings = 3),
+                 "not used with column_prior")
+  expect_error(fmgpt_priors(cusp_alpha = 0), "cusp_alpha")
+  expect_error(fmgpt_priors(cusp_theta = c(2, 0)), "cusp_theta")
+  expect_error(fmgpt_priors(cusp_theta_inf = -1), "cusp_theta_inf")
+})

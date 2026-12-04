@@ -159,8 +159,8 @@ print.fmgpt <- function(x, ...) {
   tab <- table(x$draws$m)
   if (is_spike_slab_fit(x)) {
     cat("  loading prior: spike-and-slab (MGP slab, ",
-        if (identical(x$settings$rho_prior, "hierarchical")) "hierarchical" else "per-factor", " rho)\n",
-        sep = "")
+        if (identical(x$settings$rho_prior, "hierarchical")) "hierarchical" else "per-factor", " rho",
+        if (is_cusp_fit(x)) ", CUSP column inclusion", ")\n", sep = "")
   }
   cat("  number of factors (posterior):", paste(names(tab), tab, sep = ": ", collapse = ", "), "\n")
   p <- sort(pip(x), decreasing = TRUE)
@@ -258,6 +258,11 @@ print.summary.fmgpt <- function(x, ...) {
       cat(sprintf("Hierarchical rho: common mean mu %.2f (95%% interval %.2f-%.2f), kappa = %g\n",
                   ss$rho_mu["mean"], ss$rho_mu["lower"], ss$rho_mu["upper"], ss$rho_kappa))
     }
+    if (!is.null(ss$n_active)) {
+      cat("Column-level inclusion (CUSP): posterior of the number of active factors\n")
+      cat("(loading counts above are of active factors; m includes inactive ones):\n")
+      print(ss$n_active)
+    }
   }
   fv <- utils::head(x$factor_variance, 6)
   cat("Share of loading variance by eigen-direction of E[Lambda Lambda']:",
@@ -289,7 +294,7 @@ print.summary.fmgpt <- function(x, ...) {
 # Spike-and-slab: posterior number of nonzero loadings (total per draw, and
 # per factor label while the factor exists) and the inclusion probabilities rho.
 loading_inclusion_summary <- function(fit) {
-  L <- fit$draws$Lambda
+  L <- active_lambda_draws(fit)
   nz <- apply(!is.na(L) & L != 0, c(1, 3), sum)
   nz <- matrix(nz, dim(L)[1])
   present <- matrix(!is.na(L[, 1, ]), dim(L)[1])
@@ -307,6 +312,7 @@ loading_inclusion_summary <- function(fit) {
     out$rho_mu <- c(mean = mean(mu), lower = qm[1], upper = qm[2])
     out$rho_kappa <- fit$settings$priors$rho_kappa %||% length(fit$phenotype_names)
   }
+  if (!is.null(fit$draws$n_active)) out$n_active <- table(fit$draws$n_active)
   out
 }
 
@@ -400,10 +406,22 @@ gene_trait_effects <- function(fit, probs = c(0.025, 0.975), delta = 0,
   lapply(out, function(x) { x <- matrix(x, length(dn[[1]])); dimnames(x) <- dn; x })
 }
 
+# Loading draws with the columns of inactive factors (column_prior = "cusp")
+# set to zero: inclusion probabilities count active columns only.
+active_lambda_draws <- function(fit, L = fit$draws$Lambda) {
+  act <- fit$draws$active
+  if (is.null(act)) return(L)
+  off <- !is.na(act) & !act
+  if (any(off)) {
+    for (s in which(rowSums(off) > 0)) L[s, , off[s, ]] <- 0
+  }
+  L
+}
+
 # P(beta_jk != 0): share of draws with an active path gene j -> factor -> trait k.
 gene_trait_pip <- function(fit) {
   B <- fit$draws$B
-  L <- fit$draws$Lambda
+  L <- active_lambda_draws(fit)
   p <- dim(B)[2]
   q <- dim(L)[2]
   out <- matrix(0, p, q)
