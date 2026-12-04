@@ -11,6 +11,7 @@
   min_purity = 0.5,
   delta = default_delta,
   traits_rule = c("lfsr", "pip"),
+  max_lfsr = default_max_lfsr,
   ...
 )
 }
@@ -33,9 +34,12 @@ pairs whose inclusion probability \eqn{P(\beta_{jk} \neq 0)} passes
 \code{\link[=bfdr]{bfdr()}} at \code{alpha} (\code{trait_claims()$pip_selected}), without direction:
 the gene reaches the trait through at least one active path, whatever the
 size or sign of its net effect. In simulations the PIP rule had the same
-power as the lfsr rule but about twice its false claims (22\% against 10\%
-at \code{alpha = 0.1}), mostly zero or negligible effects of a gene on the
+power as the lfsr rule but far more false claims (17\% against 0.4\% at
+\code{alpha = 0.1}), mostly zero or negligible effects of a gene on the
 traits of the axis it does not act on.}
+
+\item{max_lfsr}{Largest lfsr (for \code{traits_rule = "pip"}, largest
+\code{1 - pip}) of a listed trait; see \code{\link[=trait_claims]{trait_claims()}}.}
 
 \item{...}{Unused.}
 }

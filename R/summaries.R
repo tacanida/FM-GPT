@@ -179,6 +179,8 @@ print.fmgpt <- function(x, ...) {
 #'   [credible_sets()].
 #' @param delta Minimum standardized effect size of the gene-by-trait claims
 #'   behind the `traits` column (see [trait_claims()]).
+#' @param max_lfsr Largest lfsr (for `traits_rule = "pip"`, largest
+#'   `1 - pip`) of a listed trait; see [trait_claims()].
 #' @param traits_rule Rule behind the `traits` column. `"lfsr"` (default):
 #'   the claims selected by [trait_claims()] on \eqn{lfsr_\delta}, listed with
 #'   their direction. `"pip"` (spike-and-slab fits only): the gene-by-trait
@@ -186,8 +188,8 @@ print.fmgpt <- function(x, ...) {
 #'   [bfdr()] at `alpha` (`trait_claims()$pip_selected`), without direction:
 #'   the gene reaches the trait through at least one active path, whatever the
 #'   size or sign of its net effect. In simulations the PIP rule had the same
-#'   power as the lfsr rule but about twice its false claims (22% against 10%
-#'   at `alpha = 0.1`), mostly zero or negligible effects of a gene on the
+#'   power as the lfsr rule but far more false claims (17% against 0.4% at
+#'   `alpha = 0.1`), mostly zero or negligible effects of a gene on the
 #'   traits of the axis it does not act on.
 #' @param ... Unused.
 #' @return An object of class `summary.fmgpt` with a gene table (PIP, BFDR
@@ -212,7 +214,8 @@ print.fmgpt <- function(x, ...) {
 #'   the effective number of factors.
 #' @export
 summary.fmgpt <- function(object, alpha = 0.1, coverage = 0.95, min_purity = 0.5,
-                          delta = default_delta, traits_rule = c("lfsr", "pip"), ...) {
+                          delta = default_delta, traits_rule = c("lfsr", "pip"),
+                          max_lfsr = default_max_lfsr, ...) {
   traits_rule <- match.arg(traits_rule)
   if (traits_rule == "pip" && !is_spike_slab_fit(object)) {
     stop("traits_rule = \"pip\" needs a fit with loading_prior = \"spike_slab\": ",
@@ -223,7 +226,7 @@ summary.fmgpt <- function(object, alpha = 0.1, coverage = 0.95, min_purity = 0.5
   genes <- data.frame(gene = names(p), pip = p, selected = p >= thr, row.names = NULL)
   tc <- NULL
   if (!is.null(object$draws$latent_sd) && !anyNA(object$draws$latent_sd)) {
-    tc <- trait_claims(object, alpha = alpha, delta = delta)
+    tc <- trait_claims(object, alpha = alpha, delta = delta, max_lfsr = max_lfsr)
     sel <- if (traits_rule == "pip") tc$pip_selected else tc$selected
     genes$traits <- vapply(genes$gene, function(g) {
       x <- tc[tc$gene == g & sel, , drop = FALSE]
@@ -248,6 +251,7 @@ summary.fmgpt <- function(object, alpha = 0.1, coverage = 0.95, min_purity = 0.5
   ss <- if (is_spike_slab_fit(object)) loading_inclusion_summary(object)
   out <- list(genes = genes[order(-genes$pip), ], threshold = thr, alpha = alpha, n_chains = nc,
               credible_sets = cs, trait_claims = tc, delta = delta, traits_rule = traits_rule,
+              max_lfsr = max_lfsr,
               m = table(object$draws$m), factor_variance = factor_variance(object),
               mode = object$mode, runtime = object$settings$runtime,
               loading_prior = object$settings$loading_prior %||% "mgp", spike_slab = ss)
@@ -294,8 +298,9 @@ print.summary.fmgpt <- function(x, ...) {
                 x$alpha))
   } else if (!is.null(x$trait_claims)) {
     cat(sprintf(paste0("traits: effects of at least %g latent SD per SD of GReX, selected at BFDR %.2f ",
-                       "over the gene x trait claims of the selected genes (see trait_claims())\n"),
-                x$delta, x$alpha))
+                       "over the gene x trait claims of the selected genes, each with lfsr <= %g ",
+                       "(see trait_claims())\n"),
+                x$delta, x$alpha, x$max_lfsr %||% 1))
   }
   if (!is.null(x$credible_sets)) {
     cat("\n")
@@ -479,6 +484,13 @@ sign_probs <- function(draws, delta) {
   pp <- colMeans(draws > delta, dims = 1)
   pn <- colMeans(draws < -delta, dims = 1)
   list(prob_pos = pp, prob_neg = pn, lfsr = 1 - pmax(pp, pn))
+}
+
+check_max_lfsr <- function(max_lfsr) {
+  if (!is.numeric(max_lfsr) || length(max_lfsr) != 1L || is.na(max_lfsr) || max_lfsr <= 0 || max_lfsr > 1) {
+    stop("`max_lfsr` must be a single number in (0, 1].", call. = FALSE)
+  }
+  invisible(TRUE)
 }
 
 check_delta <- function(delta) {

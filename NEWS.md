@@ -40,7 +40,9 @@ and the new spike-and-slab option below does not alter them.
 
   At `delta = 0.05` the realized false sign rate (9.1%, SE 1.7%) matches the
   nominal 10% and the model's expected count, and every true effect larger
-  than 0.05 was found with the right sign.
+  than 0.05 was found with the right sign. These numbers are for the plain
+  BFDR selection; the per-claim cap added below (`max_lfsr = 0.5`) gives 279
+  claims with no false sign at `delta = 0.05`.
 * New `pleiotropy()`: for each gene and named groups of traits, the posterior
   probability of an effect beyond `delta` on at least one trait of every
   group (optionally with signs), computed from the joint draws, with a
@@ -204,13 +206,34 @@ and the new spike-and-slab option below does not alter them.
   attribute `pip_threshold`) for this rule, `NA` for MGP fits;
   `traits_rule = "pip"` on an MGP fit is an error.
 * Comparison on the EHR simulation (30 spike-and-slab fits at the default
-  settings, pairs of the 43 selected genes, `alpha = 0.1`): the lfsr rule made
-  311 claims with 10.0% false (wrong sign or true effect at most $\delta$), the
-  PIP rule 367 with 23.7% false (21.0% with a true effect of exactly zero),
-  both finding all 280 true effects larger than $\delta$. The 61 claims made
-  only by the PIP rule all had true effects of at most 0.017, mostly zero,
-  and migraine (no true effect) got 10 PIP claims against 1. The lfsr rule
-  therefore stays the default.
+  settings, pairs of the 43 selected genes, `alpha = 0.1`, with the cap
+  below): the lfsr rule made 280 claims with 0.4% false (wrong sign or true
+  effect at most $\delta$) and found 279 of the 280 true effects larger than
+  $\delta$; the PIP rule made 336 claims with 16.7% false and found all 280.
+  Of the 56 claims made only by the PIP rule, 55 had true effects of at most
+  $\delta$ (45 exactly zero). Migraine (no true effect) got 4 PIP claims and
+  no lfsr claim. Without the cap the lfsr rule made 311 claims (10.0% false)
+  and the PIP rule 367 (23.7%). The lfsr rule therefore stays the default.
+
+## Per-claim cap on the lfsr (`max_lfsr`)
+
+* `trait_claims()` and `summary()` gain `max_lfsr` (default 0.5): a claim is
+  selected only if BFDR selects it *and* its lfsr is at most `max_lfsr` (for
+  `pip_selected`, `1 - pip` at most `max_lfsr`). BFDR selects the largest set
+  whose mean lfsr is at most `alpha`; when most claims are near-certain, that
+  set can include a few with lfsr near 1, which are almost certainly wrong.
+  `max_lfsr = 1` gives the plain BFDR selection.
+* On the EHR simulation at `delta = 0.05` (30 fits each), 30 of the 31 false
+  claims of the plain selection had lfsr above 0.5. With the cap the false
+  sign rate fell from 9.1% to 0% (MGP fits) and from 9.7% to 0.4%
+  (spike-and-slab), and 279 of 280 true effects were still found (280
+  before). `max_lfsr = alpha` lost 2-3 true effects at `delta = 0.05` and
+  cut power from 0.95 to 0.81 at `delta = 0.1`. At `delta = 0` the cap changes
+  nothing (every lfsr is then at most 0.5), so the minimum effect size is
+  still needed.
+* This changes the default trait claims of `trait_claims()`, `summary()` and
+  `plot_effects()`; posterior draws and gene selections are unchanged.
+  `pleiotropy()` is not capped.
 
 # FMGPT 0.5.0
 

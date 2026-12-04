@@ -11,7 +11,8 @@ trait_claims(
   genes = NULL,
   family = c("selected", "all"),
   scale = c("standardized", "latent"),
-  probs = c(0.025, 0.975)
+  probs = c(0.025, 0.975),
+  max_lfsr = default_max_lfsr
 )
 }
 \arguments{
@@ -32,6 +33,10 @@ PIPs at \code{alpha}; \code{"all"}: every gene.}
 \code{"latent"}.}
 
 \item{probs}{Quantiles for the credible intervals.}
+
+\item{max_lfsr}{Largest lfsr of a selected claim (default 0.5); 1 gives the
+plain BFDR selection of earlier versions. For \code{pip_selected} the cap
+applies to \code{1 - pip}.}
 }
 \value{
 A data frame with one row per gene and trait of the family:
@@ -45,10 +50,10 @@ inclusion probability \eqn{P(\beta_{jk} \neq 0)} for spike-and-slab fits,
 \code{pip_selected}. \code{pip_selected} applies \code{\link[=bfdr]{bfdr()}} at \code{alpha} to \code{pip}
 over the same family (spike-and-slab fits only, \code{NA} otherwise): the
 alternative rule of \code{summary(traits_rule = "pip")}. It has no direction
-or minimum size, and in simulations its realized FDR was about twice the
-nominal level; \code{selected} is the recommended rule. The
-attributes \code{alpha}, \code{delta}, \code{scale}, \code{threshold} (the cutoff on
-\code{1 - lfsr}) and \code{pip_threshold} record the settings.
+or minimum size; in simulations 17\% of its claims were false, against
+0.4\% for \code{selected}, the recommended rule. The
+attributes \code{alpha}, \code{delta}, \code{max_lfsr}, \code{scale}, \code{threshold} (the cutoff
+on \code{1 - lfsr}) and \code{pip_threshold} record the settings.
 }
 \description{
 Turns the posterior draws of the gene-by-trait effects
@@ -64,7 +69,15 @@ By default the family is hierarchical: genes are first selected by
 \code{\link[=bfdr]{bfdr()}} on their PIPs at level \code{alpha} (pooled over regions when \code{fit} is
 a list), and the gene-by-trait claims of those genes form the family. The
 claims are then selected like genes: the largest set whose mean error
-probability is at most \code{alpha}, i.e. \code{\link[=bfdr]{bfdr()}} applied to \code{1 - lfsr}.
+probability is at most \code{alpha}, i.e. \code{\link[=bfdr]{bfdr()}} applied to \code{1 - lfsr},
+keeping only claims with \code{lfsr <= max_lfsr}. Without the cap, when most
+claims are near-certain the set can include a few claims that are probably
+wrong (lfsr near 1) while its mean error stays below \code{alpha}. In
+simulations nearly all false claims at the default \code{delta} were of this
+kind: the default cap of 0.5 (a claim must be more likely right than wrong)
+lowered the false sign rate from about 10\% to under 1\% and lost one of 280
+true effects. \code{max_lfsr = alpha} holds every claim to \code{alpha}; the BFDR step
+then no longer binds, and power fell for larger \code{delta}.
 
 Effects are on the standardized scale by default: \eqn{\beta^*_{jk}} is the
 change in trait \eqn{k}'s latent variable, in standard deviations, per

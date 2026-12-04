@@ -4,6 +4,9 @@
 # per SD of GReX), chosen from the verification simulation of FMGPT 0.6.0.
 default_delta <- 0.05
 
+# Default cap on the lfsr of a selected claim (see trait_claims()).
+default_max_lfsr <- 0.5
+
 #' Which traits does each gene affect?
 #'
 #' Turns the posterior draws of the gene-by-trait effects
@@ -18,7 +21,15 @@ default_delta <- 0.05
 #' [bfdr()] on their PIPs at level `alpha` (pooled over regions when `fit` is
 #' a list), and the gene-by-trait claims of those genes form the family. The
 #' claims are then selected like genes: the largest set whose mean error
-#' probability is at most `alpha`, i.e. [bfdr()] applied to `1 - lfsr`.
+#' probability is at most `alpha`, i.e. [bfdr()] applied to `1 - lfsr`,
+#' keeping only claims with `lfsr <= max_lfsr`. Without the cap, when most
+#' claims are near-certain the set can include a few claims that are probably
+#' wrong (lfsr near 1) while its mean error stays below `alpha`. In
+#' simulations nearly all false claims at the default `delta` were of this
+#' kind: the default cap of 0.5 (a claim must be more likely right than wrong)
+#' lowered the false sign rate from about 10% to under 1% and lost one of 280
+#' true effects. `max_lfsr = alpha` holds every claim to `alpha`; the BFDR step
+#' then no longer binds, and power fell for larger `delta`.
 #'
 #' Effects are on the standardized scale by default: \eqn{\beta^*_{jk}} is the
 #' change in trait \eqn{k}'s latent variable, in standard deviations, per
@@ -33,6 +44,9 @@ default_delta <- 0.05
 #'   and the selection are pooled over regions).
 #' @param alpha Bayesian FDR level, used both for the genes and for the claims.
 #' @param delta Minimum effect size (on the scale given by `scale`).
+#' @param max_lfsr Largest lfsr of a selected claim (default 0.5); 1 gives the
+#'   plain BFDR selection of earlier versions. For `pip_selected` the cap
+#'   applies to `1 - pip`.
 #' @param genes Genes whose claims form the family (names). Overrides `family`.
 #' @param family `"selected"` (default): the genes selected by [bfdr()] on the
 #'   PIPs at `alpha`; `"all"`: every gene.
@@ -51,10 +65,10 @@ default_delta <- 0.05
 #'   `pip_selected`. `pip_selected` applies [bfdr()] at `alpha` to `pip`
 #'   over the same family (spike-and-slab fits only, `NA` otherwise): the
 #'   alternative rule of `summary(traits_rule = "pip")`. It has no direction
-#'   or minimum size, and in simulations its realized FDR was about twice the
-#'   nominal level; `selected` is the recommended rule. The
-#'   attributes `alpha`, `delta`, `scale`, `threshold` (the cutoff on
-#'   `1 - lfsr`) and `pip_threshold` record the settings.
+#'   or minimum size; in simulations 17% of its claims were false, against
+#'   0.4% for `selected`, the recommended rule. The
+#'   attributes `alpha`, `delta`, `max_lfsr`, `scale`, `threshold` (the cutoff
+#'   on `1 - lfsr`) and `pip_threshold` record the settings.
 #' @seealso [gene_trait_effects()], [pleiotropy()], [bfdr()]
 #' @examples
 #' set.seed(1)
@@ -67,10 +81,11 @@ default_delta <- 0.05
 #' @export
 trait_claims <- function(fit, alpha = 0.1, delta = default_delta, genes = NULL,
                          family = c("selected", "all"), scale = c("standardized", "latent"),
-                         probs = c(0.025, 0.975)) {
+                         probs = c(0.025, 0.975), max_lfsr = default_max_lfsr) {
   family <- match.arg(family)
   scale <- match.arg(scale)
   check_delta(delta)
+  check_max_lfsr(max_lfsr)
   fits <- as_region_list(fit)
   fam <- family_genes(fits, alpha, genes, family)
   rows <- lapply(seq_along(fits), function(i) {
@@ -82,15 +97,16 @@ trait_claims <- function(fit, alpha = 0.1, delta = default_delta, genes = NULL,
   out <- do.call(rbind, rows)
   if (is.null(out)) out <- empty_claims(is_region_list(fit))
   thr <- if (nrow(out)) bfdr(1 - out$lfsr, alpha) else 1 + .Machine$double.eps
-  out$selected <- (1 - out$lfsr) >= thr & !is.na(out$direction)
+  out$selected <- (1 - out$lfsr) >= thr & !is.na(out$direction) & out$lfsr <= max_lfsr
   pthr <- NA_real_
   out$pip_selected <- rep(NA, nrow(out))
   if (nrow(out) && !anyNA(out$pip)) {
     pthr <- bfdr(out$pip, alpha)
-    out$pip_selected <- out$pip >= pthr
+    out$pip_selected <- out$pip >= pthr & (1 - out$pip) <= max_lfsr
   }
   rownames(out) <- NULL
-  structure(out, alpha = alpha, delta = delta, scale = scale, threshold = thr, pip_threshold = pthr)
+  structure(out, alpha = alpha, delta = delta, max_lfsr = max_lfsr, scale = scale, threshold = thr,
+            pip_threshold = pthr)
 }
 
 # One data frame of claims for the genes `g` of one fit.

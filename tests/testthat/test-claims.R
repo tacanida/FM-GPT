@@ -118,8 +118,9 @@ test_that("trait_claims selects like bfdr() on 1 - lfsr over the family", {
     e <- gene_trait_effects(fit, delta = delta, scale = "standardized")
     expect_equal(nrow(tc), 20)
     expect_equal(tc$lfsr, as.vector(t(e$lfsr)))
-    expect_equal(tc$selected, (1 - tc$lfsr) >= bfdr(1 - tc$lfsr, 0.1))
-    expect_equal(tc$selected, bfdr_select(1 - tc$lfsr, 0.1))
+    expect_equal(tc$selected, (1 - tc$lfsr) >= bfdr(1 - tc$lfsr, 0.1) & tc$lfsr <= 0.5)
+    expect_equal(tc$selected, bfdr_select(1 - tc$lfsr, 0.1) & tc$lfsr <= 0.5)
+    expect_equal(attr(tc, "max_lfsr"), 0.5)
     expect_lte(mean(tc$lfsr[tc$selected]), 0.1)
     expect_equal(tc$direction[tc$selected], ifelse(tc$prob_pos >= tc$prob_neg, "+", "-")[tc$selected])
     expect_equal(attr(tc, "delta"), delta)
@@ -135,7 +136,7 @@ test_that("trait_claims selects like bfdr() on 1 - lfsr over the family", {
   tl <- trait_claims(list(a = fit, b = fit), family = "all")
   expect_equal(nrow(tl), 40)
   expect_equal(unique(tl$region), c("a", "b"))
-  expect_equal(tl$selected, bfdr_select(1 - tl$lfsr, 0.1))
+  expect_equal(tl$selected, bfdr_select(1 - tl$lfsr, 0.1) & tl$lfsr <= 0.5)
   # nothing in the family: an empty table with the usual columns
   fz <- fake_fit(array(0, c(10, 2, 2)))
   te <- trait_claims(fz)
@@ -231,4 +232,28 @@ test_that("plot_effects() marks lfsr claims or credible intervals", {
   expect_equal(pc$marked, pc$lower > 0 | pc$upper < 0)
   expect_silent(plot_effects(fit, values = "prob"))
   expect_error(plot_effects(fit, values = "x"), "TRUE, FALSE")
+})
+
+test_that("max_lfsr drops claims that BFDR admits to fill the error budget", {
+  S <- 100
+  beta <- array(1, c(S, 1, 20))
+  beta[, 1, 20] <- 0
+  beta[1:5, 1, 20] <- 0.3                 # trait 20: lfsr 0.95, direction "+"
+  fit <- fake_fit(beta)
+  plain <- trait_claims(fit, family = "all", max_lfsr = 1)
+  expect_equal(plain$lfsr[20], 0.95)
+  expect_true(plain$selected[20])          # mean lfsr 0.95 / 20 < 0.1
+  expect_true(all(plain$selected))
+  capped <- trait_claims(fit, family = "all")
+  expect_false(capped$selected[20])
+  expect_true(all(capped$selected[1:19]))
+  expect_identical(trait_claims(fit, family = "all", max_lfsr = 0.95)$selected, plain$selected)
+  fit$draws$I_beta <- matrix(1, S, 1)
+  fit$mode <- "plugin"
+  expect_false(grepl("t20", summary(fit)$genes$traits[1]))
+  expect_true(grepl("t20\\+", summary(fit, max_lfsr = 1)$genes$traits[1]))
+  expect_output(print(summary(fit)), "lfsr <= 0.5")
+  for (bad in list(0, 1.5, NA_real_, c(0.2, 0.3), "a")) {
+    expect_error(trait_claims(fit, max_lfsr = bad), "max_lfsr")
+  }
 })

@@ -622,7 +622,8 @@ test_that("trait_claims() adds the PIP rule and summary() switches with traits_r
   expect_false(anyNA(tc$pip_selected))
   thr <- bfdr(tc$pip, 0.1)
   expect_equal(attr(tc, "pip_threshold"), thr)
-  expect_identical(tc$pip_selected, tc$pip >= thr)
+  expect_identical(tc$pip_selected, tc$pip >= thr & tc$pip >= 0.5)
+  expect_identical(trait_claims(f, family = "all", max_lfsr = 1)$pip_selected, tc$pip >= thr)
   sm <- summary(f)
   expect_equal(sm$traits_rule, "lfsr")
   tcs <- sm$trait_claims

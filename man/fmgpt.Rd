@@ -127,9 +127,9 @@ inclusion indicators, \eqn{\lambda_{kl} = z_{kl}\tilde\lambda_{kl}},
 (see \code{\link[=fmgpt_priors]{fmgpt_priors()}}). Loadings are then exactly zero when a trait does
 not load on a factor, which makes the posterior inclusion probabilities of
 loadings, of gene -> factor -> trait paths and of gene-by-trait effects
-(\code{pip} in \code{\link[=gene_trait_effects]{gene_trait_effects()}}) available. A factor is dropped by the
-adaptive step when fewer than \code{min_loadings} of its indicators are on;
-\code{epsilon} and \code{truncation} are not used. Summarise factors with
+(\code{pip} in \code{\link[=gene_trait_effects]{gene_trait_effects()}}) available. The number of factors is
+set by \code{column_prior} (default \code{"cusp"}, below); \code{epsilon} and
+\code{truncation} are not used. Summarise factors with
 \code{\link[=align_factors]{align_factors()}}, whose default is then \code{rotation = "match"} (permutation
 and sign only), which keeps the exact zeros. Spike-and-slab chains start
 from the varimax rotation of the spectral initialization, because
@@ -137,8 +137,9 @@ inclusion updates cannot rotate the factors. Gene-level results are
 essentially those of \code{"mgp"}. For which traits a gene affects, keep the
 lfsr with a minimum effect size (\code{\link[=trait_claims]{trait_claims()}}): the gene-by-trait PIP
 is not calibrated for that question (see \code{vignette("fmgpt-2-fitting")}).
-With all-continuous phenotypes and large samples, extra factors on two
-traits can persist; \code{min_loadings = 3} removes them.}
+With \code{column_prior = "mgp"}, all-continuous phenotypes and large samples,
+extra factors on two traits can persist; the default \code{"cusp"} removes
+most of them.}
 
 \item{rho_prior}{Prior on the per-factor inclusion probabilities
 \eqn{\rho_l} of \code{loading_prior = "spike_slab"} (ignored, with a warning,

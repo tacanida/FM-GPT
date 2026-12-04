@@ -395,7 +395,10 @@ by simulation (see `?trait_claims`).
 
 `trait_claims()` selects claims like genes: genes at BFDR $\alpha$ first,
 then the gene x trait claims of those genes with mean $\text{lfsr}_\delta$
-at most $\alpha$. Here are the selected claims with and without $\delta$,
+at most $\alpha$, keeping only claims with $\text{lfsr}_\delta \le 0.5$
+(`max_lfsr`). Without that cap, when most claims are near-certain, BFDR can
+admit a few claims that are probably wrong while the mean stays below
+$\alpha$. Here are the selected claims with and without $\delta$,
 scored against the simulation truth (a claim is an error when the true
 effect is zero or has the other sign):
 
@@ -417,11 +420,13 @@ tab(sc, digits = 1,
 
 Without a minimum effect size the selection makes `r sc[1, "errors"]`
 errors where it expects `r round(sc[1, "expected errors"], 1)`, mostly small
-effects on traits off the gene's axis and on migraine. With the default
+effects on traits off the gene's axis and on migraine. The cap does not help
+there: with $\delta = 0$ every lfsr is at most 0.5. With the default
 $\delta$ it makes `r sc[3, "errors"]` where it expects
-`r round(sc[3, "expected errors"], 1)`: the selection is calibrated again.
+`r round(sc[3, "expected errors"], 1)`.
 Over ten simulated data sets of this design the realized false sign rate
-at $\delta = 0.05$ was 9% for a nominal 10%, against 40% at $\delta = 0$.
+at $\delta = 0.05$ was 0% (279 claims), against 39% at $\delta = 0$; without
+the cap (`max_lfsr = 1`) it was 9% at $\delta = 0.05$, for a nominal 10%.
 
 `summary(fit)` lists, for each selected gene, the traits of its selected
 claims with their direction, ordered by lfsr:
@@ -482,19 +487,21 @@ fits, `trait_claims()$pip_selected` and `summary(fit, traits_rule = "pip")`
 give the PIP rule instead: the pairs whose PIP passes `bfdr()` at the same
 level, without direction. We compared the two rules on the spike-and-slab
 fits (default settings) of the EHR simulation of vignette 2, over the
-gene × trait pairs of the 43 genes selected at BFDR 0.1:
+gene × trait pairs of the 43 genes selected at BFDR 0.1 (both rules with the
+default cap):
 
 | | $\text{lfsr}_\delta$ ($\delta = 0.05$, default) | gene × trait PIP |
 |---|---|---|
-| claims | 311 | 367 |
-| false claims (wrong sign, or true effect at most $\delta$) | 10.0% | 23.7% |
-| true effects larger than $\delta$ found | all 280 | all 280 |
-| claims on migraine (no true effect) | 1 | 10 |
-| claims for the 3 selected non-causal genes | 8 | 17 |
+| claims | 280 | 336 |
+| false claims (wrong sign, or true effect at most $\delta$) | 0.4% | 16.7% |
+| true effects larger than $\delta$ found (of 280) | 279 | 280 |
+| claims on migraine (no true effect) | 0 | 4 |
+| claims for the 3 selected non-causal genes | 1 | 10 |
 
-The rules agreed on 306 claims. The 61 claims made only by the PIP rule were
-all wrong by this definition: 52 had a true effect of exactly zero, the rest
-at most 0.017. The 5 made only by the lfsr rule had true effect zero too.
+The rules agreed on 280 claims; every lfsr claim was also a PIP claim. Of the
+56 claims made only by the PIP rule, 55 were wrong by this definition (45 had
+a true effect of exactly zero, the rest at most 0.017); one was a true effect
+of 0.085 that the lfsr rule missed.
 Read the PIPs alongside the claims: a claim whose PIP is also near 1
 rests on paths the model is sure about.
 
