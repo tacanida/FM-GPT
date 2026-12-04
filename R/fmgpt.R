@@ -112,6 +112,74 @@
 #'   new factor in a quasi-separated mode for a binary trait (a huge loading
 #'   with factor scores lined up with the 0/1 outcome), from which the Gibbs
 #'   sampler rarely escapes.
+#' @param loading_prior Prior on the loadings. `"mgp"` (default) is the
+#'   multiplicative gamma process shrinkage prior of Bhattacharya and Dunson
+#'   (2011): loadings are shrunk towards zero but never exactly zero.
+#'   `"spike_slab"` keeps that prior as the slab and adds element-wise
+#'   inclusion indicators, \eqn{\lambda_{kl} = z_{kl}\tilde\lambda_{kl}},
+#'   \eqn{\tilde\lambda_{kl} \sim N(0, \phi_{kl}^{-1}\eta_l^{-1})},
+#'   \eqn{z_{kl} \sim Bernoulli(\rho_l)}, \eqn{\rho_l \sim Beta}(`rho_beta`)
+#'   (see [fmgpt_priors()]). Loadings are then exactly zero when a trait does
+#'   not load on a factor, which makes the posterior inclusion probabilities of
+#'   loadings, of gene -> factor -> trait paths and of gene-by-trait effects
+#'   (`pip` in [gene_trait_effects()]) available. The number of factors is
+#'   set by `column_prior` (default `"cusp"`, below); `epsilon` and
+#'   `truncation` are not used. Summarise factors with
+#'   [align_factors()], whose default is then `rotation = "match"` (permutation
+#'   and sign only), which keeps the exact zeros. Spike-and-slab chains start
+#'   from the varimax rotation of the spectral initialization, because
+#'   inclusion updates cannot rotate the factors. Gene-level results are
+#'   essentially those of `"mgp"`. For which traits a gene affects, keep the
+#'   lfsr with a minimum effect size ([trait_claims()]): the gene-by-trait PIP
+#'   is not calibrated for that question (see `vignette("fmgpt-2-fitting")`).
+#'   With `column_prior = "mgp"`, all-continuous phenotypes and large samples,
+#'   extra factors on two traits can persist; the default `"cusp"` removes
+#'   most of them.
+#' @param rho_prior Prior on the per-factor inclusion probabilities
+#'   \eqn{\rho_l} of `loading_prior = "spike_slab"` (ignored, with a warning,
+#'   under `"mgp"`). `"per_factor"` (default): independent
+#'   \eqn{\rho_l \sim Beta}(`rho_beta`). `"common"`: one inclusion probability
+#'   shared by all factors, \eqn{\rho_l = \rho \sim Beta}(`rho_beta`), updated
+#'   from the indicators of every factor. `"hierarchical"`:
+#'   \eqn{\rho_l \sim Beta(\kappa\mu, \kappa(1-\mu))} with a common mean
+#'   \eqn{\mu \sim Beta}(`rho_mu_beta`) and fixed concentration \eqn{\kappa}
+#'   (`rho_kappa`, default \eqn{q}); see [fmgpt_priors()]. The posterior mean of
+#'   \eqn{\rho_l} is then \eqn{(\kappa\mu + n_l)/(\kappa + q)}, a weighted average
+#'   of \eqn{\mu} and the factor's share of included loadings \eqn{n_l/q}.
+#'   \eqn{\mu} is drawn by a slice sampler on the logit scale (no tuning);
+#'   its draws are in `draws$rho_mu`. In simulations, hierarchical rho
+#'   included slightly fewer true-zero loadings than per-factor rho but kept
+#'   more spurious factors, increasingly so for larger \eqn{\kappa}: pooling
+#'   pulls the \eqn{\rho_l} of nearly empty factors up to \eqn{\mu}, so their
+#'   indicators stay on. Keep the default `"per_factor"` unless you want the
+#'   pooling, and then \eqn{\kappa \le q}.
+#'   A common rho has the same weakness without `column_prior = "cusp"`: it
+#'   keeps the indicators of empty factors on, and in simulations the number
+#'   of factors then grew towards `m_max`. With CUSP it kept fewer
+#'   false loadings than per-factor rho on mixed-type data, but on data with
+#'   only continuous traits its chains sometimes merged or split factors.
+#'   The default stays `"per_factor"`.
+#' @param column_prior Column-level prior of spike-and-slab loadings
+#'   (`loading_prior = "spike_slab"` only; ignored with a warning otherwise).
+#'   `"cusp"` (default): each column also has an
+#'   active/inactive state, from the cumulative shrinkage process (CUSP) of
+#'   Legramanti, Durante and Dunson (2020). The prior probability that column
+#'   \eqn{l} is inactive increases with \eqn{l}. An active column's loadings
+#'   have scale \eqn{\theta_l \sim IG}, an inactive column's the small
+#'   `cusp_theta_inf` (see [fmgpt_priors()]). As in Legramanti et al., the
+#'   loadings have no local (Student-t) scales under CUSP; with them, the spike
+#'   could imitate the slab. Each column's state is drawn with
+#'   \eqn{\theta_l} and its excluded loadings integrated out (exact Gibbs, no
+#'   tuning). The number of active factors (`draws$n_active`) is then a
+#'   posterior quantity. The adaptive step only drops inactive columns, keeping
+#'   one inactive spare, or adds a column when all others are active;
+#'   `min_loadings`, `epsilon` and `truncation` are not used. Inclusion
+#'   probabilities, gene-by-trait PIPs and [align_factors()] count active
+#'   columns only; \eqn{B\Lambda^\top} includes every column. `"mgp"`: the
+#'   column scales follow the multiplicative gamma process, and the adaptive
+#'   step drops a factor with fewer than `min_loadings` included loadings. In simulations, `"mgp"`
+#'   kept more spurious factors than `"cusp"`, most of all with continuous
+#'   traits.
 #' @param n_iter,burnin,thin Total iterations, burn-in and thinning interval.
 #' @param n_chains Number of independent chains. With `n_chains > 1` each
 #'   chain gets its own L'Ecuyer-CMRG random-number stream (derived from one
@@ -152,6 +220,10 @@
 #'   explained by its linear predictor, \eqn{h^2_k = Var(\theta_k)/(Var(\theta_k) + v_k)}.
 #'   `fmgpt()` warns of possible quasi-separation when a binary trait's
 #'   communality exceeds 0.9 in more than 10% of the draws.
+#'   `draws$latent_sd` (\eqn{S \times q}) is the latent standard deviation
+#'   \eqn{\sqrt{Var(\theta_k) + v_k}} of each trait, used to put
+#'   gene-by-trait effects on a common standardized scale (see
+#'   [gene_trait_effects()] and [trait_claims()]; stored since 0.6.0).
 #'   Use [pip()], [fmgpt_loadings()], [gene_trait_effects()] and `summary()` to
 #'   summarise. `grex_cor` is the \eqn{p \times p} correlation of the GReX
 #'   (at the posterior-mean weights in joint mode), used by [credible_sets()].
@@ -191,15 +263,41 @@ fmgpt <- function(Y, response_types, X_hat = NULL,
                   pg_sampler = c("series", "hybrid"),
                   m_init = NULL, m_fixed = NULL, m_max = NULL, epsilon = 0.1,
                   truncation = c("standardized", "raw"), min_loadings = 2L,
-                  add_init = c("zero", "prior"),
+                  add_init = c("zero", "prior"), loading_prior = c("mgp", "spike_slab"),
+                  rho_prior = c("per_factor", "hierarchical", "common"), column_prior = c("cusp", "mgp"),
                   n_iter = 5000, burnin = floor(n_iter / 2), thin = 1,
                   n_chains = 1L, cores = 1L, ppc = FALSE, ppc_every = 10L, ppc_seed = NULL,
                   priors = fmgpt_priors(), keep_data = FALSE, verbose = FALSE) {
   call <- match.call()
+  set_truncation <- !missing(epsilon) || !missing(truncation)
+  set_rho_prior <- !missing(rho_prior)
+  set_column_prior <- !missing(column_prior)
+  set_min_loadings <- !missing(min_loadings)
   covariate_level <- match.arg(covariate_level)
   pg_sampler <- match.arg(pg_sampler)
   truncation <- match.arg(truncation)
   add_init <- match.arg(add_init)
+  loading_prior <- match.arg(loading_prior)
+  rho_prior <- match.arg(rho_prior)
+  column_prior <- match.arg(column_prior)
+  if (loading_prior == "mgp" && set_rho_prior) {
+    warning("`rho_prior` is only used with loading_prior = \"spike_slab\".", call. = FALSE)
+  }
+  if (loading_prior == "mgp" && set_column_prior) {
+    warning("`column_prior` is only used with loading_prior = \"spike_slab\".", call. = FALSE)
+  }
+  if (loading_prior == "mgp") rho_prior <- "per_factor"
+  if (loading_prior == "mgp") column_prior <- "mgp"
+  cusp <- column_prior == "cusp"
+  if (cusp && (set_truncation || set_min_loadings)) {
+    warning("`epsilon`, `truncation` and `min_loadings` are not used with column_prior = \"cusp\": ",
+            "inactive columns are dropped.", call. = FALSE)
+    set_truncation <- FALSE
+  }
+  if (loading_prior == "spike_slab" && set_truncation && !cusp) {
+    warning("`epsilon` and `truncation` are not used with loading_prior = \"spike_slab\": ",
+            "a factor is dropped when fewer than `min_loadings` loadings are nonzero.", call. = FALSE)
+  }
   check_truncation(epsilon, truncation, min_loadings)
   if (!inherits(priors, "fmgpt_priors")) stop("`priors` must come from fmgpt_priors().", call. = FALSE)
   check_iterations(n_iter, burnin, thin)
@@ -218,18 +316,24 @@ fmgpt <- function(Y, response_types, X_hat = NULL,
   }
   if (is.null(m_init)) m_init <- max(1L, min(m_max, floor(3 * log(q))))
   if (m_init < 1 || m_init > m_max) stop("`m_init` must be between 1 and `m_max`.", call. = FALSE)
+  # CUSP: the initial columns plus one inactive spare (m_fixed counts the spare)
+  if (cusp && is.null(m_fixed)) m_init <- min(m_init + 1L, m_max)
 
   settings <- list(n_iter = n_iter, burnin = burnin, thin = thin, epsilon = epsilon,
                    truncation = truncation, min_loadings = min_loadings, add_init = add_init,
                    m_max = m_max, pg_sampler = pg_sampler, m_fixed = m_fixed, priors = priors,
                    count_overdispersion = isTRUE(count_overdispersion), ppc = isTRUE(ppc),
-                   ppc_every = ppc_every)
+                   ppc_every = ppc_every, loading_prior = loading_prior)
+  if (loading_prior == "spike_slab") {
+    settings$rho_prior <- rho_prior
+    settings$column_prior <- column_prior
+  }
   t0 <- proc.time()[["elapsed"]]
   keep <- seq(burnin + 1, n_iter, by = thin)
   if (n_chains == 1L) {
     # One chain uses the session's random-number stream directly, as before 0.5.0.
     ppc_rng <- if (settings$ppc) init_ppc_rng(ppc_seed)
-    st <- init_state(dat, priors, as.integer(m_init))
+    st <- init_state(dat, priors, as.integer(m_init), loading_prior, rho_prior, column_prior)
     st$ppc_rng <- ppc_rng
     run <- run_sampler(st, dat, settings, t_range = c(1L, n_iter), keep = keep,
                        verbose = verbose, t0 = t0)
@@ -243,7 +347,7 @@ fmgpt <- function(Y, response_types, X_hat = NULL,
     runs <- run_chains(n_chains, cores, function(ch) {
       assign(".Random.seed", streams[[ch]], envir = globalenv())
       ppc_rng <- if (settings$ppc) init_ppc_rng(if (!is.null(ppc_seed)) ppc_seed + ch - 1L)
-      st <- init_state(dat, priors, as.integer(m_init))
+      st <- init_state(dat, priors, as.integer(m_init), loading_prior, rho_prior, column_prior)
       st$ppc_rng <- ppc_rng
       run_sampler(st, dat, settings, t_range = c(1L, n_iter), keep = keep,
                   verbose = verbose, t0 = t0, label = sprintf("chain %d: ", ch))
@@ -273,7 +377,8 @@ run_sampler <- function(st, dat, settings, t_range, keep, verbose = FALSE,
                         t0 = proc.time()[["elapsed"]], label = "", s_offset = 0L) {
   st$rng <- NULL
   priors <- settings$priors
-  store <- init_store(dat, length(keep), settings$m_max)
+  store <- init_store(dat, length(keep), settings$m_max, spike_slab = is_spike_slab(st),
+                      rho_hier = is_rho_hierarchical(st), cusp = is_cusp(st))
   # Posterior predictive replicates at every ppc_every-th retained draw
   # (counting from the start of the run, so an extension keeps the schedule),
   # simulated from their own random-number stream st$ppc_rng.
@@ -574,10 +679,28 @@ data_fingerprint <- function(dat) {
 }
 
 # Append the draws of `b` to those of `a` along the first dimension.
+# An element present on one side only (e.g. `latent_sd`, stored since 0.6.0,
+# when extending an older fit) is padded with NA for the draws of the other
+# side, so every element keeps one row per draw.
 bind_draws <- function(a, b) {
   nms <- union(names(a), names(b))
-  out <- lapply(stats::setNames(nms, nms), function(nm) bind_rows_any(a[[nm]], b[[nm]]))
+  na <- if (!is.null(a$m)) length(a$m)
+  nb <- if (!is.null(b$m)) length(b$m)
+  out <- lapply(stats::setNames(nms, nms), function(nm) {
+    x <- a[[nm]]
+    y <- b[[nm]]
+    if (is.null(x) && !is.null(y) && !is.null(na)) x <- na_draws_like(y, na)
+    if (is.null(y) && !is.null(x) && !is.null(nb)) y <- na_draws_like(x, nb)
+    bind_rows_any(x, y)
+  })
   out
+}
+
+# NA draws with the layout of `x` (draws along the first dimension) and `n` draws.
+na_draws_like <- function(x, n) {
+  d <- dim(x)
+  if (is.null(d)) return(rep(NA, n))
+  array(NA_real_, c(n, d[-1]), dimnames = c(list(NULL), dimnames(x)[-1]))
 }
 
 bind_rows_any <- function(x, y) {
@@ -746,7 +869,8 @@ prepare_data <- function(Y, response_types, X_hat, Z_ref, X_ref, Z_gwas, snp_gen
   dat
 }
 
-init_state <- function(dat, pr, m) {
+init_state <- function(dat, pr, m, loading_prior = "mgp", rho_prior = "per_factor",
+                       column_prior = "mgp") {
   n2 <- dat$n2
   q <- dat$q
   p <- dat$p
@@ -802,16 +926,75 @@ init_state <- function(dat, pr, m) {
     st$Gamma <- gamma_matrix(st$grex$gamma, dat$gx$snp_gene, p)
     st$S_xx <- crossprod(st$Gamma, dat$ZGtZG %*% st$Gamma)
   }
+  if (loading_prior == "spike_slab") st <- init_spike_slab(st, dat, rho_prior)
+  if (loading_prior == "spike_slab" && column_prior == "cusp") st <- init_cusp(st, dat, pr)
   st
 }
 
-init_store <- function(dat, S, m_max) {
+# CUSP start (no random numbers): every column active except the last, the
+# inactive spare, whose loadings start at zero. Active scales theta_l start at
+# the mean square of the column's slab values (at least theta_inf), the sticks
+# v_h at their prior mean. The MGP shapes and scales are not used.
+init_cusp <- function(st, dat, pr) {
+  H <- ncol(st$Lambda)
+  tinf <- pr$cusp_theta_inf %||% 0.05
+  st$Lambdatilde[, H] <- 0
+  st$Z_Lambda[, H] <- 0
+  st$Lambda[, H] <- 0
+  st$theta <- pmax(colMeans(st$Lambdatilde^2), tinf)
+  st$theta[H] <- tinf
+  st$cusp_c <- rep(H, H)
+  st$cusp_v <- c(rep(1 / (1 + (pr$cusp_alpha %||% 5)), H - 1), 1)
+  st$a1 <- st$a2 <- NA_real_
+  st$vartheta <- rep(NA_real_, H)
+  st$phi[] <- 1   # no local scales under CUSP
+  st
+}
+
+# Spike-and-slab start: the spectral loadings are the slab values, and a
+# loading is on where its standardized value reaches 0.1 (the share of the
+# trait's latent variance it carries is then at least 1%). rho_l starts at
+# the share of loadings on, kept inside (0.05, 0.95); with hierarchical rho,
+# their common mean mu starts at the mean of the rho_l. Uses no random numbers.
+init_spike_slab <- function(st, dat, rho_prior = "per_factor") {
+  # Start from the varimax rotation of the spectral start (F Lambda' unchanged).
+  # The principal axes are a dense rotation, and element-wise inclusion updates
+  # cannot rotate the factors, so a chain started there can stay in a dense
+  # configuration; the sparse truth is usually close to the varimax rotation.
+  nz <- which(colSums(st$Lambda^2) > 0)
+  if (length(nz) > 1) {
+    R <- stats::varimax(st$Lambda[, nz, drop = FALSE])$rotmat
+    st$Lambda[, nz] <- st$Lambda[, nz, drop = FALSE] %*% R
+    st$F_mat[, nz] <- st$F_mat[, nz, drop = FALSE] %*% R
+  }
+  st$Lambdatilde <- st$Lambda
+  Ls <- standardized_loadings(st, dat)
+  st$Z_Lambda <- (abs(Ls) >= 0.1) * 1
+  st$Lambda <- st$Z_Lambda * st$Lambdatilde
+  st$rho <- pmin(pmax(colMeans(st$Z_Lambda), 0.05), 0.95)
+  if (rho_prior == "hierarchical") st$rho_mu <- mean(st$rho)
+  if (rho_prior == "common") {
+    st$rho <- rep(min(max(mean(st$Z_Lambda), 0.05), 0.95), ncol(st$Z_Lambda))
+    st$rho_common <- TRUE
+  }
+  st
+}
+
+is_spike_slab <- function(st) !is.null(st$Z_Lambda)
+is_rho_hierarchical <- function(st) !is.null(st$rho_mu)
+is_rho_common <- function(st) isTRUE(st$rho_common)
+is_cusp <- function(st) !is.null(st$cusp_c)
+is_cusp_fit <- function(fit) identical(fit$settings$column_prior, "cusp")
+is_spike_slab_fit <- function(fit) identical(fit$settings$loading_prior, "spike_slab")
+
+init_store <- function(dat, S, m_max, spike_slab = FALSE, rho_hier = FALSE, cusp = FALSE) {
   q <- dat$q
   p <- dat$p
   out <- list(
     Lambda = array(NA_real_, c(S, q, m_max)),
     Lambda_std = array(NA_real_, c(S, q, m_max)),
     communality = matrix(NA_real_, S, q),
+    latent_sd = matrix(NA_real_, S, q),
     B = array(NA_real_, c(S, p, m_max)),
     I_beta = matrix(NA_real_, S, p),
     m = integer(S),
@@ -821,6 +1004,13 @@ init_store <- function(dat, S, m_max) {
     s2 = numeric(S), pi1_beta = numeric(S), pi2_beta = numeric(S),
     a1 = numeric(S), a2 = numeric(S)
   )
+  if (spike_slab) out$rho <- matrix(NA_real_, S, m_max)
+  if (rho_hier) out$rho_mu <- numeric(S)
+  if (cusp) {
+    out$theta <- matrix(NA_real_, S, m_max)
+    out$active <- matrix(NA, S, m_max)
+    out$n_active <- integer(S)
+  }
   if (dat$count_od) out$u_var <- matrix(NA_real_, S, q)
   if (dat$has_cov) {
     out$alpha <- if (dat$cov_level == "factor") array(NA_real_, c(S, dat$d, m_max)) else array(NA_real_, c(S, q, dat$d))
@@ -838,6 +1028,7 @@ store_draw <- function(store, s, st, dat) {
   lv <- latent_variance(st, dat)
   store$Lambda_std[s, , seq_len(m)] <- standardized_loadings(st, dat, lv)
   store$communality[s, ] <- communality(st, dat, lv)
+  store$latent_sd[s, ] <- sqrt(lv$theta + lv$resid)
   store$B[s, , seq_len(m)] <- st$B
   store$I_beta[s, ] <- st$I_beta
   store$m[s] <- m
@@ -849,6 +1040,14 @@ store_draw <- function(store, s, st, dat) {
   store$pi2_beta[s] <- st$pi2
   store$a1[s] <- st$a1
   store$a2[s] <- st$a2
+  if (!is.null(store$rho)) store$rho[s, seq_len(m)] <- st$rho
+  if (!is.null(store$rho_mu)) store$rho_mu[s] <- st$rho_mu
+  if (!is.null(store$theta)) {
+    act <- st$cusp_c > seq_len(m)
+    store$theta[s, seq_len(m)] <- st$theta
+    store$active[s, seq_len(m)] <- act
+    store$n_active[s] <- sum(act)
+  }
   if (dat$count_od) store$u_var[s, ] <- st$u_var
   if (dat$has_cov) {
     if (dat$cov_level == "factor") store$alpha[s, , seq_len(m)] <- st$alpha else store$alpha[s, , ] <- st$alpha
@@ -867,7 +1066,7 @@ name_store <- function(store, dat) {
   dimnames(store$Lambda) <- dimnames(store$Lambda_std) <- list(NULL, pnames, NULL)
   dimnames(store$B) <- list(NULL, gnames, NULL)
   colnames(store$I_beta) <- gnames
-  colnames(store$communality) <- colnames(store$mu) <- colnames(store$tau2) <- colnames(store$r) <- pnames
+  colnames(store$communality) <- colnames(store$latent_sd) <- colnames(store$mu) <- colnames(store$tau2) <- colnames(store$r) <- pnames
   if (dat$has_cov) {
     cnames <- dat$cov_names %||% paste0("cov", seq_len(dat$d))
     if (dat$cov_level == "factor") {

@@ -296,20 +296,25 @@ needs no alignment. To report it in clinical units:
 * **continuous** traits: phenotypes are standardized, so the effect is in
   **SDs of the trait**.
 
-`plot_effects(fit)` draws them with credible intervals for one locus. For all
-selected genes together:
+`plot_effects(fit)` draws them for one locus. For all selected genes
+together, with `*` marking the gene x trait claims that `trait_claims()`
+selects (next section):
 
 ```{r effects}
 gte_all <- lapply(fits, gene_trait_effects)
 pick <- function(s) do.call(rbind, lapply(gte_all, function(e)
   e[[s]][intersect(selected, rownames(e[[s]])), , drop = FALSE]))
 eff <- pick("mean"); lo <- pick("lower"); hi <- pick("upper")
+claims <- trait_claims(fits, alpha = 0.1)        # genes at BFDR 0.1, then their traits
+called <- matrix(FALSE, nrow(eff), ncol(eff), dimnames = dimnames(eff))
+sel_cl <- claims[claims$selected, ]
+called[cbind(sel_cl$gene, sel_cl$trait)] <- TRUE
 ```
 
 ```{r effects-heat, fig.width = 7, fig.height = 3.6}
 heat(eff, expression("Gene " %->% " phenotype effects " * B * Lambda^T * " of the selected genes"),
-     zlim = c(-0.5, 0.5), star = lo > 0 | hi < 0, cex = 0.6, mar = c(9, 4, 3, 1),
-     legend = "logit / log-rate scale for binary and count traits, SD units for continuous")
+     zlim = c(-0.5, 0.5), star = called, cex = 0.6, mar = c(9, 4, 3, 1),
+     legend = "logit / log-rate scale for binary and count traits, SD units for continuous; * = selected claim")
 ```
 
 ```{r odds-ratios}
@@ -324,10 +329,10 @@ tab(sapply(setNames(selected, selected), function(g) sapply(colnames(Y), functio
 ```
 
 ```{r effects-text, include = FALSE}
-# Phenotypes a gene credibly raises or lowers, leaving out the negative control
-sig_on <- function(g) setdiff(colnames(Y)[lo[g, ] > 0 | hi[g, ] < 0], "migraine")
-up <- function(g) lst(pheno_label[setdiff(colnames(Y)[lo[g, ] > 0], "migraine")])
-down <- function(g) lst(pheno_label[setdiff(colnames(Y)[hi[g, ] < 0], "migraine")])
+# Phenotypes a gene is called to raise or lower (selected trait claims)
+sig_on <- function(g) colnames(Y)[called[g, ]]
+up <- function(g) lst(pheno_label[colnames(Y)[called[g, ] & eff[g, ] > 0]])
+down <- function(g) lst(pheno_label[colnames(Y)[called[g, ] & eff[g, ] < 0]])
 ax_traits <- lapply(c(cardio = 1, metab = 2), function(l)
   rownames(ehr$truth$Lambda)[ehr$truth$Lambda[, l] != 0])
 off_axis <- function(g, l)   # credible effects on traits that load only on the other axis
@@ -344,22 +349,162 @@ How to read this table:
   (p = `r signif(ehr$P_twas["A3", "hypertension"], 2)`; vignette 3), but
   FM-GPT finds it through the factors.
 * **B6 and C5** act on the cardio-inflammatory axis only. Of its
-  `r length(ax_traits$cardio)` conditions, B6 credibly changes
-  `r length(intersect(sig_on("B6"), ax_traits$cardio))` and C5
-  `r length(intersect(sig_on("C5"), ax_traits$cardio))`; together they
-  credibly change `r off_axis("B6", 1) + off_axis("C5", 1)` of the
-  metabolic-only conditions.
-  **C2** acts on the metabolic axis only: it credibly changes
+  `r length(ax_traits$cardio)` conditions, B6 is called on
+  `r length(intersect(sig_on("B6"), ax_traits$cardio))` and C5 on
+  `r length(intersect(sig_on("C5"), ax_traits$cardio))`; together they are
+  called on `r off_axis("B6", 1) + off_axis("C5", 1)` of the metabolic-only
+  conditions.
+  **C2** acts on the metabolic axis only: it is called on
   `r length(intersect(sig_on("C2"), ax_traits$metab))` of its
-  `r length(ax_traits$metab)` conditions, and `r off_axis("C2", 2)` of the
+  `r length(ax_traits$metab)` conditions, and on `r off_axis("C2", 2)` of the
   cardio-inflammatory-only ones.
 * **Migraine**, the negative control, gets only small effects (odds ratios
-  of `r rng(mig_or)`). They come from its small residual loading, and some
-  credible intervals can exclude zero because $n$ is large. Judge effects by
-  their size as well as by the asterisks.
+  of `r rng(mig_or)`), which come from its small residual loading.
+  `r sum(called[, "migraine"])` of them are still selected as claims: they
+  are among the few errors the Bayesian FDR of the claims allows for. The
+  next section shows how many more a selection without a minimum effect size
+  would make.
 
 This is the kind of summary that is hard to get from
 `r sum(!is.na(ehr$P_twas))` marginal p-values.
+
+## Which traits does a gene affect? The lfsr with a minimum effect size
+
+A claim "gene $j$ raises trait $k$" is wrong when the true effect is zero or
+negative. Its posterior error probability is the **local false sign rate**
+(Stephens, 2017),
+$$\text{lfsr}_{jk} = \min\{P(\beta_{jk} \ge 0 \mid \text{data}),\; P(\beta_{jk} \le 0 \mid \text{data})\},$$
+computed from the draws of $B\Lambda^\top$ like the effects themselves
+(`gene_trait_effects()` returns it). Draws in which the gene is out of the
+model give an exact zero, which counts against both signs, so
+$\text{lfsr}_{jk} \ge 1 - \text{PIP}_j$.
+
+The plain lfsr has a catch in a factor model. Under the default loading
+prior no loading is exactly zero, so every gene on a factor gets a small but
+confidently signed effect on *every* trait the factor touches, including
+traits that only carry a little residual loading, like migraine here. With
+$n = `r nrow(Y)`$ even tiny effects get a confident sign. FM-GPT therefore
+asks for a **minimum effect size** $\delta$ in the claimed direction,
+$$\text{lfsr}_{\delta,jk} = 1 - \max\{P(\beta^*_{jk} > \delta),\; P(\beta^*_{jk} < -\delta)\},$$
+on the **standardized scale** $\beta^*_{jk} = \beta_{jk} / \sqrt{\text{Var}(\theta_k) + v_k}$:
+the change in trait $k$'s latent variable, in standard deviations, per SD of
+GReX ($v_k$ is the latent residual variance: $\tau_k^2$, $\pi^2/3$ for a
+binary trait, a trigamma term for counts). One $\delta$ then serves every
+trait type. The default, $\delta = `r FMGPT:::default_delta`$, was chosen
+by simulation (see `?trait_claims`).
+
+`trait_claims()` selects claims like genes: genes at BFDR $\alpha$ first,
+then the gene x trait claims of those genes with mean $\text{lfsr}_\delta$
+at most $\alpha$, keeping only claims with $\text{lfsr}_\delta \le 0.5$
+(`max_lfsr`). Without that cap, when most claims are near-certain, BFDR can
+admit a few claims that are probably wrong while the mean stays below
+$\alpha$. Here are the selected claims with and without $\delta$,
+scored against the simulation truth (a claim is an error when the true
+effect is zero or has the other sign):
+
+```{r lfsr-delta}
+truth_gte <- ehr$truth$gene_trait
+score_claims <- function(delta) {
+  tc <- trait_claims(fits, alpha = 0.1, delta = delta)
+  s <- tc[tc$selected, ]
+  tv <- truth_gte[cbind(s$gene, s$trait)]
+  wrong <- tv == 0 | sign(tv) != ifelse(s$direction == "+", 1, -1)
+  c(claims = nrow(s), errors = sum(wrong), `expected errors` = sum(s$lfsr),
+    `migraine claims` = sum(s$trait == "migraine"))
+}
+deltas <- c(0, 0.02, FMGPT:::default_delta, 0.1)
+sc <- t(sapply(setNames(deltas, paste0("$\\delta = ", deltas, "$")), score_claims))
+tab(sc, digits = 1,
+    caption = "Selected gene x trait claims of the selected genes (BFDR 0.1) by minimum effect size")
+```
+
+Without a minimum effect size the selection makes `r sc[1, "errors"]`
+errors where it expects `r round(sc[1, "expected errors"], 1)`, mostly small
+effects on traits off the gene's axis and on migraine. The cap does not help
+there: with $\delta = 0$ every lfsr is at most 0.5. With the default
+$\delta$ it makes `r sc[3, "errors"]` where it expects
+`r round(sc[3, "expected errors"], 1)`.
+Over ten simulated data sets of this design the realized false sign rate
+at $\delta = 0.05$ was 0% (279 claims), against 39% at $\delta = 0$; without
+the cap (`max_lfsr = 1`) it was 9% at $\delta = 0.05$, for a nominal 10%.
+
+`summary(fit)` lists, for each selected gene, the traits of its selected
+claims with their direction, ordered by lfsr:
+
+```{r summary-traits}
+sm <- summary(fits$A)
+tab(sm$genes[sm$genes$selected, c("gene", "pip", "traits")],
+    caption = "summary(fits$A): selected genes and the traits they affect")
+```
+
+**Pleiotropy.** "A3 affects both axes" is a joint claim: at least one
+cardio-inflammatory and at least one metabolic condition change by more
+than $\delta$, in the same draw. `pleiotropy()` computes its probability
+from the joint draws (not as a product of marginal probabilities), and
+optionally with signs:
+
+```{r pleiotropy}
+groups <- list(cardio = setdiff(ax_traits$cardio, "hypertension"),
+               metabolic = setdiff(ax_traits$metab, "hypertension"))
+pl <- pleiotropy(fits, groups, genes = selected)
+pl_signed <- pleiotropy(fits, groups, signs = c("+", "-"), genes = selected)
+tab(data.frame(gene = pl$gene, `P(cardio)` = pl$p_cardio, `P(metabolic)` = pl$p_metabolic,
+               `P(both)` = pl$p_all, `P(raises cardio, lowers metabolic)` = pl_signed$p_all,
+               check.names = FALSE), digits = 3,
+    caption = "Pleiotropy claims for the selected genes (hypertension, on both axes, left out of the groups)")
+```
+
+A3 is the only gene with a high probability of acting on both axes, and in
+opposite directions; B6, C2 and C5 each act on one. The probabilities can go
+into `bfdr()` like PIPs (the `selected` column of `pleiotropy()` does this,
+with the same cap `max_lfsr` on the error probability $1 - P$),
+completing the hierarchy genes, traits, pleiotropy of vignette 3.
+
+## Spike-and-slab fits: inclusion probabilities and the lfsr
+
+With `loading_prior = "spike_slab"` (vignette 2) loadings can be exactly
+zero, which gives three inclusion probabilities:
+
+- **loadings**, $P(\lambda_{kl} \ne 0)$: `align_factors()$inclusion$Lambda`.
+  The default `rotation = "match"` only permutes and flips each draw's factors,
+  so the zeros survive alignment. This makes naming an axis direct: it loads on
+  the traits with high inclusion probability;
+- **paths** gene → factor → trait: the `pip` column of `plot_paths()$edges`,
+  used to draw the edges;
+- **gene × trait**, $P(\beta_{jk} \ne 0)$, the probability that at least one
+  path from gene $j$ to trait $k$ is active: the `pip` column of
+  `gene_trait_effects()` and `trait_claims()`.
+
+The gene × trait PIP answers "is there any path?", not "is the effect
+large enough to matter, and in which direction?". It can be high for an
+effect that is negligible. A gene acting on one axis usually keeps a small
+effect on the other axis in about half of the draws, so its PIP for that
+axis's traits is around 0.5 although its true effect there is zero. Paths
+that cancel also count: A3 raises hypertension through one axis and lowers it
+through the other, so its PIP for hypertension is near 1 while its net effect
+is close to 0. Keep the lfsr with a minimum effect size for claims (it is the
+default of `trait_claims()` and `summary()` for both priors). For spike-and-slab
+fits, `trait_claims()$pip_selected` and `summary(fit, traits_rule = "pip")`
+give the PIP rule instead: the pairs whose PIP passes `bfdr()` at the same
+level, without direction. We compared the two rules on the spike-and-slab
+fits (default settings) of the EHR simulation of vignette 2, over the
+gene × trait pairs of the 43 genes selected at BFDR 0.1 (both rules with the
+default cap):
+
+| | $\text{lfsr}_\delta$ ($\delta = 0.05$, default) | gene × trait PIP |
+|---|---|---|
+| claims | 280 | 336 |
+| false claims (wrong sign, or true effect at most $\delta$) | 0.4% | 16.7% |
+| true effects larger than $\delta$ found (of 280) | 279 | 280 |
+| claims on migraine (no true effect) | 0 | 4 |
+| claims for the 3 selected non-causal genes | 1 | 10 |
+
+The rules agreed on 280 claims; every lfsr claim was also a PIP claim. Of the
+56 claims made only by the PIP rule, 55 were wrong by this definition (45 had
+a true effect of exactly zero, the rest at most 0.017); one was a true effect
+of 0.085 that the lfsr rule missed.
+Read the PIPs alongside the claims: a claim whose PIP is also near 1
+rests on paths the model is sure about.
 
 ## Conditional and population-averaged odds ratios
 
@@ -442,8 +587,8 @@ prediction.
 | How many disease axes? | `plot_factors()`, `summary(fit)$factor_variance`, correlation heatmap, scree plot | a clear drop after a few eigen-directions |
 | What is each axis? | `align_factors()`, `plot_loadings()` | each axis loads on a clinically coherent set of codes |
 | Which genes are causal? | `pip()` pooled over loci, then `bfdr()` (vignette 3) | a few genes per locus, not the whole LD block |
-| Which conditions does a gene affect? | `gene_trait_effects()`, `plot_effects()`, `plot_paths()` | effects consistent with the axes the gene acts on |
-| Is a gene pleiotropic? | `plot_paths()`; signs of $B\Lambda^\top$ | effects on several axes, possibly in opposite directions |
+| Which conditions does a gene affect? | `trait_claims()`, `summary(fit)`, `plot_effects()`, `plot_paths()` | selected claims consistent with the axes the gene acts on; none on negative controls |
+| Is a gene pleiotropic? | `pleiotropy()`, `plot_paths()` | a high joint probability of effects on several groups of traits |
 | Any binary trait unstable? | warnings; `fit$draws$communality` | binary communalities well below 0.9 |
 | Does the model fit the data? | `fmgpt(ppc = TRUE)`, `ppc()`, `plot_ppc()` (vignette 2) | no extreme p-values; replicated distributions and trait correlations cover the observed ones |
 

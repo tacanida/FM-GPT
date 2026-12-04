@@ -164,10 +164,161 @@ update_factor_block <- function(st, dat, pr) {
   E <- factor_response(st, dat)
   st$F_mat <- update_F_cpp(E, st$psi, st$Lambda, factor_prior_mean(st, dat), diag(ncol(st$Lambda)),
                            dat$idx_cont - 1L, dat$idx_disc - 1L)
-  st$Lambda <- update_Lambda_cpp(E, st$psi, st$F_mat, st$phi, cumprod(st$vartheta),
-                                 dat$const_psi)
+  if (is_spike_slab(st)) {
+    eta <- if (is_cusp(st)) 1 / st$theta else cumprod(st$vartheta)
+    res <- update_Lambda_ss_cpp(E, st$psi, st$F_mat, st$phi, eta, st$rho,
+                                st$Z_Lambda, st$Lambdatilde, dat$const_psi)
+    st$Lambda <- res$Lambda
+    st$Lambdatilde <- res$Lambdatilde
+    st$Z_Lambda <- res$Z
+    st <- update_rho(st, dat, pr)
+    if (is_cusp(st)) return(update_cusp(st, dat, pr))
+  } else {
+    st$Lambda <- update_Lambda_cpp(E, st$psi, st$F_mat, st$phi, cumprod(st$vartheta),
+                                   dat$const_psi)
+  }
   st <- update_mgp(st, dat, pr)
   st
+}
+
+# Spike-and-slab: per-factor inclusion probabilities
+# rho_l | Z ~ Beta(a_rho + n_l, b_rho + q - n_l), n_l = sum_k z_kl.
+# Hierarchical rho: rho_l | Z, mu ~ Beta(kappa mu + n_l, kappa (1 - mu) + q - n_l),
+# then mu | rho by a slice-sampling update.
+update_rho <- function(st, dat, pr) {
+  n_on <- colSums(st$Z_Lambda)
+  if (is_rho_common(st)) {
+    # one rho for all factors: rho | Z ~ Beta(a + sum n_l, b + q m - sum n_l)
+    ab <- pr$rho_beta %||% c(1, 1)
+    n <- sum(n_on)
+    st$rho <- rep(stats::rbeta(1, ab[1] + n, ab[2] + dat$q * length(n_on) - n), length(n_on))
+    return(st)
+  }
+  if (is_rho_hierarchical(st)) {
+    kappa <- rho_kappa(pr, dat)
+    st$rho <- stats::rbeta(length(n_on), kappa * st$rho_mu + n_on,
+                           kappa * (1 - st$rho_mu) + dat$q - n_on)
+    st$rho_mu <- update_rho_mu(st$rho_mu, st$rho, kappa, pr$rho_mu_beta %||% c(1, 1))
+    return(st)
+  }
+  ab <- pr$rho_beta %||% c(1, 1)
+  st$rho <- stats::rbeta(length(n_on), ab[1] + n_on, ab[2] + dat$q - n_on)
+  st
+}
+
+rho_kappa <- function(pr, dat) pr$rho_kappa %||% dat$q
+
+# Stick-breaking weights omega_h = v_h prod_{j<h} (1 - v_j) (v_H = 1).
+stick_weights <- function(v) v * cumprod(c(1, 1 - v[-length(v)]))
+
+# CUSP column block (column_prior = "cusp"), after the loading kernel:
+# 1. For each column l, a joint draw of (c_l, theta_l, excluded lambdatilde)
+#    given the included slab values lambdatilde_{S,l} (S = rows with z_kl = 1):
+#      P(c_l = h) propto omega_h f_h, f_h the density of lambdatilde_{S,l}
+#      given phi with theta_l integrated out: N(0, theta_inf / phi_kl) for
+#      h <= l (spike, inactive); the inverse-gamma marginal for h > l (slab,
+#      active). The factors prod sqrt(phi_kl / (2 pi)) cancel. Then
+#      theta_l | c_l (theta_inf, or IG(a + n/2, b + sum_S phi lambdatilde^2 / 2))
+#      and the excluded lambdatilde from N(0, theta_l / phi_kl). The excluded
+#      values are not in the likelihood, so this is an exact block draw.
+# 2. v_h | c ~ Beta(1 + #{c_l = h}, alpha + #{c_l > h}), h < H; v_H = 1.
+# There are no local scales under CUSP (phi_kl = 1, as in Legramanti et al.):
+# with Student-t local scales a small phi_kl lets the spike N(0, theta_inf /
+# phi_kl) fit large loadings, and columns with clear signal switched to
+# inactive in a large share of draws.
+update_cusp <- function(st, dat, pr) {
+  q <- dat$q
+  H <- ncol(st$Lambda)
+  a <- pr$cusp_theta[1]
+  b <- pr$cusp_theta[2]
+  tinf <- pr$cusp_theta_inf
+  lom <- log(stick_weights(st$cusp_v))
+  for (l in seq_len(H)) {
+    S <- st$Z_Lambda[, l] > 0.5
+    n <- sum(S)
+    ss <- sum(st$phi[S, l] * st$Lambdatilde[S, l]^2)
+    lp <- lom + ifelse(seq_len(H) <= l, cusp_log_spike(n, ss, tinf), cusp_log_slab(n, ss, a, b))
+    w <- exp(lp - max(lp))
+    st$cusp_c[l] <- min(H, sum(cumsum(w) < stats::runif(1) * sum(w)) + 1L)
+    st$theta[l] <- if (st$cusp_c[l] > l) 1 / stats::rgamma(1, a + n / 2, b + ss / 2) else tinf
+    if (n < q) st$Lambdatilde[!S, l] <- stats::rnorm(q - n, 0, sqrt(st$theta[l] / st$phi[!S, l]))
+  }
+  if (H > 1) {
+    cnt <- tabulate(st$cusp_c, H)
+    above <- rev(cumsum(rev(cnt)))[-1]          # #{c_l > h}, h = 1..H-1
+    st$cusp_v <- c(stats::rbeta(H - 1, 1 + cnt[-H], pr$cusp_alpha + above), 1)
+  } else {
+    st$cusp_v <- 1
+  }
+  st
+}
+
+cusp_log_spike <- function(n, ss, tinf) -0.5 * n * log(tinf) - 0.5 * ss / tinf
+cusp_log_slab <- function(n, ss, a, b) {
+  a * log(b) + lgamma(a + n / 2) - lgamma(a) - (a + n / 2) * log(b + ss / 2)
+}
+
+# CUSP adaptation (Legramanti et al. 2020): with H* active columns, drop the
+# inactive ones but keep one inactive spare when H* < H - 1, otherwise add an
+# inactive column (up to m_max). Kept columns keep their order with the spare
+# last; their sticks are kept by position and v_H = 1.
+adapt_cusp <- function(st, dat, pr, m_max, add_init = "zero") {
+  H <- ncol(st$Lambda)
+  act <- st$cusp_c > seq_len(H)
+  Hs <- sum(act)
+  if (Hs < H - 1) {
+    keep <- c(which(act), max(which(!act)))
+    v <- st$cusp_v
+    st <- drop_factors(st, dat, keep)
+    Hn <- length(keep)
+    st$cusp_c <- c(rep(Hn, Hs), Hn)
+    st$cusp_v <- c(v[seq_len(Hn - 1)], 1)
+    return(st)
+  }
+  if (H >= m_max) return(st)
+  st <- add_factor(st, dat, pr, add_init)
+  st$cusp_c <- c(st$cusp_c, H + 1L)
+  st$cusp_v <- c(st$cusp_v[-H], stats::rbeta(1, 1, pr$cusp_alpha), 1)
+  st
+}
+# Log density of x = logit(mu) given rho, up to a constant:
+#   log Beta(mu; a, b) + sum_l log Beta(rho_l; kappa mu, kappa (1 - mu))
+#   + log(mu (1 - mu))  (Jacobian of mu = plogis(x)).
+rho_mu_logdens <- function(x, rho, kappa, ab) {
+  lmu <- stats::plogis(x, log.p = TRUE)
+  l1mu <- stats::plogis(-x, log.p = TRUE)
+  mu <- exp(lmu)
+  a <- kappa * mu
+  b <- kappa * (1 - mu)
+  if (!(a > 0 && b > 0)) return(-Inf)
+  lr <- log(pmax(rho, .Machine$double.xmin))
+  l1r <- log1p(-pmin(rho, 1 - .Machine$double.eps))
+  ab[1] * lmu + ab[2] * l1mu +
+    length(rho) * (lgamma(kappa) - lgamma(a) - lgamma(b)) + sum((a - 1) * lr + (b - 1) * l1r)
+}
+
+# One stepping-out / shrinkage slice-sampling update (Neal, 2003) of mu on the
+# logit scale. The width w changes only the number of density evaluations,
+# not the invariant distribution.
+update_rho_mu <- function(mu, rho, kappa, ab, w = 1, max_steps = 50L) {
+  slice_update(stats::qlogis(mu), function(x) rho_mu_logdens(x, rho, kappa, ab),
+               w, max_steps, transform = stats::plogis)
+}
+
+slice_update <- function(x0, logdens, w = 1, max_steps = 50L, transform = identity) {
+  ly <- logdens(x0) - stats::rexp(1)
+  lo <- x0 - w * stats::runif(1)
+  hi <- lo + w
+  j <- 0L
+  while (j < max_steps && logdens(lo) > ly) { lo <- lo - w; j <- j + 1L }
+  j <- 0L
+  while (j < max_steps && logdens(hi) > ly) { hi <- hi + w; j <- j + 1L }
+  for (i in seq_len(200L)) {
+    x1 <- lo + (hi - lo) * stats::runif(1)
+    if (logdens(x1) > ly) return(transform(x1))
+    if (x1 < x0) lo <- x1 else hi <- x1
+  }
+  transform(x0)  # numerically degenerate slice: stay
 }
 
 # Degrees of freedom of the local shrinkage for each phenotype (row of Lambda):
@@ -178,10 +329,12 @@ nu_rows <- function(dat, pr) {
   nu
 }
 
+# Under spike-and-slab the MGP is the prior of the slab values lambdatilde
+# (which exist for every k, l), so the same updates apply to them.
 update_mgp <- function(st, dat, pr) {
   q <- dat$q
   m <- ncol(st$Lambda)
-  L2 <- st$Lambda^2
+  L2 <- if (is_spike_slab(st)) st$Lambdatilde^2 else st$Lambda^2
   eta <- cumprod(st$vartheta)
   # local shrinkage phi_kl ~ Ga((nu_k + 1)/2, (nu_k + eta_l lambda_kl^2)/2)
   nu <- nu_rows(dat, pr)
@@ -258,15 +411,30 @@ update_gene_block <- function(st, dat, pr) {
 # changes the adaptation, not the target.
 adapt_factors <- function(st, dat, pr, epsilon, m_max, truncation = "standardized",
                           min_loadings = 2L, add_init = "zero") {
-  L <- if (truncation == "standardized") standardized_loadings(st, dat) else st$Lambda
-  redundant <- colSums(abs(L) >= epsilon) < min(min_loadings, dat$q)
-  if (!any(redundant)) {
+  if (is_cusp(st)) return(adapt_cusp(st, dat, pr, m_max, add_init))
+  red <- redundant_factors(st, dat, epsilon, truncation, min_loadings)
+  if (!any(red$redundant)) {
     if (ncol(st$Lambda) >= m_max) return(st)
     return(add_factor(st, dat, pr, add_init))
   }
-  keep <- which(!redundant)
-  if (!length(keep)) keep <- which.max(colSums(L^2))
+  keep <- which(!red$redundant)
+  if (!length(keep)) keep <- which.max(colSums(red$L^2))
   drop_factors(st, dat, keep)
+}
+
+# Which columns adapt_factors() drops: a logical vector `redundant` and the
+# loadings `L` the rule looked at (used to keep one column if all are redundant).
+redundant_factors <- function(st, dat, epsilon, truncation = "standardized", min_loadings = 2L) {
+  if (is_spike_slab(st)) {
+    # spike-and-slab: a column is redundant when fewer than min_loadings
+    # loadings are nonzero
+    L <- st$Lambda
+    redundant <- colSums(st$Z_Lambda) < min(min_loadings, dat$q)
+  } else {
+    L <- if (truncation == "standardized") standardized_loadings(st, dat) else st$Lambda
+    redundant <- colSums(abs(L) >= epsilon) < min(min_loadings, dat$q)
+  }
+  list(redundant = redundant, L = L)
 }
 
 # Variance v_k of the latent residual of each phenotype on the scale of theta:
@@ -326,6 +494,12 @@ drop_factors <- function(st, dat, keep) {
   st$U_beta <- st$U_beta[, keep, drop = FALSE]
   st$B <- st$B[, keep, drop = FALSE]
   if (dat$has_cov && dat$cov_level == "factor") st$alpha <- st$alpha[, keep, drop = FALSE]
+  if (is_spike_slab(st)) {
+    st$Z_Lambda <- st$Z_Lambda[, keep, drop = FALSE]
+    st$Lambdatilde <- st$Lambdatilde[, keep, drop = FALSE]
+    st$rho <- st$rho[keep]
+  }
+  if (is_cusp(st)) st$theta <- st$theta[keep]
   st
 }
 
@@ -336,9 +510,15 @@ add_factor <- function(st, dat, pr, init = "zero") {
   q <- dat$q
   p <- nrow(st$b)
   nu <- nu_rows(dat, pr)
-  phi_new <- stats::rgamma(q, nu / 2, nu / 2)
-  vt_new <- stats::rgamma(1, st$a2, 1)
-  eta_new <- prod(st$vartheta) * vt_new
+  phi_new <- if (is_cusp(st)) rep(1, q) else stats::rgamma(q, nu / 2, nu / 2)
+  if (is_cusp(st)) {
+    # CUSP: the new column is inactive, its slab values drawn at theta_inf
+    vt_new <- NA_real_
+    eta_new <- 1 / pr$cusp_theta_inf
+  } else {
+    vt_new <- stats::rgamma(1, st$a2, 1)
+    eta_new <- prod(st$vartheta) * vt_new
+  }
   lam_new <- if (init == "zero") numeric(q) else stats::rnorm(q, 0, sqrt(1 / (phi_new * eta_new)))
   b_new <- stats::rnorm(p, 0, sqrt(st$s2))
   U_new <- as.numeric(stats::runif(p) < st$pi2)
@@ -356,6 +536,26 @@ add_factor <- function(st, dat, pr, init = "zero") {
     f_mean <- f_mean + dat$C %*% a_new
   }
   st$F_mat <- cbind(st$F_mat, f_mean + stats::rnorm(dat$n2))
+  if (is_spike_slab(st)) {
+    # the new column starts with every indicator off (loadings exactly 0), its
+    # slab values and rho from their priors; with init = "prior" lam_new is
+    # already a prior draw of the slab
+    lt_new <- if (init == "zero") stats::rnorm(q, 0, sqrt(1 / (phi_new * eta_new))) else lam_new
+    st$Lambda[, ncol(st$Lambda)] <- 0
+    st$Lambdatilde <- cbind(st$Lambdatilde, lt_new)
+    st$Z_Lambda <- cbind(st$Z_Lambda, 0)
+    st$rho <- c(st$rho, if (is_rho_common(st)) {
+      st$rho[1]
+    } else if (is_rho_hierarchical(st)) {
+      kappa <- rho_kappa(pr, dat)
+      stats::rbeta(1, kappa * st$rho_mu, kappa * (1 - st$rho_mu))
+    } else {
+      ab <- pr$rho_beta %||% c(1, 1)
+      stats::rbeta(1, ab[1], ab[2])
+    })
+    dimnames(st$Lambdatilde) <- dimnames(st$Z_Lambda) <- NULL
+    if (is_cusp(st)) st$theta <- c(st$theta, pr$cusp_theta_inf)
+  }
   dimnames(st$Lambda) <- dimnames(st$phi) <- dimnames(st$b) <- NULL
   dimnames(st$U_beta) <- dimnames(st$B) <- dimnames(st$F_mat) <- NULL
   if (!is.null(st$alpha)) dimnames(st$alpha) <- NULL

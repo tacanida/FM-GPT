@@ -8,7 +8,7 @@ align_factors(
   fit,
   k = NULL,
   threshold = 0.05,
-  rotation = c("varimax", "none"),
+  rotation = NULL,
   probs = c(0.025, 0.975)
 )
 }
@@ -20,7 +20,18 @@ align_factors(
 \item{threshold}{Minimum share of loading variance for a direction to count
 as an effective factor (used when \code{k = NULL}).}
 
-\item{rotation}{\code{"varimax"} (default) or \code{"none"} (principal directions).}
+\item{rotation}{How draws are matched to the reference. \code{"varimax"} and
+\code{"none"} rotate each draw by orthogonal Procrustes onto the varimax-rotated
+or principal-direction reference (steps 1-3 above). \code{"match"} only
+permutes and sign-flips each draw's columns: each draw column is assigned
+to at most one reference factor so that the sum of absolute cross-products
+\eqn{|\lambda_l^{(s)\top}\lambda^*_f|} is largest (Hungarian algorithm),
+draw columns left over are discarded and reference factors without a
+column get zeros; the reference is then replaced by the mean of the
+matched draws and the matching repeated once. Matching keeps exact zeros,
+so it is the default for spike-and-slab fits
+(\code{loading_prior = "spike_slab"}), for which it also reports inclusion
+probabilities; rotating would mix zero and nonzero loadings.}
 
 \item{probs}{Quantiles for the credible intervals.}
 }
@@ -29,7 +40,10 @@ An object of class \code{fmgpt_factors}: lists \code{Lambda}, \code{B} and (when
 available) \code{alpha}, each with posterior \code{mean}, \code{lower}, \code{upper} and
 \code{significant} (credible interval excludes 0) matrices; the aligned \code{draws};
 the \code{reference} loadings; \code{k}; \code{share}, the share of loading variance of
-each aligned factor; and \code{probs}.
+each aligned factor; \code{rotation}; and \code{probs}. With \code{rotation = "match"},
+\code{inclusion} holds the posterior probabilities that each loading
+(\code{Lambda}, \eqn{q \times k}) and each gene effect (\code{B}, \eqn{p \times k})
+of the aligned factors is nonzero.
 }
 \description{
 The loadings \eqn{\Lambda} and gene effects \eqn{B} are identified only up

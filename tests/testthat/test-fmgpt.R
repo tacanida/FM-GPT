@@ -84,6 +84,10 @@ test_that("snp_gene can be given as gene names and SNP order is restored", {
 
 test_that("bfdr thresholds and legacy wrapper", {
   expect_equal(bfdr(c(0.99, 0.95, 0.6, 0.2), 0.1), 0.95)
+  # the boundary claim is selected even when 1 - (1 - p) rounds above p
+  expect_identical(1 - (1 - 0.05) > 0.05, TRUE)
+  expect_equal(bfdr(c(rep(1, 19), 0.05), 0.1), 0.05)
+  expect_true(all(bfdr_select(c(rep(1, 19), 0.05), 0.1)))
   expect_gt(bfdr(c(0.3, 0.2), 0.1), 1)
   set.seed(6)
   sim <- small_sim()

@@ -2,18 +2,23 @@
 % Please edit documentation in R/summaries.R
 \name{bfdr}
 \alias{bfdr}
+\alias{bfdr_select}
 \title{Bayesian false discovery rate threshold}
 \usage{
 bfdr(pips, alpha = 0.1)
+
+bfdr_select(pips, alpha = 0.1)
 }
 \arguments{
-\item{pips}{Numeric vector of gene PIPs, e.g. from \code{\link[=pip]{pip()}}.}
+\item{pips}{Numeric vector of gene PIPs, e.g. from \code{\link[=pip]{pip()}}, or other
+posterior probabilities of claims.}
 
 \item{alpha}{Target BFDR level.}
 }
 \value{
-The PIP threshold (1 if no gene can be selected; values above 1 never
-select anything).
+\code{bfdr()}: the probability threshold (1 if no claim can be selected;
+values above 1 never select anything). \code{bfdr_select()}: a logical vector,
+\code{pips >= bfdr(pips, alpha)}.
 }
 \description{
 Finds the PIP cutoff that controls the Bayesian FDR
@@ -22,8 +27,17 @@ Finds the PIP cutoff that controls the Bayesian FDR
 Canida et al., 2026, Methods section 4). Genes with \code{pips >= bfdr(pips, alpha)}
 are declared putatively causal. Pool the PIPs of all regions before calling.
 }
+\details{
+The same rule selects any family of claims from their posterior
+probabilities of being right: the largest set whose mean error probability
+is at most \code{alpha}. Besides gene PIPs, \code{pips} can be \code{1 - lfsr} of
+gene-by-trait claims (\code{\link[=trait_claims]{trait_claims()}} does this) or the probabilities of
+pleiotropy claims (\code{\link[=pleiotropy]{pleiotropy()}}). \code{bfdr_select()} returns the selection
+directly.
+}
 \examples{
 pips <- c(0.99, 0.95, 0.6, 0.2, 0.01)
 thr <- bfdr(pips, 0.1)
 pips >= thr
+bfdr_select(pips, 0.1)
 }

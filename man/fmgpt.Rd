@@ -23,6 +23,9 @@ fmgpt(
   truncation = c("standardized", "raw"),
   min_loadings = 2L,
   add_init = c("zero", "prior"),
+  loading_prior = c("mgp", "spike_slab"),
+  rho_prior = c("per_factor", "hierarchical", "common"),
+  column_prior = c("cusp", "mgp"),
   n_iter = 5000,
   burnin = floor(n_iter/2),
   thin = 1,
@@ -114,6 +117,77 @@ new factor in a quasi-separated mode for a binary trait (a huge loading
 with factor scores lined up with the 0/1 outcome), from which the Gibbs
 sampler rarely escapes.}
 
+\item{loading_prior}{Prior on the loadings. \code{"mgp"} (default) is the
+multiplicative gamma process shrinkage prior of Bhattacharya and Dunson
+(2011): loadings are shrunk towards zero but never exactly zero.
+\code{"spike_slab"} keeps that prior as the slab and adds element-wise
+inclusion indicators, \eqn{\lambda_{kl} = z_{kl}\tilde\lambda_{kl}},
+\eqn{\tilde\lambda_{kl} \sim N(0, \phi_{kl}^{-1}\eta_l^{-1})},
+\eqn{z_{kl} \sim Bernoulli(\rho_l)}, \eqn{\rho_l \sim Beta}(\code{rho_beta})
+(see \code{\link[=fmgpt_priors]{fmgpt_priors()}}). Loadings are then exactly zero when a trait does
+not load on a factor, which makes the posterior inclusion probabilities of
+loadings, of gene -> factor -> trait paths and of gene-by-trait effects
+(\code{pip} in \code{\link[=gene_trait_effects]{gene_trait_effects()}}) available. The number of factors is
+set by \code{column_prior} (default \code{"cusp"}, below); \code{epsilon} and
+\code{truncation} are not used. Summarise factors with
+\code{\link[=align_factors]{align_factors()}}, whose default is then \code{rotation = "match"} (permutation
+and sign only), which keeps the exact zeros. Spike-and-slab chains start
+from the varimax rotation of the spectral initialization, because
+inclusion updates cannot rotate the factors. Gene-level results are
+essentially those of \code{"mgp"}. For which traits a gene affects, keep the
+lfsr with a minimum effect size (\code{\link[=trait_claims]{trait_claims()}}): the gene-by-trait PIP
+is not calibrated for that question (see \code{vignette("fmgpt-2-fitting")}).
+With \code{column_prior = "mgp"}, all-continuous phenotypes and large samples,
+extra factors on two traits can persist; the default \code{"cusp"} removes
+most of them.}
+
+\item{rho_prior}{Prior on the per-factor inclusion probabilities
+\eqn{\rho_l} of \code{loading_prior = "spike_slab"} (ignored, with a warning,
+under \code{"mgp"}). \code{"per_factor"} (default): independent
+\eqn{\rho_l \sim Beta}(\code{rho_beta}). \code{"common"}: one inclusion probability
+shared by all factors, \eqn{\rho_l = \rho \sim Beta}(\code{rho_beta}), updated
+from the indicators of every factor. \code{"hierarchical"}:
+\eqn{\rho_l \sim Beta(\kappa\mu, \kappa(1-\mu))} with a common mean
+\eqn{\mu \sim Beta}(\code{rho_mu_beta}) and fixed concentration \eqn{\kappa}
+(\code{rho_kappa}, default \eqn{q}); see \code{\link[=fmgpt_priors]{fmgpt_priors()}}. The posterior mean of
+\eqn{\rho_l} is then \eqn{(\kappa\mu + n_l)/(\kappa + q)}, a weighted average
+of \eqn{\mu} and the factor's share of included loadings \eqn{n_l/q}.
+\eqn{\mu} is drawn by a slice sampler on the logit scale (no tuning);
+its draws are in \code{draws$rho_mu}. In simulations, hierarchical rho
+included slightly fewer true-zero loadings than per-factor rho but kept
+more spurious factors, increasingly so for larger \eqn{\kappa}: pooling
+pulls the \eqn{\rho_l} of nearly empty factors up to \eqn{\mu}, so their
+indicators stay on. Keep the default \code{"per_factor"} unless you want the
+pooling, and then \eqn{\kappa \le q}.
+A common rho has the same weakness without \code{column_prior = "cusp"}: it
+keeps the indicators of empty factors on, and in simulations the number
+of factors then grew towards \code{m_max}. With CUSP it kept fewer
+false loadings than per-factor rho on mixed-type data, but on data with
+only continuous traits its chains sometimes merged or split factors.
+The default stays \code{"per_factor"}.}
+
+\item{column_prior}{Column-level prior of spike-and-slab loadings
+(\code{loading_prior = "spike_slab"} only; ignored with a warning otherwise).
+\code{"cusp"} (default): each column also has an
+active/inactive state, from the cumulative shrinkage process (CUSP) of
+Legramanti, Durante and Dunson (2020). The prior probability that column
+\eqn{l} is inactive increases with \eqn{l}. An active column's loadings
+have scale \eqn{\theta_l \sim IG}, an inactive column's the small
+\code{cusp_theta_inf} (see \code{\link[=fmgpt_priors]{fmgpt_priors()}}). As in Legramanti et al., the
+loadings have no local (Student-t) scales under CUSP; with them, the spike
+could imitate the slab. Each column's state is drawn with
+\eqn{\theta_l} and its excluded loadings integrated out (exact Gibbs, no
+tuning). The number of active factors (\code{draws$n_active}) is then a
+posterior quantity. The adaptive step only drops inactive columns, keeping
+one inactive spare, or adds a column when all others are active;
+\code{min_loadings}, \code{epsilon} and \code{truncation} are not used. Inclusion
+probabilities, gene-by-trait PIPs and \code{\link[=align_factors]{align_factors()}} count active
+columns only; \eqn{B\Lambda^\top} includes every column. \code{"mgp"}: the
+column scales follow the multiplicative gamma process, and the adaptive
+step drops a factor with fewer than \code{min_loadings} included loadings. In simulations, \code{"mgp"}
+kept more spurious factors than \code{"cusp"}, most of all with continuous
+traits.}
+
 \item{n_iter, burnin, thin}{Total iterations, burn-in and thinning interval.}
 
 \item{n_chains}{Number of independent chains. With \code{n_chains > 1} each
@@ -163,6 +237,10 @@ layout as \code{Lambda}, values in (-1, 1)). \code{draws$communality}
 explained by its linear predictor, \eqn{h^2_k = Var(\theta_k)/(Var(\theta_k) + v_k)}.
 \code{fmgpt()} warns of possible quasi-separation when a binary trait's
 communality exceeds 0.9 in more than 10\% of the draws.
+\code{draws$latent_sd} (\eqn{S \times q}) is the latent standard deviation
+\eqn{\sqrt{Var(\theta_k) + v_k}} of each trait, used to put
+gene-by-trait effects on a common standardized scale (see
+\code{\link[=gene_trait_effects]{gene_trait_effects()}} and \code{\link[=trait_claims]{trait_claims()}}; stored since 0.6.0).
 Use \code{\link[=pip]{pip()}}, \code{\link[=fmgpt_loadings]{fmgpt_loadings()}}, \code{\link[=gene_trait_effects]{gene_trait_effects()}} and \code{summary()} to
 summarise. \code{grex_cor} is the \eqn{p \times p} correlation of the GReX
 (at the posterior-mean weights in joint mode), used by \code{\link[=credible_sets]{credible_sets()}}.

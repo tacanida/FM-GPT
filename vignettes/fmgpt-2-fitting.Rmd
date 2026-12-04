@@ -714,6 +714,134 @@ utilization counts.
 count traits. Use it for zero-inflated or very heavy-tailed utilization
 counts.
 
+# Spike-and-slab loadings: `loading_prior` {#spike-slab}
+
+Under the default multiplicative gamma process (MGP) prior, loadings are
+shrunk towards zero but are never exactly zero. Every trait loads a little on
+every factor. `loading_prior = "spike_slab"` keeps the MGP prior as the slab
+and adds an inclusion indicator to each loading:
+$$\lambda_{kl} = z_{kl}\tilde\lambda_{kl}, \qquad
+\tilde\lambda_{kl} \sim N\big(0, \phi_{kl}^{-1}\tau_l^{-1}\big), \qquad
+z_{kl} \sim \text{Bernoulli}(\rho_l), \qquad \rho_l \sim \text{Beta}(a, b),$$
+with `rho_beta = c(a, b)` in `fmgpt_priors()` (default `c(1, 1)`).
+$\rho_l$ is the share of traits that factor $l$ loads on. Each $z_{kl}$ is
+drawn with $\tilde\lambda_{kl}$ integrated out, so the sampler stays exact
+Gibbs with nothing to tune. A spike-and-slab fit adds:
+
+- the posterior probability that each loading is nonzero
+  (`align_factors()$inclusion`, stars in `plot_loadings()`);
+- the probability of each gene → factor → phenotype path (`plot_paths()`);
+- the probability that a gene affects a phenotype through at least one
+  active path (`pip` in `gene_trait_effects()` and `trait_claims()`);
+- `rho` and the number of nonzero loadings in `plot_trace()`,
+  `convergence()` and `summary()`.
+
+```{r ss-call, eval = FALSE}
+fit_ss <- fmgpt(Y, types, X_hat = X_en[, genes_A], covariates = covariates,
+                n_iter = 3000, burnin = 1000, n_chains = 2, loading_prior = "spike_slab")
+af <- align_factors(fit_ss)    # rotation = "match": permutation and sign only
+af$inclusion$Lambda            # P(lambda_kl != 0) per aligned factor
+```
+
+`align_factors()` must not rotate a spike-and-slab fit: a rotation would
+turn the exact zeros into small nonzero values. Its default for these fits
+is therefore `rotation = "match"`. Each draw's factors are matched to a
+reference by permutation and sign only, which keeps the zeros.
+
+By default, spike-and-slab fits choose the number of factors with
+column-level inclusion (`column_prior = "cusp"`, below). With
+`column_prior = "mgp"` the number is adapted as under MGP instead, but a
+column is dropped when fewer than `min_loadings` (2) of its indicators are
+on. `epsilon` and `truncation` are not used. Spike-and-slab fits start from the varimax
+rotation of the spectral initialization. Inclusion updates cannot rotate the
+factors, so a chain started at the (dense) principal axes can stay in a
+dense rotation of a sparse truth.
+
+**What it changes, in a simulation on the EHR example** (10 data sets,
+loci A–C, two chains each, compared with the default MGP fits; spike-and-slab
+with `column_prior = "mgp"`, CUSP results are in the next section):
+
+| | MGP | spike-and-slab |
+|---|---|---|
+| true loadings with P(included) > 0.9 | – | all 360 |
+| true zero loadings with P(included) > 0.5 | – | 20 of 360 (2 above 0.9) |
+| hypertension's weaker loading (metabolic axis), P(included) | – | 1.00 in every fit |
+| genes selected at BFDR 0.1 | 43 (40 causal) | the same 43 |
+| trait claims at the default `delta = 0.05`: false sign rate | 9.4% | 10.5% |
+| mean number of factors (truth 2) | 2.52 | 2.53 |
+| run time | 1 | 1.03 |
+
+Gene-level results are essentially those of the MGP prior, except that
+a few borderline non-causal genes get somewhat higher PIPs (the largest
+change was from 0.52 to 0.77; none crossed the selection threshold). The gain is
+interpretability: which traits a factor loads on, with probabilities. The
+gene × trait `pip` does *not* replace the lfsr with a minimum effect size for
+deciding which traits a gene affects (vignette 4). A selected gene usually has
+a small slab effect on the factor it does not act on, so its PIP for the
+traits of that factor is around 0.5 even when the true effect is zero.
+Selecting gene × trait pairs on that PIP at BFDR 0.1 gave 22% false claims,
+against 10.5% for the lfsr with `delta = 0.05`.
+
+`rho_prior = "hierarchical"` pools the $\rho_l$ towards a common mean
+$\mu$ (strength `rho_kappa`, default $q$; see `?fmgpt`). In our simulations
+it included slightly fewer true-zero loadings, but it kept more spurious
+factors, and more so for larger `rho_kappa`. Pooling pulls a nearly empty
+factor's $\rho_l$ up to $\mu$, so its indicators stay on.
+`rho_prior = "common"` shares one $\rho$ across all factors. It has the
+same weakness with `column_prior = "mgp"`, where the number of factors grew
+towards `m_max`. With CUSP it kept a third as many false loadings as
+per-factor rho on the EHR example (6 against 17 of 360 above 0.5), but on
+all-continuous data its chains sometimes merged or split factors. The default
+`"per_factor"` is the better choice for most analyses.
+
+<div class="calloutwarn">
+Spike-and-slab fits with `column_prior = "mgp"` and its `min_loadings = 2`
+rule can keep many extra, nearly empty factors, especially with many
+continuous phenotypes and large samples (about 16 factors for a truth of 6
+on 24 traits). A factor whose loadings are all tiny has inclusion indicators
+that follow $\rho_l$, so it rarely falls below two included loadings. The
+default `column_prior = "cusp"` avoids this.
+</div>
+
+## Column-level inclusion: `column_prior = "cusp"` (default)
+
+`column_prior = "cusp"`, the default for spike-and-slab fits, gives every factor an active/inactive state, from
+the cumulative shrinkage process (CUSP) of Legramanti, Durante and Dunson
+(2020). The prior probability that factor $l$ is inactive grows with $l$.
+An inactive factor's loadings are confined to a small variance
+(`cusp_theta_inf`), and each factor's state is drawn from the data. The
+number of active factors is then a posterior quantity (`draws$n_active`,
+`summary()`, `plot_trace(fit, "n_active")`), and the adaptive step only
+removes factors the sampler has already switched off.
+
+```{r cusp-call, eval = FALSE}
+fit_cusp <- fmgpt(Y, types, X_hat = X_en[, genes_A], covariates = covariates,
+                  n_iter = 3000, burnin = 1000, n_chains = 2,
+                  loading_prior = "spike_slab")      # column_prior = "cusp"
+table(fit_cusp$draws$n_active)
+```
+
+Simulation results, comparing the mean number of factors per draw (active
+factors for CUSP):
+
+| data (true number of factors) | `"mgp"`, `min_loadings = 2` | `"mgp"`, `min_loadings = 3` | CUSP | CUSP, `cusp_alpha = 2` |
+|---|---|---|---|---|
+| EHR example (2) | 2.53 | 2.51 | 2.70 | 2.30 |
+| 12 continuous traits, $n = 2000$ (2) | 4.69 | 2.95 | 2.89 | 2.55 |
+| factors on 3, 8 and 5 of 12 traits (3) | 5.39 | 3.72 | 3.36 | 3.16 |
+| 24 mixed traits, $n = 3000$ (6) | 15.6 | – | 5.88 | 5.46 |
+
+Counting only factors with at least two standardized loadings of 0.1 or more,
+CUSP matched the truth in at least 99.7% of draws on the first three data
+sets. No rule lost a true loading there, and gene selections did not change.
+CUSP's remaining extra active factors are empty and follow the prior.
+`fmgpt_priors(cusp_alpha = 2)` expects fewer active factors than the default
+5 and removes more of them, but with six true factors it also lost a real one
+more often (37% of draws against 23%; in one data set 84% against 14%). An
+empty extra factor costs little, a lost one removes the genes acting through
+it, so the default stays at 5. Use `cusp_alpha = 2` only when you expect few
+factors.
+
 # Priors (`fmgpt_priors()`)
 
 The defaults are weakly informative and work well across the scenarios we
@@ -725,6 +853,8 @@ have tried. The priors you are most likely to adjust:
 | `pi2_beta`: share of factors a causal gene acts on | `c(1, 1)` | you expect mostly axis-specific genes (`c(1, 3)`) or broad pleiotropy |
 | `s2_shape`, `s2_rate`: scale of gene effects | `2, 0.1` | GReX effects are expected to be very small (large $n$, as in UK Biobank: lower `s2_rate`) |
 | `nu_discrete`: tail of the loading prior for binary and count traits | `NULL` (same as `nu = 3`) | you still see quasi-separation warnings; 10 gives lighter tails |
+| `rho_beta`: Beta prior on the share of traits a factor loads on (spike-and-slab only) | `c(1, 1)` | you expect factors to load on few traits (`c(1, 3)`) |
+| `cusp_alpha`: prior expected number of active factors (spike-and-slab with CUSP) | 5 | you expect few factors (2); larger for many traits |
 | `adapt_alpha0`, `adapt_alpha1`, `adapt_start` | `-1, -5e-4, 20` | long chains: the adaptation probability $e^{\alpha_0+\alpha_1 t}$ is still 8% at $t = 3000$; a more negative `adapt_alpha1` lets it settle sooner |
 
 ```{r priors-call, eval = FALSE}
@@ -742,6 +872,8 @@ fmgpt(Y, types, X_hat = X_en[, genes_C], covariates = covariates, n_iter = 3000,
 | `epsilon` | 0.1 | (0, 1) | 0.05–0.3 |
 | `min_loadings` | 2 | 1 | 2 |
 | `add_init` | `"zero"` | `"prior"` | `"zero"` |
+| `loading_prior` | `"mgp"` | `"spike_slab"` | MGP; spike-and-slab when you want inclusion probabilities for loadings and paths |
+| `rho_prior`, `column_prior` (spike-and-slab) | `"per_factor"`, `"cusp"` | `"hierarchical"`, `"common"`; `"mgp"` | the defaults |
 | `m_fixed` | `NULL` (adaptive) | an integer | adaptive first, then fix $m$ for the full genome-wide run |
 | `pg_sampler` | `"series"` | `"hybrid"` | series; hybrid only to cross-check count-driven results |
 | `n_iter`, `burnin` | 5000, `n_iter/2` | – | 3000–5000 with 1000–2000 burn-in; check the running PIPs |

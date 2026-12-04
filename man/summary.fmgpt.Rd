@@ -4,7 +4,16 @@
 \alias{summary.fmgpt}
 \title{Summarise an FM-GPT fit}
 \usage{
-\method{summary}{fmgpt}(object, alpha = 0.1, coverage = 0.95, min_purity = 0.5, ...)
+\method{summary}{fmgpt}(
+  object,
+  alpha = 0.1,
+  coverage = 0.95,
+  min_purity = 0.5,
+  delta = default_delta,
+  traits_rule = c("lfsr", "pip"),
+  max_lfsr = default_max_lfsr,
+  ...
+)
 }
 \arguments{
 \item{object}{An \code{fmgpt} object.}
@@ -15,11 +24,32 @@ or phenome-wide control, pool PIPs across regions and use \code{\link[=bfdr]{bfd
 \item{coverage, min_purity}{Settings of the gene credible sets, see
 \code{\link[=credible_sets]{credible_sets()}}.}
 
+\item{delta}{Minimum standardized effect size of the gene-by-trait claims
+behind the \code{traits} column (see \code{\link[=trait_claims]{trait_claims()}}).}
+
+\item{traits_rule}{Rule behind the \code{traits} column. \code{"lfsr"} (default):
+the claims selected by \code{\link[=trait_claims]{trait_claims()}} on \eqn{lfsr_\delta}, listed with
+their direction. \code{"pip"} (spike-and-slab fits only): the gene-by-trait
+pairs whose inclusion probability \eqn{P(\beta_{jk} \neq 0)} passes
+\code{\link[=bfdr]{bfdr()}} at \code{alpha} (\code{trait_claims()$pip_selected}), without direction:
+the gene reaches the trait through at least one active path, whatever the
+size or sign of its net effect. In simulations the PIP rule had the same
+power as the lfsr rule but far more false claims (17\% against 0.4\% at
+\code{alpha = 0.1}), mostly zero or negligible effects of a gene on the
+traits of the axis it does not act on.}
+
+\item{max_lfsr}{Largest lfsr (for \code{traits_rule = "pip"}, largest
+\code{1 - pip}) of a listed trait; see \code{\link[=trait_claims]{trait_claims()}}.}
+
 \item{...}{Unused.}
 }
 \value{
 An object of class \code{summary.fmgpt} with a gene table (PIP, BFDR
-selection and the credible set of each gene, if any;
+selection and the credible set of each gene, if any; for selected genes,
+\code{traits} lists the traits the gene affects with its direction, e.g.
+\code{"afib+, bmi-"}: the gene-by-trait claims selected by \code{\link[=trait_claims]{trait_claims()}} at
+BFDR \code{alpha} and minimum effect \code{delta}, whose full table is kept in
+\code{trait_claims};
 for multi-chain fits also the range of the chain PIPs and the
 \code{unstable} flag of \code{\link[=convergence]{convergence()}}), \code{credible_sets} (see
 \code{\link[=credible_sets]{credible_sets()}}; \code{NULL} for fits made before 0.5.0), \code{ppc} (counts of

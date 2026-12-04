@@ -14,7 +14,10 @@
 #' depend on the labelling or rotation of the factors: every entry of
 #' \eqn{B\Lambda^\top} (gene \eqn{\to} phenotype effects), the communalities,
 #' `mu`, `tau2` (continuous phenotypes), `r` (count phenotypes), `s2`,
-#' `pi1_beta`, `pi2_beta` and the number of factors `m`. Individual loadings
+#' `pi1_beta`, `pi2_beta`, the number of factors `m` and, for spike-and-slab
+#' fits, the number of nonzero loadings `n_loadings` (and the common mean
+#' `rho_mu` with `rho_prior = "hierarchical"`, the number of active factors
+#' `n_active` with `column_prior = "cusp"`). Individual loadings
 #' and gene effects are never diagnosed: the factors can switch labels and
 #' rotate between chains, so their \eqn{\hat R} would be meaningless. Values
 #' of \eqn{\hat R} above 1.01 (Vehtari et al.'s recommendation) or bulk ESS
@@ -140,6 +143,12 @@ convergence_draws <- function(fit) {
   ik <- which(types == "count")
   if (length(ik)) M <- add(M, d$r[, ik], paste0("r[", pn[ik], "]"))
   for (nm in c("s2", "pi1_beta", "pi2_beta", "m")) M <- add(M, as.numeric(d[[nm]]), nm)
+  if (is_spike_slab_fit(fit)) {
+    La <- active_lambda_draws(fit)
+    M <- add(M, rowSums(matrix(!is.na(La) & La != 0, S)), "n_loadings")
+    if (!is.null(d$n_active)) M <- add(M, as.numeric(d$n_active), "n_active")
+    if (!is.null(d$rho_mu)) M <- add(M, d$rho_mu, "rho_mu")
+  }
   M
 }
 

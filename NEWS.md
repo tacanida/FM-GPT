@@ -1,3 +1,248 @@
+# FMGPT 0.6.0
+
+Default fits are unchanged: with the same seed and data, `fmgpt()` gives
+exactly the posterior draws of 0.5.0 (one draw element, `latent_sd`, is new),
+and the new spike-and-slab option below does not alter them.
+
+## Which traits does a gene affect? (gene x trait lfsr)
+
+* `gene_trait_effects()` gains `delta` and `scale`, and returns the sign
+  probabilities `prob_pos` $P(\beta_{jk} > \delta)$, `prob_neg` and the local
+  false sign rate `lfsr` = 1 - max(`prob_pos`, `prob_neg`). With the
+  default `delta = 0` this is the usual lfsr; draws in which the gene is out
+  of the model count against both signs, so `lfsr >= 1 - PIP`. Existing
+  elements (`mean`, `lower`, `upper`) are unchanged.
+* `scale = "standardized"` puts each draw of an effect on the latent SD scale
+  of its trait, $\beta^*_{jk} = \beta_{jk}/\sqrt{Var(\theta_k) + v_k}$
+  (the denominator of the standardized loadings), so one effect size means the
+  same for continuous, binary and count traits and does not depend on units.
+  Fits store the latent SD per draw in `draws$latent_sd`; fits made before
+  0.6.0 lack it and allow only `scale = "latent"` (extending such a fit pads
+  the old draws with `NA`).
+* New `trait_claims()`: one row per gene and trait with the estimate on both
+  scales, credible interval, `prob_pos`, `prob_neg`, `lfsr`, `direction` and
+  `selected`. Claims are "gene j changes trait k by at least `delta` latent SD
+  in a direction", selected at Bayesian FDR `alpha` with a hierarchical
+  family by default: genes selected on their PIPs, then the claims of those
+  genes. Works on a list of regions (pooled family) and on multi-chain fits.
+* The default minimum effect size is `delta = 0.05` (latent SD per SD of
+  GReX), chosen by simulation on the EHR example (10 data sets, loci A-C, two
+  chains each). Without it the claims are badly over-called, because loadings
+  under the MGP prior are never exactly zero and every gene on a factor has
+  a small, confidently signed effect on every trait the factor touches:
+
+  | delta | claims | wrong sign or true zero | expected | migraine (negative control) claims |
+  |------:|-------:|------------------------:|---------:|-----------------------------------:|
+  | 0     | 475    | 188 (40%)               | 41       | 38 (in 10 of 10 data sets)         |
+  | 0.02  | 346    | 62 (18%)                | 31       | 5                                  |
+  | 0.05  | 309    | 28 (9.1%)               | 27       | 1                                  |
+  | 0.1   | 249    | 0                       | 22       | 0                                  |
+
+  At `delta = 0.05` the realized false sign rate (9.1%, SE 1.7%) matches the
+  nominal 10% and the model's expected count, and every true effect larger
+  than 0.05 was found with the right sign. These numbers are for the plain
+  BFDR selection; the per-claim cap added below (`max_lfsr = 0.5`) gives 279
+  claims with no false sign at `delta = 0.05`.
+* New `pleiotropy()`: for each gene and named groups of traits, the posterior
+  probability of an effect beyond `delta` on at least one trait of every
+  group (optionally with signs), computed from the joint draws, with a
+  `selected` column from `bfdr()`.
+* `bfdr()` is documented for any posterior probabilities of claims (gene PIPs,
+  `1 - lfsr`, pleiotropy probabilities); new `bfdr_select()` returns the
+  selection as a logical vector.
+* `summary()` adds a `traits` column for the selected genes (e.g.
+  `"afib+, mi+, bmi-"`, from `trait_claims()` at the summary's `alpha` and
+  `delta`) and keeps the full claims table in `$trait_claims`.
+* `plot_effects()` marks the claims selected by `trait_claims()` by default
+  (`mark = "lfsr"`); `mark = "ci"` gives the credible-interval marks of
+  earlier versions (and is used for covariates and old fits).
+  `values = "prob"` prints `1 - lfsr` in the cells.
+* Vignette 4 explains the lfsr, the minimum effect size (with the migraine
+  negative control) and pleiotropy claims; vignette 3 describes the
+  hierarchical FDR (genes, then traits, then pleiotropy).
+
+## Spike-and-slab prior on the loadings (`loading_prior = "spike_slab"`)
+
+* `fmgpt(loading_prior = "spike_slab")` keeps the MGP prior as the slab and
+  adds an inclusion indicator to each loading: $\lambda_{kl} =
+  z_{kl}\tilde\lambda_{kl}$, $z_{kl} \sim$ Bernoulli($\rho_l$), with a
+  per-factor $\rho_l \sim$ Beta(`rho_beta`) (new in `fmgpt_priors()`,
+  default `c(1, 1)`). Loadings can then be exactly zero. The sampler stays exact
+  Gibbs with nothing to tune: each indicator is drawn with its slab value
+  integrated out, followed by a joint draw of a trait's included loadings.
+  A Geweke test covers the complete sweep. The default
+  `loading_prior = "mgp"` is unchanged.
+* With `column_prior = "mgp"` (the CUSP default is described below), the
+  number of factors adapts as before, but a factor is
+  dropped when fewer than `min_loadings` of its indicators are on; `epsilon`
+  and `truncation` are not used (setting them warns). Spike-and-slab chains
+  start from the varimax rotation of the spectral initialization.
+* New outputs for spike-and-slab fits:
+  * `draws$rho`;
+  * `align_factors(rotation = "match")`, the default for these fits, which
+    matches each draw's factors to the reference by permutation and sign only
+    (Hungarian algorithm), so the zeros are kept. It returns
+    `$inclusion$Lambda` ($P(\lambda_{kl} \ne 0)$) and `$inclusion$B`;
+  * a `pip` column in `gene_trait_effects()` and `trait_claims()` (the
+    probability of at least one active gene → factor → trait path);
+  * edge PIPs in `plot_paths()` (`edge_rule = "pip"`) and `mark = "pip"` in
+    `plot_effects()`;
+  * inclusion stars in `plot_loadings()`;
+  * `"rho"` and `"n_loadings"` traces in `plot_trace()`;
+  * `n_loadings` in `convergence()`;
+  * a spike-and-slab section in `summary()`.
+* Simulation on the EHR example (10 data sets, loci A-C, two chains, against
+  the MGP fits):
+  * every true loading had inclusion probability above 0.9; 20 of 360 true
+    zeros were above 0.5 (2 above 0.9);
+  * hypertension's weaker loading was always kept;
+  * the same 43 genes were selected, and the mean |PIP difference| was 0.015,
+    about the difference between two chains. A few borderline non-causal
+    genes had higher PIPs, confirmed with nine chains per prior (largest:
+    0.52 under MGP, 0.77 under spike-and-slab);
+  * trait claims at the default `delta` had a 10.5% false sign rate (MGP 9.4%);
+  * the mean number of factors was 2.53 (MGP 2.52); run time was 1.03 times MGP.
+
+  The gene × trait PIP is not a substitute for the lfsr with a minimum effect
+  size: claims selected on it at BFDR 0.1 were 22% false. A gene acting on
+  one axis keeps a small effect on the other axis in about half of the draws,
+  and paths that cancel count as active. Vignettes 2 and 4 describe the
+  prior and its outputs.
+
+## Hierarchical inclusion probabilities (`rho_prior = "hierarchical"`)
+
+* `fmgpt(loading_prior = "spike_slab", rho_prior = "hierarchical")` pools
+  the per-factor inclusion probabilities:
+  $\rho_l \sim$ Beta($\kappa\mu$, $\kappa(1-\mu)$), with a common mean
+  $\mu \sim$ Beta(`rho_mu_beta`) and a fixed concentration $\kappa$
+  (`rho_kappa`, default $q$). Both are new in `fmgpt_priors()`. $\mu$ is drawn
+  by a slice sampler on the logit scale, with no tuning. Draws are in
+  `draws$rho_mu`, and `summary()`, `plot_trace("rho_mu")` and `convergence()`
+  report it. A Geweke test covers the sweep. The default
+  `rho_prior = "per_factor"` gives exactly the draws of independent
+  $\rho_l \sim$ Beta(`rho_beta`).
+* Comparison with per-factor rho at $\kappa$ = 6, 12, 24, 48:
+  * On the EHR example (10 data sets, loci A-C), hierarchical rho included
+    fewer true-zero loadings with probability above 0.5 (20 of 360 for
+    per-factor rho; 14, 13, 10 and 7 as $\kappa$ grows). It kept every true
+    loading. Gene selections and trait claims were unchanged (false sign rate
+    9.7-10.5%).
+  * On a second truth with factors loading on 3, 8 and 5 of 12 traits,
+    every true loading was kept in all arms, but the number of factors grew
+    with $\kappa$: a mean $m$ of 5.4 for per-factor rho and 6.2, 8.3, 10.7
+    and 11.3 hierarchically (truth 3). Pooling pulls the $\rho_l$ of nearly
+    empty factors up to $\mu$, so their indicators stay on.
+  * Per-factor rho therefore stays the default. If you use hierarchical rho,
+    keep $\kappa \le q$.
+
+## Column-level inclusion (`column_prior = "cusp"`)
+
+* `fmgpt(loading_prior = "spike_slab", column_prior = "cusp")` adds an
+  active/inactive state to every factor. It uses the cumulative shrinkage
+  process of Legramanti, Durante and Dunson (2020): column $l$ is active when
+  its indicator $c_l > l$, with stick-breaking weights from $v_h \sim$
+  Beta(1, `cusp_alpha`). An active column's loading scale is
+  $\theta_l \sim$ IG(`cusp_theta`), an inactive column's the small
+  `cusp_theta_inf` (new in `fmgpt_priors()`, defaults 5, `c(2, 2)` and 0.05).
+  The prior probability that a column is inactive increases with its index.
+  Each column's state is drawn with $\theta_l$ and its excluded loadings
+  integrated out (exact Gibbs, with nothing to tune), so the number of active
+  factors (`draws$n_active`) is a posterior quantity. The adaptive step only
+  removes inactive columns, keeping one inactive spare, or adds a column when
+  all others are active; `min_loadings`, `epsilon` and `truncation` are not
+  used. Under CUSP the loadings have no local Student-t scales, as in the
+  original: with them, the spike could imitate the slab.
+* Inclusion probabilities, gene × trait PIPs, `align_factors()`,
+  `n_loadings` and `summary()` count active columns only; `draws$theta`,
+  `draws$active` and `draws$n_active` are stored, and `plot_trace("n_active")`
+  and `convergence()` report the number of active factors. A Geweke test
+  covers the sweep.
+* Simulation comparing factor-number control under spike-and-slab (F1's
+  `min_loadings = 2`, `min_loadings = 3`, a rule allowing two-trait factors
+  only on binary or count traits, and CUSP):
+  * On the EHR example (truth 2 factors), all rules gave about 2.5 factors per
+    draw. The extra column carried no substantive loading under any rule.
+  * On all-continuous data (truth 2), the mean number of factors was 4.7 with
+    `min_loadings = 2`, 3.0 with `min_loadings = 3` and 2.9 active with CUSP.
+  * On a truth with factors on 3, 8 and 5 traits (truth 3), it was 5.4, 3.7
+    and 3.4 active.
+  * Counting only factors with at least two standardized loadings of 0.1 or
+    more, CUSP matched the truth in at least 99.7% of draws on all three data
+    sets (`min_loadings = 3`: 92-100%; `min_loadings = 2`: 67-100%).
+  * No rule lost a true loading or the narrow 3-trait factor, and gene
+    selections and trait claims were unchanged.
+  * CUSP's remaining extra active columns have no or negligible loadings and
+    follow the prior; `cusp_alpha = 2` lowered the EHR count to 2.3.
+* `column_prior = "cusp"` is the default for spike-and-slab fits;
+  `column_prior = "mgp"` gives exactly the draws of the F1 spike-and-slab
+  sampler. MGP fits (`loading_prior = "mgp"`, the default) are unchanged.
+* `cusp_alpha` stays at 5. `cusp_alpha = 2` gave the right number of factors
+  more often on the three data sets above (EHR 2.3, all-continuous 2.6,
+  density 3.2 active factors), but on a truth with 6 factors on 24 mixed
+  traits it dropped a real factor in 37% of draws (23% for 5; in one data
+  set 84% against 14%). With `min_loadings = 2` that truth gave 15.6 factors.
+
+## Common inclusion probability (`rho_prior = "common"`)
+
+* `rho_prior = "common"` shares one inclusion probability across all factors,
+  $\rho_l = \rho \sim$ Beta(`rho_beta`), drawn from the indicators of every
+  factor. A Geweke test covers it with CUSP.
+* With CUSP it kept fewer false loadings on mixed-type data (EHR: 6 of 360
+  true zeros above 0.5, against 17 with per-factor rho) and fewer extra
+  factors. On all-continuous data, though, its chains sometimes merged or
+  split factors: false loadings rose from 1 to 7 and one true loading fell
+  below 0.5. With `column_prior = "mgp"` the number of factors grew to about
+  12 (truth 2 or 3), as empty factors kept their indicators on. Per-factor rho
+  stays the default.
+
+## "Traits affected" in `summary()` under spike-and-slab (`traits_rule`)
+
+* The `traits` column of `summary()` keeps the lfsr rule by default for every
+  fit: claims selected by `trait_claims()` on $\text{lfsr}_\delta$, with
+  direction.
+* For spike-and-slab fits, `summary(traits_rule = "pip")` lists instead the
+  traits whose gene × trait PIP passes `bfdr()` at `alpha`, without
+  direction. `trait_claims()` gains the column `pip_selected` (and the
+  attribute `pip_threshold`) for this rule, `NA` for MGP fits;
+  `traits_rule = "pip"` on an MGP fit is an error.
+* Comparison on the EHR simulation (30 spike-and-slab fits at the default
+  settings, pairs of the 43 selected genes, `alpha = 0.1`, with the cap
+  below): the lfsr rule made 280 claims with 0.4% false (wrong sign or true
+  effect at most $\delta$) and found 279 of the 280 true effects larger than
+  $\delta$; the PIP rule made 336 claims with 16.7% false and found all 280.
+  Of the 56 claims made only by the PIP rule, 55 had true effects of at most
+  $\delta$ (45 exactly zero). Migraine (no true effect) got 4 PIP claims and
+  no lfsr claim. Without the cap the lfsr rule made 311 claims (10.0% false)
+  and the PIP rule 367 (23.7%). The lfsr rule therefore stays the default.
+
+## Per-claim cap on the lfsr (`max_lfsr`)
+
+* `trait_claims()` and `summary()` gain `max_lfsr` (default 0.5): a claim is
+  selected only if BFDR selects it *and* its lfsr is at most `max_lfsr` (for
+  `pip_selected`, `1 - pip` at most `max_lfsr`). BFDR selects the largest set
+  whose mean lfsr is at most `alpha`; when most claims are near-certain, that
+  set can include a few with lfsr near 1, which are almost certainly wrong.
+  `max_lfsr = 1` gives the plain BFDR selection.
+* On the EHR simulation at `delta = 0.05` (30 fits each), 30 of the 31 false
+  claims of the plain selection had lfsr above 0.5. With the cap the false
+  sign rate fell from 9.1% to 0% (MGP fits) and from 9.7% to 0.4%
+  (spike-and-slab), and 279 of 280 true effects were still found (280
+  before). `max_lfsr = alpha` lost 2-3 true effects at `delta = 0.05` and
+  cut power from 0.95 to 0.81 at `delta = 0.1`. At `delta = 0` the cap changes
+  nothing (every lfsr is then at most 0.5), so the minimum effect size is
+  still needed.
+* `pleiotropy()` gains the same `max_lfsr` (default 0.5), applied to
+  `1 - p_all`. On the EHR simulation its selections did not change (A3, the
+  one pleiotropic gene, in all 10 data sets, nothing else).
+* This changes the default trait claims of `trait_claims()`, `summary()` and
+  `plot_effects()`; posterior draws and gene selections are unchanged.
+* Fix: `bfdr()` returned its threshold as `1 - (1 - p)`, which can round
+  above `p`, so `p >= bfdr(p)` could drop the boundary claim (e.g. 19
+  certain claims and one with probability 0.05). It now returns the boundary
+  value itself. Gene and lfsr-claim selections on the simulations were
+  unchanged; 5 of 1548 gene x trait PIP-rule selections gained their
+  boundary claim.
+
 # FMGPT 0.5.0
 
 Default fits are unchanged: with the same seed and data, `fmgpt()` gives
