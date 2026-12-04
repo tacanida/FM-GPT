@@ -67,8 +67,9 @@ simulated "EHR + TWAS" study where the truth is known:
 1. run the usual first step, a univariate TWAS of every gene against every
    clinical phenotype, and see why its hits are hard to interpret;
 2. fine-map each TWAS locus with FM-GPT;
-3. check convergence;
-4. select putatively causal genes with a Bayesian FDR;
+3. check convergence and whether the model fits the data;
+4. select putatively causal genes with a Bayesian FDR, and group genes that
+   share a signal into credible sets;
 5. name the latent disease axes;
 6. describe how each selected gene acts on the phenome.
 
@@ -78,9 +79,9 @@ the details of each step, with the same simulated study:
 | Vignette | Contents |
 |---|---|
 | `vignette("fmgpt-1-inputs")` | phenotypes, covariates and loci; plug-in, two-stage or joint GReX |
-| `vignette("fmgpt-2-fitting")` | convergence and every setting of `fmgpt()` |
-| `vignette("fmgpt-3-selection")` | PIPs, the Bayesian FDR and borderline genes |
-| `vignette("fmgpt-4-interpretation")` | disease axes, paths and gene → phenotype effects |
+| `vignette("fmgpt-2-fitting")` | convergence, several chains, posterior predictive checks and every setting of `fmgpt()` |
+| `vignette("fmgpt-3-selection")` | PIPs, the Bayesian FDR, borderline genes and credible sets |
+| `vignette("fmgpt-4-interpretation")` | disease axes, paths, gene → phenotype effects and predicted risks |
 | `vignette("fmgpt-5-accuracy")` | recovery of the true loadings and gene effects; a replicate study |
 
 Everything is reproducible. Change the `params` in the YAML header, or call
@@ -293,8 +294,12 @@ One call per locus. The arguments that matter most are:
 * `covariates`: age and sex. They are never selected; by default they act on
   the disease axes.
 * `n_iter`, `burnin`: `r n_iter` iterations, of which `r burnin` are burn-in.
-  Every other setting is left at its default; `vignette("fmgpt-2-fitting")`
-  explains and compares each one.
+* `ppc = TRUE`: also simulate replicate phenotypes for the posterior
+  predictive checks of Step 3. They use their own random-number stream, so
+  the posterior draws are the same as without them.
+
+Every other setting is left at its default; `vignette("fmgpt-2-fitting")`
+explains and compares each one.
 
 ```{r fit-main}
 locus_genes <- function(L, X = X_en) {   # genes of a locus with an expression model
@@ -306,7 +311,7 @@ fit_locus <- function(L, X = X_en, seed = 1, ...) function() {
   fmgpt(Y, types, X_hat = X[, locus_genes(L, X), drop = FALSE],
         covariates = ehr$covariates, n_iter = n_iter, burnin = burnin, ...)
 }
-fits <- run_jobs(setNames(lapply(loci, fit_locus), paste0("main_", loci)))
+fits <- run_jobs(setNames(lapply(loci, fit_locus, ppc = TRUE), paste0("main_", loci)))
 names(fits) <- loci
 # print(fits$C) gives a compact console overview; here are the same numbers as tables
 pm <- prop.table(table(fits$C$draws$m))
@@ -323,7 +328,7 @@ TWAS-significant genes of the locus have PIPs of at most
 A locus took about `r round(median(sapply(fits, function(f) f$settings$runtime)))` s
 here; loci are independent, so they parallelize perfectly.
 
-# Step 3 – check convergence before interpreting
+# Step 3 – check convergence and model fit before interpreting
 
 1. **`plot_trace()`.** Look at the traces of $m$, the hyperparameters, the
    gene → phenotype effects $B\Lambda^\top$ and the **running PIPs**. Running
@@ -335,6 +340,9 @@ here; loci are independent, so they parallelize perfectly.
 3. **Warnings.** `fmgpt()` warns when a binary trait's latent communality
    exceeds 0.9 in many draws, a sign of quasi-separation
    (`vignette("fmgpt-2-fitting")`).
+4. **Posterior predictive checks.** A converged chain can still describe the
+   data badly. `ppc()` and `plot_ppc()` compare the observed phenotypes with
+   data sets simulated from the fit (below).
 
 ```{r trace, fig.width = 10, fig.height = 8}
 plot_trace(fits$C)
@@ -355,6 +363,50 @@ and the rank-normalized $\hat R$ of C2's effects on the phenotypes
 ($B\Lambda^\top$) is at most `r r3(max(c2$rhat))`.
 `r if (max(c2$rhat) > 1.01) "That is above the 1.01 recommended by Vehtari et al. (2021): selection has converged, but precise effect sizes would need longer chains (fmgpt_extend()). "`
 `convergence()` prints the quantities with the largest $\hat R$ first.
+
+**Does the model fit the data?** With `ppc = TRUE` the sampler simulated a
+replicate data set at every 10th retained draw. *Conditional* replicates keep
+each person's factor scores and check the observation model: the residual
+variance of continuous traits, the prevalence of binary traits, and the
+dispersion and zeros of counts. *Marginal* replicates draw new factor scores
+and check the factor model, above all the correlations between phenotypes.
+`ppc()` gives a posterior predictive p-value $P(T(Y^{\text{rep}}) > T(Y))$
+for each trait and statistic $T$. A value near 0 or 1 puts the observed
+statistic in the tail of what the model generates.
+
+```{r ppc}
+pcs <- lapply(fits, ppc)
+tab(sapply(pcs, function(pc) c(`statistics checked` = nrow(pc$statistics),
+                               `extreme p-values` = sum(pc$statistics$extreme),
+                               `trait pairs checked` = nrow(pc$correlation),
+                               `extreme correlations` = sum(pc$correlation$extreme))),
+    caption = "Posterior predictive checks of the four loci: p-values outside [0.025, 0.975]")
+```
+
+```{r ppc-text, include = FALSE}
+n_ext <- sum(sapply(pcs, function(pc) sum(pc$statistics$extreme)))
+n_stat <- sum(sapply(pcs, function(pc) nrow(pc$statistics)))
+n_cor <- sum(sapply(pcs, function(pc) sum(pc$correlation$extreme)))
+n_pairs <- sum(sapply(pcs, function(pc) nrow(pc$correlation)))
+```
+
+`r if (n_ext + n_cor == 0) sprintf("None of the %d p-values is extreme, at any locus.", n_stat + sum(sapply(pcs, function(pc) nrow(pc$correlation)))) else sprintf("%d of %d statistics and %d of %d trait correlations have extreme p-values%s", n_ext, n_stat, n_cor, n_pairs, if (n_ext + n_cor <= 0.05 * (n_stat + n_pairs)) sprintf(", no more than the %s that chance alone would give.", round(0.05 * (n_stat + n_pairs))) else ": look at them before interpreting.")`
+`plot_ppc()` is the graphical check. It draws the observed distribution of
+every trait (grey bars) against the replicated data sets (blue: median and
+90% interval). A trait whose bars fall outside the blue intervals, such as a
+count with more zeros than the model produces, is described badly:
+
+```{r ppc-plot, fig.width = 10, fig.height = 9}
+plot_ppc(fits$C)
+```
+
+```{r ppc-cor, fig.width = 6.5, fig.height = 5.2}
+plot_ppc(fits$C, "correlation")
+```
+
+Here the replicates cover the observed data, and the factors reproduce how
+the phenotypes go together. `vignette("fmgpt-2-fitting")` explains what a
+failed check means for each kind of trait and what to change.
 
 # Step 4 – which genes are putatively causal?
 
@@ -403,9 +455,31 @@ tab(rbind(`univariate TWAS (Bonferroni)` = score(twas_hit[names(pips)], cs),
 The scatter plot shows why fine-mapping is needed: LD neighbours of the
 causal genes have tiny TWAS p-values, yet FM-GPT gives them low PIPs, because
 once the causal genes are in the model the neighbours add nothing.
-`vignette("fmgpt-3-selection")` covers the choice of $\alpha$ and borderline
-genes, and `vignette("fmgpt-5-accuracy")` repeats the selection over
-replicate datasets.
+
+**Credible sets.** When two genes have nearly the same GReX, the sampler
+includes one or the other, and the PIP of the signal is split between them.
+Neither gene may then pass the BFDR threshold, although the locus clearly
+has a causal gene. `credible_sets()` finds such groups. Each set holds at
+least one gene in the model with posterior probability 0.95 (computed from
+the joint draws, not by adding PIPs), and every pair of genes in it has
+absolute GReX correlation of at least 0.5. A list of fits gives the sets of
+every locus:
+
+```{r credible-sets}
+cs <- credible_sets(fits, coverage = 0.95, min_purity = 0.5)
+tab(cs$sets[, c("region", "set", "genes", "coverage", "purity_min", "top_gene", "top_pip")],
+    row.names = FALSE, caption = "Gene credible sets of the four loci (coverage 0.95, purity 0.5)")
+```
+
+```{r cs-text, include = FALSE}
+cs_genes <- unique(unlist(cs$members))
+```
+
+`r if (all(cs$sets$size == 1)) sprintf("Every set here is a single gene (%s): the causal genes' GReX are not correlated enough with their neighbours' to share the signal, so the sets agree with the BFDR selection.", lst(cs_genes)) else sprintf("The sets contain %s.", lst(cs_genes))`
+`r extra <- setdiff(cs_genes, selected); if (length(extra)) sprintf("%s %s in a credible set without passing the BFDR threshold. ", lst(extra), if (length(extra) == 1) "is" else "are") else ""``vignette("fmgpt-3-selection")` shows a locus where two near-collinear genes
+split the signal and only the credible set finds it. It also covers the
+choice of $\alpha$ and borderline genes, and `vignette("fmgpt-5-accuracy")`
+repeats the selection over replicate datasets.
 
 # Step 5 – what are the disease axes?
 
@@ -517,7 +591,9 @@ tv <- ehr$truth$gene_trait[rownames(eff), ]
   entry.
 
 This is the kind of summary that is hard to get from
-`r sum(!is.na(P_twas))` marginal p-values.
+`r sum(!is.na(P_twas))` marginal p-values. To turn the effects into
+predicted risks for given GReX and covariates, use `predict()`
+(`vignette("fmgpt-4-interpretation")`).
 
 # Applying FM-GPT to your own EHR study
 
@@ -543,29 +619,40 @@ loci  <- ...                 # list of character vectors of gene names
 fits <- parallel::mclapply(seq_along(loci), function(i) {
   set.seed(i)
   fmgpt(Y, types, X_hat = X_hat[, loci[[i]], drop = FALSE], covariates = covs,
-        n_iter = 5000, burnin = 2000)          # later: m_fixed = <chosen m>
+        n_iter = 5000, burnin = 2000,          # later: m_fixed = <chosen m>
+        n_chains = 3, ppc = TRUE)              # or cores = 3 with fewer loci at once
 }, mc.cores = 8)                               # mc.cores = 1 on Windows
 
-# 5. Pool the PIPs over all loci and select genes with the Bayesian FDR
+# 5. Check every locus: chains agree, model fits; extend runs that have not settled
+lapply(fits, convergence)                      # unstable genes, R-hat
+lapply(fits, ppc)                              # extreme p-values; plot_ppc(fits[[i]])
+# fits[[i]] <- fmgpt_extend(fits[[i]], n_iter = 5000, Y = Y, X_hat = ..., covariates = covs)
+
+# 6. Pool the PIPs over all loci and select genes with the Bayesian FDR;
+#    credible sets catch signals split between correlated genes
 pips <- pip(fits)
 selected <- names(pips)[pips >= bfdr(pips, alpha = 0.1)]
+credible_sets(fits)
 
-# 6. Interpret: axes (align_factors, plot_loadings) and gene effects
-#    (gene_trait_effects, plot_paths, plot_effects) for the loci with selected genes.
+# 7. Interpret: axes (align_factors, plot_loadings) and gene effects
+#    (gene_trait_effects, plot_paths, plot_effects, predict) for the loci with selected genes.
 ```
 
 | Question | Where to look | What a good answer looks like |
 |---|---|---|
-| Did the chain converge? | `plot_trace()`, running PIPs, 2–3 chains | flat running PIPs; PIPs and $B\Lambda^\top$ agree across chains |
+| Did the chains converge? | `plot_trace()`, running PIPs, `n_chains`, `convergence()` | flat running PIPs; no unstable genes; $\hat R$ of $B\Lambda^\top$ below 1.01 |
+| Does the model fit the data? | `ppc()`, `plot_ppc()` | few p-values outside [0.025, 0.975]; replicates cover the observed distributions and correlations |
 | How many disease axes? | `plot_factors()`, `summary(fit)$factor_variance`, correlation heatmap | a clear drop after a few eigen-directions |
 | What is each axis? | `align_factors()`, `plot_loadings()` | each axis loads on a clinically coherent set of codes |
 | Which genes are causal? | `pip()` pooled over loci, then `bfdr()` | a few genes per locus, not the whole LD block |
+| Is a signal split between correlated genes? | `credible_sets()`, `coinclusion()` | small, pure sets; report a set when no single gene passes the threshold |
 | Which conditions does a gene affect? | `gene_trait_effects()`, `plot_effects()`, `plot_paths()` | effects consistent with the axes the gene acts on |
 | Any binary trait unstable? | warnings; `fit$draws$communality` | binary communalities well below 0.9 |
 
-**Reporting.** Report the selected genes with their PIPs, the number of axes
-and their loadings, and the gene → phenotype effects as odds or rate ratios
-with credible intervals.
+**Reporting.** Report the number of chains, the convergence and predictive
+checks, the selected genes with their PIPs and credible sets, the number of
+axes and their loadings, and the gene → phenotype effects as odds or rate
+ratios with credible intervals.
 
 # Session information
 

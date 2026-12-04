@@ -67,9 +67,13 @@ round(diag(cor(w$X_hat, sim$grex_gwas)), 2)  # imputation accuracy
 
 ```{r}
 fit <- fmgpt(sim$Y, sim$response_types, X_hat = w$X_hat,
-             covariates = sim$covariates, n_iter = 1500, burnin = 500)
+             covariates = sim$covariates, n_iter = 1500, burnin = 500, ppc = TRUE)
 fit
 ```
+
+`ppc = TRUE` also simulates replicate phenotypes for the posterior predictive
+checks below. They use their own random-number stream, so the posterior
+draws are the same as without it.
 
 Covariates (age, sex, genetic PCs, ...) enter the factor equation by default
 (`covariate_level = "factor"`), so gene effects are covariate-adjusted effects
@@ -88,6 +92,19 @@ thr <- bfdr(p, alpha = 0.1)
 names(p)[p >= thr]
 summary(fit)
 ```
+
+When genes have correlated GReX, the evidence for one causal gene can be
+split between them, so that no gene alone passes the threshold.
+`credible_sets()` groups such genes. Each set contains at least one gene in
+the model with posterior probability `coverage`, and every pair in it has
+absolute GReX correlation of at least `min_purity`:
+
+```{r}
+credible_sets(fit, coverage = 0.95, min_purity = 0.5)
+```
+
+`r cs <- credible_sets(fit); if (nrow(cs$sets) && all(cs$sets$size == 1)) "Here each set is a single gene: the GReX of these genes are not correlated enough to share a signal. " else ""``coinclusion(fit)` gives the joint inclusion probabilities of every pair of
+genes.
 
 ### How many factors?
 
@@ -112,6 +129,60 @@ levelled off indicate that gene selection has converged.
 
 ```{r, fig.width = 9, fig.height = 8}
 plot_trace(fit)
+```
+
+A single chain can look converged while it is stuck in one mode, so run
+several chains for regions that matter. `n_chains` runs them in parallel on
+`cores` cores, each with its own random-number stream, so `set.seed()` makes
+the fit reproducible whatever the number of cores. `convergence()` compares
+the chains: the gene PIPs in each chain, and the rank-normalized split
+\(\hat R\) and bulk effective sample size of quantities that do not depend
+on how the factors are rotated (\(B\Lambda^\top\), intercepts,
+dispersions, hyperparameters):
+
+```{r}
+fit2 <- fmgpt(sim$Y, sim$response_types, X_hat = w$X_hat,
+              covariates = sim$covariates, n_iter = 1500, burnin = 500,
+              n_chains = 2, cores = 2)
+cv <- convergence(fit2)
+cv
+```
+
+`r if (any(cv$genes$unstable)) paste("Some genes are unstable: their PIPs fall on different sides of the BFDR threshold in different chains. ") else "The chains agree on which genes are selected. "``r nr <- sum(cv$parameters$rhat > 1.01, na.rm = TRUE); if (nr) sprintf("%d quantities have \\(\\hat R\\) above 1.01, so their posterior summaries would need longer chains. ", nr) else ""``fmgpt_extend(fit2, n_iter = 1000)` continues every chain from where it
+stopped, without refitting from the start.
+
+### Model checking
+
+Convergence does not mean the model fits the data. A posterior predictive
+check compares the observed phenotypes with data sets simulated from the
+fitted model. `ppc()` gives a posterior predictive p-value for each trait and
+statistic (mean, variance, skewness, extremes; share of zeros and
+variance-to-mean ratio for counts), and for every pair of traits'
+correlation. A p-value near 0 or 1 means the observed statistic is in the
+tail of what the model generates:
+
+```{r}
+pc <- ppc(fit)
+ext <- pc$statistics$extreme
+signif(pc$statistics[ext, c("observed", "mean_marginal", "p_conditional", "p_marginal")], 3)
+```
+
+`r if (sum(ext)) sprintf("%d of %d statistics have a p-value outside [0.025, 0.975], against about %s expected by chance when the model is right, as it is here: the data were simulated from it. Their observed values lie just outside the range of the replicates. ", sum(ext), length(ext), round(0.05 * length(ext), 1)) else "No p-value falls outside [0.025, 0.975]. "`A real misfit stands out more: the observed statistic lies far outside
+every replicate, the same kind of statistic fails for several traits, or the
+plot shows a clear gap. An example is counts with fewer zeros than any
+negative binomial produces. `plot_ppc()` is the graphical check. By default
+it draws the observed distribution of every trait (grey bars) against the
+replicated data sets (blue: median and 90% interval):
+
+```{r, fig.width = 9, fig.height = 8}
+plot_ppc(fit)
+```
+
+`plot_ppc(fit, "correlation")` asks whether the factors reproduce how the
+phenotypes go together:
+
+```{r, fig.width = 6, fig.height = 5}
+plot_ppc(fit, "correlation")
 ```
 
 ### Effects on the phenotypes
@@ -173,3 +244,9 @@ should be adjusted for expression covariates (e.g. PEER factors) beforehand.
   `epsilon^2` is a share of a trait's latent variance, so the same value works
   for every trait type.
 * All hyperparameters are set through `fmgpt_priors()`.
+* `fmgpt_extend()` continues a run whose running PIPs have not settled;
+  `fmgpt(keep_data = TRUE)` stores the data so that it needs no data
+  arguments.
+* `predict(fit, newdata_X_hat = ..., type = "response")` gives expected
+  phenotypes (probabilities for binary traits, expected counts) for new
+  GReX, with credible intervals.

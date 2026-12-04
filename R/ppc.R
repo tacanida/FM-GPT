@@ -51,7 +51,7 @@ ppc_spec <- function(dat) {
       inner <- seq(b[1], b[length(b)], length.out = 14)
       breaks[[k]] <- c(-Inf, inner, Inf)
       mid <- dat$y_center[k] + dat$y_scale[k] * c(inner[1], (inner[-1] + inner[-14]) / 2, inner[14])
-      labels[[k]] <- formatC(mid, digits = 3, format = "g")
+      labels[[k]] <- trimws(formatC(mid, digits = 3, format = "g"))
       labels[[k]][1] <- paste0("<", labels[[k]][1])
       labels[[k]][15] <- paste0(">", labels[[k]][15])
     } else if (types[k] == "binary") {
@@ -384,7 +384,7 @@ plot_ppc <- function(fit, what = c("distribution", "statistics", "correlation", 
       med <- apply(R[, j, drop = FALSE], 2, stats::median, na.rm = TRUE)
       lo <- apply(R[, j, drop = FALSE], 2, stats::quantile, probs[1], na.rm = TRUE)
       hi <- apply(R[, j, drop = FALSE], 2, stats::quantile, probs[2], na.rm = TRUE)
-      bp <- graphics::barplot(obs, names.arg = spec$bin_labels[[k]], border = NA, col = .fm_col$grid,
+      bp <- graphics::barplot(obs, names.arg = trimws(spec$bin_labels[[k]]), border = NA, col = .fm_col$grid,
                               ylim = c(0, max(hi, obs, na.rm = TRUE) * 1.12), las = 2,
                               cex.names = if (length(j) > 8) 0.65 else 0.8,
                               main = sprintf("%s (%s)", spec$phen_names[k], spec$types[k]),
