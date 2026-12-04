@@ -27,5 +27,7 @@ the corresponding column of \eqn{B} is multiplied by it, so
 \eqn{\Lambda F^\top} is unchanged. Columns are sign-aligned with the last
 draw, loadings smaller than \code{threshold} in absolute value are set to zero,
 and the results are averaged over the draws in which each factor exists.
-The chain itself is never modified.
+The chain itself is never modified. For multi-chain fits the factors of
+different chains are matched only through the sign alignment, which is
+unreliable, so this warns; use \code{\link[=align_factors]{align_factors()}} instead.
 }

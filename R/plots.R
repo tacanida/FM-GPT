@@ -82,13 +82,22 @@
   invisible(zlim)
 }
 
-.trace_panel <- function(x, main, ylim = NULL, step = FALSE) {
+.trace_panel <- function(x, main, ylim = NULL, step = FALSE, chain = NULL) {
   if (is.null(ylim)) ylim <- range(x, na.rm = TRUE)
-  graphics::plot(x, type = if (step) "s" else "l", col = .fm_col$series[1], lwd = 1,
-                 xlab = "retained draw", ylab = "", main = main, ylim = ylim,
-                 yaxt = if (step) "n" else "s")
+  if (is.null(chain)) chain <- rep(1L, length(x))
+  xs <- split(x, chain)
+  graphics::plot(c(1, max(lengths(xs))), ylim, type = "n", ylab = "",
+                 xlab = if (length(xs) > 1L) "retained draw within chain" else "retained draw",
+                 main = main, yaxt = if (step) "n" else "s")
+  for (i in seq_along(xs)) {
+    graphics::lines(xs[[i]], type = if (step) "s" else "l", lwd = 1,
+                    col = if (length(xs) == 1L) .fm_col$series[1] else
+                      grDevices::adjustcolor(.chain_col(i), 0.8))
+  }
   if (step) graphics::axis(2, at = sort(unique(x)))
 }
+
+.chain_col <- function(i) .fm_col$series[(i - 1L) %% length(.fm_col$series) + 1L]
 
 # Spread label positions so that neighbours are at least `gap` apart.
 .spread <- function(y, gap) {
@@ -259,6 +268,11 @@ print.fmgpt_factors <- function(x, digits = 2, ...) {
 #' Individual loadings or gene effects are not traced because they are not
 #' identified (see [align_factors()]).
 #'
+#' For multi-chain fits (`n_chains` in [fmgpt()]) every panel shows one line
+#' per chain, in the colours of the package's categorical palette (chain 1
+#' blue, chain 2 orange, chain 3 green, ...), against the draw number within
+#' the chain. See [convergence()] for numerical diagnostics.
+#'
 #' @param fit An `fmgpt` object.
 #' @param which Parameters to plot, in order.
 #' @param traits Phenotypes for `"tau2"`, `"mu"` and `"r"` (names or indices).
@@ -270,7 +284,7 @@ print.fmgpt_factors <- function(x, digits = 2, ...) {
 #' @param alpha BFDR level for the running PIP panel.
 #' @param layout If `TRUE`, arrange the panels in a grid (and restore the
 #'   previous layout afterwards); if `FALSE`, draw into the current layout.
-#' @return The plotted traces, invisibly, as a named list.
+#' @return The plotted traces (pooled over chains), invisibly, as a named list.
 #' @export
 plot_trace <- function(fit, which = c("m", "s2", "pi1_beta", "tau2", "mu", "r", "effects",
                                       "running_pip"),
@@ -315,8 +329,10 @@ plot_trace <- function(fit, which = c("m", "s2", "pi1_beta", "tau2", "mu", "r", 
     }
   }
   if (!length(panels)) stop("Nothing to plot for these `which` and `traits`.", call. = FALSE)
+  nc <- n_chains_of(fit)
   if (layout) {
-    op <- .fm_par(mfrow = grDevices::n2mfrow(length(panels)), mar = c(3.2, 3.2, 2.4, 0.8))
+    op <- .fm_par(mfrow = grDevices::n2mfrow(length(panels)), mar = c(3.2, 3.2, 2.4, 0.8),
+                  oma = c(0, 0, if (nc > 1L) 1.4 else 0, 0))
   } else {
     op <- .fm_par()
   }
@@ -327,8 +343,14 @@ plot_trace <- function(fit, which = c("m", "s2", "pi1_beta", "tau2", "mu", "r", 
     if (isTRUE(pn$running_pip)) {
       out[[nm]] <- plot_running_pip(fit, alpha = alpha)
     } else {
-      .trace_panel(pn$x, pn$main, ylim = pn$ylim, step = isTRUE(pn$step))
+      .trace_panel(pn$x, pn$main, ylim = pn$ylim, step = isTRUE(pn$step), chain = fit$draws$chain)
       out[[nm]] <- pn$x
+    }
+  }
+  if (layout && nc > 1L) {
+    for (i in seq_len(nc)) {
+      graphics::mtext(paste("chain", i), side = 3, outer = TRUE, line = 0.2, cex = 0.8, font = 2,
+                      at = 0.5 + (i - (nc + 1) / 2) * 0.09, col = .chain_col(i))
     }
   }
   invisible(out)
@@ -357,43 +379,70 @@ plot_trace <- function(fit, which = c("m", "s2", "pi1_beta", "tau2", "mu", "r", 
 #'
 #' Plots, for each gene, the PIP computed from the first \eqn{s} retained draws
 #' against \eqn{s}. Curves that have levelled off indicate that the selection
-#' has converged; curves still drifting suggest running the chain longer.
+#' has converged; curves still drifting suggest running the chain longer
+#' (see [fmgpt_extend()]).
 #' Genes selected at BFDR level `alpha` (or those in `genes`) are coloured; up
 #' to eight genes get their own colour, the rest are grey.
+#'
+#' For multi-chain fits each chain gets its own running PIP curve (same colour
+#' for a gene, line type by chain), so chains that settle at different levels
+#' are visible; see also [convergence()].
 #'
 #' @param fit An `fmgpt` object.
 #' @param genes Genes to highlight (default: selected at BFDR `alpha`).
 #' @param alpha BFDR level.
 #' @param main Plot title.
-#' @return The \eqn{S \times p} matrix of running PIPs, invisibly.
+#' @return The \eqn{S \times p} matrix of running PIPs, invisibly; for
+#'   multi-chain fits an array of draw within chain by gene by chain.
 #' @export
 plot_running_pip <- function(fit, genes = NULL, alpha = 0.1, main = "Running gene PIP") {
   stopifnot(inherits(fit, "fmgpt"))
-  B <- fit$draws$B
-  nz <- apply(B != 0 & !is.na(B), c(1, 2), any)
-  run <- apply(nz, 2, cumsum) / seq_len(nrow(nz))
-  run <- matrix(run, nrow(nz), dimnames = list(NULL, fit$gene_names))
-  final <- run[nrow(run), ]
+  nz <- inclusion_draws(fit)
+  ch <- chain_of(fit)
+  nc <- max(ch)
+  runs <- lapply(seq_len(nc), function(c) {
+    z <- nz[ch == c, , drop = FALSE]
+    matrix(apply(z, 2, cumsum) / seq_len(nrow(z)), nrow(z), dimnames = list(NULL, fit$gene_names))
+  })
+  run <- runs[[1]]
+  final <- colMeans(nz)
   hi <- tryCatch(.pick_genes(fit, genes, alpha), error = function(e) character(0))
   hi <- hi[order(-final[hi])]
   col_hi <- stats::setNames(rep(.fm_col$other, length(hi)), hi)
   col_hi[seq_len(min(8, length(hi)))] <- .fm_col$series[seq_len(min(8, length(hi)))]
   op <- .fm_par()
   on.exit(graphics::par(op), add = TRUE)
-  S <- nrow(run)
-  graphics::plot(c(1, S), c(0, 1), type = "n", xlab = "retained draw", ylab = "PIP", main = main)
+  S <- max(vapply(runs, nrow, 1L))
+  graphics::plot(c(1, S), c(0, 1), type = "n", main = main, ylab = "PIP",
+                 xlab = if (nc > 1L) "retained draw within chain" else "retained draw")
   lo <- setdiff(fit$gene_names, hi)
-  for (g in lo) graphics::lines(run[, g], col = .fm_col$other, lwd = 1)
   # Highlighted genes are drawn from the top PIP down with decreasing width, so
   # curves that coincide (e.g. several genes at PIP 1) stay visible.
   lw <- stats::setNames(seq(3.5, 1.5, length.out = max(2, length(hi)))[seq_along(hi)], hi)
-  for (g in hi) graphics::lines(run[, g], col = col_hi[[g]], lwd = lw[[g]])
-  if (length(hi)) {
-    shown <- hi[seq_len(min(8, length(hi)))]
-    leg <- c(shown, if (length(lo) || length(hi) > 8) "other genes")
-    graphics::legend("bottomright", leg, col = c(col_hi[shown], if (length(leg) > length(shown)) .fm_col$other),
-                     lwd = c(rep(2, length(shown)), if (length(leg) > length(shown)) 1),
+  if (nc > 1L) lw[] <- 1.6
+  for (c in seq_len(nc)) {
+    lty <- (c - 1L) %% 6L + 1L
+    for (g in lo) graphics::lines(runs[[c]][, g], col = .fm_col$other, lwd = 1, lty = lty)
+    for (g in hi) graphics::lines(runs[[c]][, g], col = col_hi[[g]], lwd = lw[[g]], lty = lty)
+  }
+  shown <- hi[seq_len(min(8, length(hi)))]
+  leg <- c(shown, if (length(hi) && (length(lo) || length(hi) > 8)) "other genes")
+  col <- c(col_hi[shown], if (length(leg) > length(shown)) .fm_col$other)
+  lwd <- c(rep(2, length(shown)), if (length(leg) > length(shown)) 1)
+  lty <- rep(1, length(leg))
+  if (nc > 1L) {
+    leg <- c(leg, paste("chain", seq_len(nc)))
+    col <- c(col, rep(.fm_col$ink2, nc))
+    lwd <- c(lwd, rep(1.2, nc))
+    lty <- c(lty, (seq_len(nc) - 1L) %% 6L + 1L)
+  }
+  if (length(leg)) {
+    graphics::legend("bottomright", leg, col = col, lwd = lwd, lty = lty, seg.len = 2.5,
                      bty = "n", text.col = .fm_col$ink2, cex = 0.8, ncol = if (length(leg) > 5) 2 else 1)
+  }
+  if (nc > 1L) {
+    run <- array(unlist(runs), c(nrow(runs[[1]]), ncol(nz), nc),
+                 dimnames = list(NULL, fit$gene_names, paste0("chain", seq_len(nc))))
   }
   invisible(run)
 }
@@ -411,10 +460,17 @@ plot_running_pip <- function(fit, genes = NULL, alpha = 0.1, main = "Running gen
 #'   if there are at most 50, otherwise the top 50).
 #' @param sort Order bars by decreasing PIP (default when `top` is used);
 #'   otherwise genes keep their input order.
+#' @param sets If `TRUE`, colour the bars by gene credible set
+#'   ([credible_sets()], with `coverage` and `min_purity`): genes of the same
+#'   set share a colour, genes in no set are grey, and genes not selected at
+#'   BFDR `alpha` are drawn paler. The legend gives each set's coverage.
+#' @param coverage,min_purity Passed to [credible_sets()] when `sets = TRUE`.
 #' @param main Plot title.
-#' @return A data frame of genes, PIPs and selection status, invisibly.
+#' @return A data frame of genes, PIPs and selection status (and credible set
+#'   when `sets = TRUE`), invisibly.
 #' @export
-plot_pip <- function(fit, alpha = 0.1, top = NULL, sort = NULL, main = "Gene PIPs") {
+plot_pip <- function(fit, alpha = 0.1, top = NULL, sort = NULL, sets = FALSE, coverage = 0.95,
+                     min_purity = 0.5, main = "Gene PIPs") {
   p <- pip(fit)
   thr <- bfdr(p, alpha)
   if (is.null(top) && length(p) > 50) top <- 50
@@ -426,8 +482,28 @@ plot_pip <- function(fit, alpha = 0.1, top = NULL, sort = NULL, main = "Gene PIP
   sel <- pp >= thr
   op <- .fm_par(mar = c(5, 4, 3, 1))
   on.exit(graphics::par(op), add = TRUE)
-  bp <- graphics::barplot(pp, col = ifelse(sel, .fm_col$series[1], .fm_col$other), border = NA,
-                          ylim = c(0, 1.15), main = main, ylab = "posterior inclusion probability",
+  cols <- ifelse(sel, .fm_col$series[1], .fm_col$other)
+  set_of <- NULL
+  if (sets) {
+    cs <- credible_sets(fit, coverage, min_purity)
+    # genes of a named list of regions are named <region>.<gene> by pip()
+    key <- if (is.list(fit) && !inherits(fit, "fmgpt") && !is.null(names(fit))) {
+      unlist(lapply(seq_along(cs$members), function(i) {
+        stats::setNames(rep(names(cs$members)[i], length(cs$members[[i]])),
+                        paste(cs$sets$region[i], cs$members[[i]], sep = "."))
+      }))
+    } else {
+      unlist(lapply(names(cs$members), function(nm) stats::setNames(rep(nm, length(cs$members[[nm]])),
+                                                                     cs$members[[nm]])))
+    }
+    set_of <- unname(key[names(pp)])
+    set_col <- stats::setNames(.chain_col(seq_along(cs$members)), names(cs$members))
+    cols <- ifelse(is.na(set_of), .fm_col$other, set_col[set_of])
+    cols <- ifelse(sel, cols, grDevices::adjustcolor(cols, 0.45))
+  }
+  bp <- graphics::barplot(pp, col = cols, border = NA,
+                          ylim = c(0, if (sets) 1.3 else 1.15), main = main,
+                          ylab = "posterior inclusion probability",
                           yaxt = "n", las = 2, cex.names = if (length(pp) > 20) 0.6 else 0.85)
   graphics::axis(2, at = seq(0, 1, 0.2))
   if (thr <= 1) {
@@ -436,9 +512,20 @@ plot_pip <- function(fit, alpha = 0.1, top = NULL, sort = NULL, main = "Gene PIP
                    adj = c(1, -0.4), cex = 0.75, col = .fm_col$ink2)
   }
   if (length(pp) <= 30) graphics::text(bp, pp, sprintf("%.2f", pp), pos = 3, cex = 0.7, col = .fm_col$ink)
-  graphics::legend("topleft", c("selected", "not selected"), fill = c(.fm_col$series[1], .fm_col$other),
-                   border = NA, bty = "n", horiz = TRUE, text.col = .fm_col$ink2, cex = 0.8)
-  invisible(data.frame(gene = names(pp), pip = unname(pp), selected = unname(sel)))
+  if (sets) {
+    shown <- intersect(names(set_col), set_of)
+    leg <- c(sprintf("%s (coverage %.2f)", shown, cs$sets$coverage[match(shown, names(cs$members))]),
+             "no set", "paler: not selected")
+    graphics::legend("topleft", leg, border = NA, bty = "n", text.col = .fm_col$ink2, cex = 0.75,
+                     fill = c(set_col[shown], .fm_col$other, grDevices::adjustcolor(.fm_col$other, 0.45)),
+                     ncol = min(4L, length(leg)), inset = c(0, -0.02))
+  } else {
+    graphics::legend("topleft", c("selected", "not selected"), fill = c(.fm_col$series[1], .fm_col$other),
+                     border = NA, bty = "n", horiz = TRUE, text.col = .fm_col$ink2, cex = 0.8)
+  }
+  out <- data.frame(gene = names(pp), pip = unname(pp), selected = unname(sel))
+  if (sets) out$credible_set <- set_of
+  invisible(out)
 }
 
 #' How many factors? Truncation level and effective factors
@@ -743,15 +830,16 @@ plot_paths <- function(fit, genes = NULL, alpha = 0.1, traits = NULL, hide_nonsi
 #' @param type One of `"trace"` ([plot_trace()]), `"pip"` ([plot_pip()]),
 #'   `"running_pip"` ([plot_running_pip()]), `"factors"` ([plot_factors()]),
 #'   `"effects"` ([plot_effects()]), `"loadings"` ([plot_loadings()]) or
-#'   `"paths"` ([plot_paths()]).
+#'   `"paths"` ([plot_paths()]) or `"ppc"` ([plot_ppc()], for fits with
+#'   `ppc = TRUE`).
 #' @param ... Passed to the chosen function.
 #' @return The value of the chosen function, invisibly.
 #' @export
 plot.fmgpt <- function(x, type = c("paths", "pip", "trace", "running_pip", "factors", "effects",
-                                   "loadings"), ...) {
+                                   "loadings", "ppc"), ...) {
   type <- match.arg(type)
   f <- switch(type, trace = plot_trace, pip = plot_pip, running_pip = plot_running_pip,
               factors = plot_factors, effects = plot_effects, loadings = plot_loadings,
-              paths = plot_paths)
+              paths = plot_paths, ppc = plot_ppc)
   invisible(f(x, ...))
 }

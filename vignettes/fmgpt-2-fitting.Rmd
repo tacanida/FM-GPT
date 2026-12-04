@@ -145,8 +145,9 @@ Three checks before interpreting a fit:
    Individual loadings are not identified (the factors can rotate), so they
    are not traced. Running PIPs that have flattened mean that gene selection
    has converged.
-2. **Several chains.** Refit with different seeds. PIPs and $B\Lambda^\top$
-   should agree between chains; individual loadings need not.
+2. **Several chains.** Fit several chains at once with `n_chains`, then
+   compare them with `convergence()`. PIPs and $B\Lambda^\top$ should agree
+   between chains; individual loadings need not.
 3. **Warnings.** `fmgpt()` warns when a binary trait's latent communality
    exceeds 0.9 in many draws, a sign of quasi-separation (see
    [the number of factors](#truncation)).
@@ -155,23 +156,154 @@ Three checks before interpreting a fit:
 plot_trace(fits$C)
 ```
 
-```{r chains}
-chains <- list(chain1 = fits$C, chain2 = smry$chain2_C, chain3 = smry$chain3_C)
-pip_chains <- sapply(chains, function(s) if (inherits(s, "fmgpt")) pip(s) else s$pip)
-gte_chains <- sapply(chains, function(s)
-  (if (inherits(s, "fmgpt")) gene_trait_effects(s) else s$gene_trait)$mean["C2", ])
-tab(pip_chains, caption = "Locus C: gene PIPs in three chains (seeds 1, 2, 3)")
-tab(gte_chains, digits = 2, caption = "Locus C: effect of C2 on each phenotype ($B\\Lambda^\\top$) in three chains")
+## Several chains
+
+`n_chains` runs independent chains from different random starts and stacks
+their draws; `cores` runs them in parallel (forked processes, so one at a time
+on Windows). Each chain has its own random-number stream derived from the
+session's, so `set.seed()` makes the whole fit reproducible and the result does
+not depend on `cores`. Every summary (`pip()`, `gene_trait_effects()`,
+`summary()`, the plots) pools the chains, and `plot_trace()` and
+`plot_running_pip()` draw one line per chain.
+
+```{r chains-call, eval = FALSE}
+fit3 <- fmgpt(Y, types, X_hat = X_en[, genes_of_locus], covariates = covariates,
+              n_iter = 3000, burnin = 1000, n_chains = 3, cores = 3)
+convergence(fit3)
 ```
 
-The three chains agree: their PIPs differ by at most
-`r r2(max(apply(pip_chains, 1, function(x) diff(range(x)))))`, and C2's
-effects on the phenotypes by at most
-`r r2(max(apply(gte_chains, 1, function(x) diff(range(x)))))`.
+`convergence()` reports, for each gene, the PIP in each chain, the range
+between chains, a Monte Carlo standard error and an `unstable` flag. A gene
+is unstable when its chain PIPs fall on both sides of the pooled BFDR
+threshold, so its selection depends on the chain. It also reports the
+rank-normalized split $\hat R$ and bulk effective sample size (Vehtari et
+al., 2021) of quantities that do not depend on the labels of the factors:
+every entry of $B\Lambda^\top$, the communalities, $\mu$, $\tau^2$, $r$, $s^2$,
+$\pi^{(\beta)}_1$, $\pi^{(\beta)}_2$ and $m$. Loadings are left out because
+the factors can switch labels and rotate between chains. For locus C:
+
+```{r chains}
+cv <- smry$chains_C$chains$convergence
+cv
+gte_chains <- sapply(smry$chains_C$chains$gene_trait, function(g) g["C2", ])
+colnames(gte_chains) <- paste0("chain", seq_len(ncol(gte_chains)))
+tab(gte_chains, digits = 2, caption = "Locus C: effect of C2 on each phenotype ($B\\Lambda^\\top$) in three chains")
+worst <- cv$parameters[which.max(cv$parameters$rhat), ]
+```
+
+The three chains agree on selection: their PIPs differ by at most
+`r r2(max(cv$genes$range))` and no gene is unstable. The posterior means of
+C2's effects on the phenotypes differ by at most
+`r r3(max(apply(gte_chains, 1, function(x) diff(range(x)))))` between chains.
+The effects of C5 mix more slowly: the largest $\hat R$ is
+`r r3(worst$rhat)` (`r worst$parameter`), with a bulk ESS of only
+`r round(worst$ess_bulk)` over `r sum(cv$n_draws)` draws. That is above
+the 1.01 that Vehtari et al. recommend. The selection is not in doubt, but for
+precise effect sizes of C5 the chains should run longer.
+
+`pip()` reads a list of fits as **regions**, not chains: `pip(list(fit_A, fit_B))`
+concatenates the PIPs of two loci. To combine chains, fit them together with
+`n_chains` (or continue a fit with `fmgpt_extend()`, which extends every chain).
 
 **Chain length.** `n_iter` defaults to 5000 with `burnin = n_iter / 2`.
 3000–5000 iterations with 1000–2000 burn-in suffice for loci like these;
 check the running PIPs. `thin` reduces storage for long chains.
+
+**Running longer.** If the running PIPs are still drifting, continue the
+chain with `fmgpt_extend()` instead of refitting. It starts from the fit's
+final state, continues the iteration count and the thinning schedule, and
+appends the new draws. Pass the same data as to `fmgpt()` (or fit with
+`keep_data = TRUE`); a fingerprint stored in the fit catches different data.
+By default the random-number state saved at the end of the run is restored,
+so 3000 iterations extended by 2000 give exactly the draws of one run of 5000
+with the same seed.
+
+```r
+fit <- fmgpt_extend(fit, 2000, Y = Y, X_hat = X_hat)         # 2000 more iterations
+fit <- fmgpt_extend(fit, 2000, Y = Y, X_hat = X_hat,
+                    discard_old = TRUE)                      # earlier draws become burn-in
+```
+
+# Posterior predictive checks {#ppc}
+
+Convergence says the sampler has explored the posterior; it does not say the
+model fits. A **posterior predictive check** simulates new data sets from the
+fitted model and compares them with the observed data. With `ppc = TRUE`,
+`fmgpt()` does this during sampling, at every `ppc_every`-th retained draw
+(default 10), and stores summary statistics of two kinds of replicate:
+
+* **conditional**: new phenotypes given everything at that draw, including
+  each person's factor scores. This checks the observation model: the
+  residual variance of continuous traits, the prevalence of binary traits,
+  and the dispersion and share of zeros of count traits.
+* **marginal**: new factor scores $F \sim N(\hat X B + C\alpha, I)$ first,
+  then new phenotypes. This checks the factor model, above all whether it
+  reproduces the correlations between phenotypes.
+
+The replicates use their own random-number stream, so a fit with
+`ppc = TRUE` has exactly the draws of one without. The main fits of the four
+loci were made with `ppc = TRUE`:
+
+```{r ppc-call, eval = FALSE}
+fit <- fmgpt(Y, types, X_hat = X_en[, genes_of_locus], covariates = covariates,
+             n_iter = 3000, burnin = 1000, ppc = TRUE)
+ppc(fit)                          # p-values per trait and statistic
+plot_ppc(fit)                     # observed vs replicated distribution of each trait
+plot_ppc(fit, "correlation")      # observed vs replicated trait correlations
+```
+
+```{r ppc}
+pc <- ppc(fits$C)
+st <- pc$statistics
+tab(st[, c("trait", "statistic", "observed", "mean_marginal", "p_conditional", "p_marginal")],
+    row.names = FALSE,
+    caption = "Locus C: posterior predictive checks (mean of the marginal replicates; p-values of both checks)")
+```
+
+For each statistic $T$ the table gives the posterior predictive p-value
+$P(T(Y^{\text{rep}}) > T(Y))$ (ties count half). Values near 0 or 1 put the
+observed statistic in the tail of what the model generates.
+`r n_ext <- sum(st$extreme); if (n_ext == 0) "None of them is below 0.025 or above 0.975." else sprintf("%d of %d are below 0.025 or above 0.975: %s.", n_ext, nrow(st), lst(paste(st$trait, st$statistic)[st$extreme]))`
+Such p-values are conservative: they gather around 0.5 when the model fits,
+so an extreme value is a clear warning while a moderate one is not proof of
+fit. The mean of a trait is fitted directly and is almost never extreme; the
+spread, the zeros and the extremes are the informative statistics.
+
+`plot_ppc()` shows the same comparison graphically. The default display puts
+the observed distribution of every trait (grey bars) against the distribution
+in the replicated data sets (blue: median and 90% interval):
+
+```{r ppc-distribution, fig.width = 8, fig.height = 8}
+plot_ppc(fits$C)
+```
+
+The factor model should reproduce how the phenotypes go together. The
+correlation display compares every observed pair (rank correlation when a
+trait is binary or a count) with the replicated ones:
+
+```{r ppc-correlation, fig.width = 6, fig.height = 5}
+plot_ppc(fits$C, "correlation")
+co <- pc$correlation
+```
+
+`r n90 <- sum(ppc(fits$C, probs = c(0.05, 0.95))$correlation$extreme); sprintf("%s of the %d pairs %s outside the 90%% interval of its replicates, against %s expected by chance, and %s outside the central 95%%.", if (n90 == 0) "None" else n90, nrow(co), if (n90 == 1) "lies" else "lie", round(0.1 * nrow(co), 1), if (sum(co$extreme) == 0) "none lies" else paste(sum(co$extreme), "lie"))`
+The largest gap between an observed correlation and the mean replicated one
+is `r r3(max(abs(co$observed - co$mean_marginal)))`: the factors reproduce
+how the traits go together.
+`plot_ppc(fit, "statistics")` draws a histogram of each replicated statistic
+with the observed value, and `plot_ppc(fit, "pvalues")` puts every p-value
+on one axis.
+
+What a failed check means depends on the statistic. A count trait whose
+variance-to-mean ratio or share of zeros is extreme in the conditional check
+is not negative binomial given the factors. If the data have more spread or
+more zeros than the replicates, try `count_overdispersion = TRUE`. If they
+have less (variance below the mean), no negative binomial fits, and the
+trait is better recoded, e.g. as binary. A continuous trait
+with extreme skewness needs a transformation (log, rank-based inverse
+normal) before fitting. Correlations that the marginal replicates miss mean
+the factors do not capture how the traits go together: check the number of
+factors (next section) and the convergence of $m$.
 
 # Number of factors: `epsilon`, `truncation`, `min_loadings`, `add_init` {#truncation}
 

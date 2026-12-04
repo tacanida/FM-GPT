@@ -4,7 +4,7 @@
 \alias{summary.fmgpt}
 \title{Summarise an FM-GPT fit}
 \usage{
-\method{summary}{fmgpt}(object, alpha = 0.1, ...)
+\method{summary}{fmgpt}(object, alpha = 0.1, coverage = 0.95, min_purity = 0.5, ...)
 }
 \arguments{
 \item{object}{An \code{fmgpt} object.}
@@ -12,11 +12,20 @@
 \item{alpha}{BFDR level used to flag genes within this region. For genome-
 or phenome-wide control, pool PIPs across regions and use \code{\link[=bfdr]{bfdr()}}.}
 
+\item{coverage, min_purity}{Settings of the gene credible sets, see
+\code{\link[=credible_sets]{credible_sets()}}.}
+
 \item{...}{Unused.}
 }
 \value{
-An object of class \code{summary.fmgpt} with a gene table (PIP and BFDR
-selection), the posterior distribution of the truncation level \eqn{m},
+An object of class \code{summary.fmgpt} with a gene table (PIP, BFDR
+selection and the credible set of each gene, if any;
+for multi-chain fits also the range of the chain PIPs and the
+\code{unstable} flag of \code{\link[=convergence]{convergence()}}), \code{credible_sets} (see
+\code{\link[=credible_sets]{credible_sets()}}; \code{NULL} for fits made before 0.5.0), \code{ppc} (counts of
+extreme posterior predictive p-values, for fits with \code{ppc = TRUE}; see
+\code{\link[=ppc]{ppc()}}), \code{n_chains}, the
+posterior distribution of the truncation level \eqn{m},
 and \code{factor_variance}, the eigenvalue shares of the posterior mean of
 \eqn{\Lambda\Lambda^\top}. The truncation level can exceed the number of
 factors carrying appreciable variance: a column is kept while at least

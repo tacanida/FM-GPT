@@ -26,7 +26,13 @@ fmgpt(
   n_iter = 5000,
   burnin = floor(n_iter/2),
   thin = 1,
+  n_chains = 1L,
+  cores = 1L,
+  ppc = FALSE,
+  ppc_every = 10L,
+  ppc_seed = NULL,
   priors = fmgpt_priors(),
+  keep_data = FALSE,
   verbose = FALSE
 )
 }
@@ -110,7 +116,37 @@ sampler rarely escapes.}
 
 \item{n_iter, burnin, thin}{Total iterations, burn-in and thinning interval.}
 
+\item{n_chains}{Number of independent chains. With \code{n_chains > 1} each
+chain gets its own L'Ecuyer-CMRG random-number stream (derived from one
+draw of the session's stream, so \code{set.seed()} makes the fit reproducible)
+and its own random start; the draws are stacked and \code{draws$chain} says
+which chain each draw came from. All summaries (\code{\link[=pip]{pip()}},
+\code{\link[=gene_trait_effects]{gene_trait_effects()}}, \code{summary()}) then pool the chains; check their
+agreement with \code{\link[=convergence]{convergence()}}. \code{n_chains = 1} (default) uses the
+session's stream directly, exactly as in earlier versions.}
+
+\item{cores}{Number of chains run at the same time (forked processes via
+\code{\link[parallel:mclapply]{parallel::mclapply()}}; on Windows the chains run one after the other).
+Results do not depend on \code{cores}.}
+
+\item{ppc}{If \code{TRUE}, run posterior predictive checks during sampling: at
+every \code{ppc_every}-th retained draw, replicate data sets are simulated and
+summarised (see \code{\link[=ppc]{ppc()}} and \code{\link[=plot_ppc]{plot_ppc()}}). The replicates use their own
+random-number stream, so the posterior draws are exactly those of
+\code{ppc = FALSE}.}
+
+\item{ppc_every}{Interval, in retained draws, between posterior predictive
+replicates.}
+
+\item{ppc_seed}{Optional seed of the posterior predictive stream (chain \code{c}
+uses \code{ppc_seed + c - 1}). By default it is drawn from the session's
+stream, whose state is then put back, so \code{set.seed()} fixes it too.}
+
 \item{priors}{Hyperparameters, see \code{\link[=fmgpt_priors]{fmgpt_priors()}}.}
+
+\item{keep_data}{If \code{TRUE}, store the prepared data in the fit (\code{fit$data}),
+so \code{\link[=fmgpt_extend]{fmgpt_extend()}} needs no data arguments. Costs memory of the order of
+the phenotype and GReX (or genotype) matrices.}
 
 \item{verbose}{Print progress (every 10 percent) if \code{TRUE}.}
 }
@@ -128,7 +164,16 @@ explained by its linear predictor, \eqn{h^2_k = Var(\theta_k)/(Var(\theta_k) + v
 \code{fmgpt()} warns of possible quasi-separation when a binary trait's
 communality exceeds 0.9 in more than 10\% of the draws.
 Use \code{\link[=pip]{pip()}}, \code{\link[=fmgpt_loadings]{fmgpt_loadings()}}, \code{\link[=gene_trait_effects]{gene_trait_effects()}} and \code{summary()} to
-summarise. The final sampler state is in \code{state}.
+summarise. \code{grex_cor} is the \eqn{p \times p} correlation of the GReX
+(at the posterior-mean weights in joint mode), used by \code{\link[=credible_sets]{credible_sets()}}.
+The final sampler state is in \code{state} (including, in
+\code{state$rng}, the random-number state at the end of the run), so the run
+can be continued with \code{\link[=fmgpt_extend]{fmgpt_extend()}}. With several chains, \code{state} is a
+list of per-chain states (class \code{fmgpt_states}), \code{draws$chain} gives the
+chain of each draw, and \code{settings$n_chains} the number of chains.
+With \code{ppc = TRUE}, \code{ppc} holds the posterior predictive statistics (use
+\code{\link[=ppc]{ppc()}}). \code{scaling} holds the centring and scaling of the inputs, used by
+\code{\link[=predict.fmgpt]{predict.fmgpt()}}.
 }
 \description{
 Fits the FM-GPT model of Canida et al. (2026) to one genomic region by Gibbs

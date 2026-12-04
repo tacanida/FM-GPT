@@ -6,7 +6,8 @@
 \usage{
 \method{plot}{fmgpt}(
   x,
-  type = c("paths", "pip", "trace", "running_pip", "factors", "effects", "loadings"),
+  type = c("paths", "pip", "trace", "running_pip", "factors", "effects", "loadings",
+    "ppc"),
   ...
 )
 }
@@ -16,7 +17,8 @@
 \item{type}{One of \code{"trace"} (\code{\link[=plot_trace]{plot_trace()}}), \code{"pip"} (\code{\link[=plot_pip]{plot_pip()}}),
 \code{"running_pip"} (\code{\link[=plot_running_pip]{plot_running_pip()}}), \code{"factors"} (\code{\link[=plot_factors]{plot_factors()}}),
 \code{"effects"} (\code{\link[=plot_effects]{plot_effects()}}), \code{"loadings"} (\code{\link[=plot_loadings]{plot_loadings()}}) or
-\code{"paths"} (\code{\link[=plot_paths]{plot_paths()}}).}
+\code{"paths"} (\code{\link[=plot_paths]{plot_paths()}}) or \code{"ppc"} (\code{\link[=plot_ppc]{plot_ppc()}}, for fits with
+\code{ppc = TRUE}).}
 
 \item{...}{Passed to the chosen function.}
 }

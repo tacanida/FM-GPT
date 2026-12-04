@@ -8,12 +8,17 @@ pip(fit, by_factor = FALSE)
 }
 \arguments{
 \item{fit}{An \code{fmgpt} object, or a list of \code{fmgpt} objects (one per region),
-in which case the PIPs are concatenated.}
+in which case the PIPs are concatenated. A list always means regions, never
+chains: to combine chains, fit them together with \code{n_chains} in \code{\link[=fmgpt]{fmgpt()}}
+(a list element can itself be such a multi-chain fit, whose chains are
+pooled).}
 
 \item{by_factor}{If \code{TRUE}, return the \eqn{p \times m_{max}} matrix of
 \eqn{P(\beta_{jl} \neq 0 \mid data)}, averaging over the draws in which
 factor \eqn{l} exists. Factor labels can change when factors are added or
-dropped, so interpret this with the trace of \code{fit$draws$m} in mind.}
+dropped, so interpret this with the trace of \code{fit$draws$m} in mind. Labels
+are not comparable across chains, so for a multi-chain fit this warns and
+pools by label; use \code{\link[=align_factors]{align_factors()}} instead.}
 }
 \value{
 A named numeric vector (or matrix when \code{by_factor = TRUE}).

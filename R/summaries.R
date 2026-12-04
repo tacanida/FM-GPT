@@ -7,11 +7,16 @@
 #' \eqn{U^{(\beta)}_{jl} = 1} for some active factor \eqn{l}.
 #'
 #' @param fit An `fmgpt` object, or a list of `fmgpt` objects (one per region),
-#'   in which case the PIPs are concatenated.
+#'   in which case the PIPs are concatenated. A list always means regions, never
+#'   chains: to combine chains, fit them together with `n_chains` in [fmgpt()]
+#'   (a list element can itself be such a multi-chain fit, whose chains are
+#'   pooled).
 #' @param by_factor If `TRUE`, return the \eqn{p \times m_{max}} matrix of
 #'   \eqn{P(\beta_{jl} \neq 0 \mid data)}, averaging over the draws in which
 #'   factor \eqn{l} exists. Factor labels can change when factors are added or
-#'   dropped, so interpret this with the trace of `fit$draws$m` in mind.
+#'   dropped, so interpret this with the trace of `fit$draws$m` in mind. Labels
+#'   are not comparable across chains, so for a multi-chain fit this warns and
+#'   pools by label; use [align_factors()] instead.
 #' @return A named numeric vector (or matrix when `by_factor = TRUE`).
 #' @export
 pip <- function(fit, by_factor = FALSE) {
@@ -19,15 +24,19 @@ pip <- function(fit, by_factor = FALSE) {
     return(unlist(lapply(fit, pip, by_factor = FALSE)))
   }
   stopifnot(inherits(fit, "fmgpt"))
-  B <- fit$draws$B
-  nz <- !is.na(B) & B != 0
   if (by_factor) {
+    B <- fit$draws$B
+    nz <- !is.na(B) & B != 0
+    if (n_chains_of(fit) > 1L) {
+      warning("Factor labels are not comparable across chains; pip(by_factor = TRUE) pools them ",
+              "by label. Use align_factors() for per-factor summaries.", call. = FALSE)
+    }
     present <- apply(!is.na(B), c(2, 3), sum)
     out <- apply(nz, c(2, 3), sum) / present
     out[present == 0] <- NA
     return(out)
   }
-  stats::setNames(apply(nz, 2, function(x) mean(rowSums(x) > 0)), fit$gene_names)
+  stats::setNames(colMeans(inclusion_draws(fit)), fit$gene_names)
 }
 
 #' Bayesian false discovery rate threshold
@@ -64,7 +73,9 @@ bfdr <- function(pips, alpha = 0.1) {
 #' \eqn{\Lambda F^\top} is unchanged. Columns are sign-aligned with the last
 #' draw, loadings smaller than `threshold` in absolute value are set to zero,
 #' and the results are averaged over the draws in which each factor exists.
-#' The chain itself is never modified.
+#' The chain itself is never modified. For multi-chain fits the factors of
+#' different chains are matched only through the sign alignment, which is
+#' unreliable, so this warns; use [align_factors()] instead.
 #'
 #' @param fit An `fmgpt` object.
 #' @param unit_scale Normalize each loading column to unit length.
@@ -76,6 +87,10 @@ bfdr <- function(pips, alpha = 0.1) {
 #' @export
 fmgpt_loadings <- function(fit, unit_scale = TRUE, threshold = 0.1, m = NULL) {
   stopifnot(inherits(fit, "fmgpt"))
+  if (n_chains_of(fit) > 1L) {
+    warning("Factor labels are not comparable across chains; fmgpt_loadings() averages them by ",
+            "label. Use align_factors() for multi-chain fits.", call. = FALSE)
+  }
   L <- fit$draws$Lambda
   B <- fit$draws$B
   S <- dim(L)[1]
@@ -123,7 +138,9 @@ print.fmgpt <- function(x, ...) {
   cat("  phenotypes:", length(x$response_types),
       paste0("(", paste(names(table(x$response_types)), table(x$response_types),
                         sep = ": ", collapse = ", "), ")"), "\n")
+  nc <- n_chains_of(x)
   cat("  genes:", length(x$gene_names), "  retained draws:", S,
+      if (nc > 1L) sprintf("(%d chains)", nc),
       "  runtime:", sprintf("%.1fs", x$settings$runtime), "\n")
   tab <- table(x$draws$m)
   cat("  number of factors (posterior):", paste(names(tab), tab, sep = ": ", collapse = ", "), "\n")
@@ -138,9 +155,17 @@ print.fmgpt <- function(x, ...) {
 #' @param object An `fmgpt` object.
 #' @param alpha BFDR level used to flag genes within this region. For genome-
 #'   or phenome-wide control, pool PIPs across regions and use [bfdr()].
+#' @param coverage,min_purity Settings of the gene credible sets, see
+#'   [credible_sets()].
 #' @param ... Unused.
-#' @return An object of class `summary.fmgpt` with a gene table (PIP and BFDR
-#'   selection), the posterior distribution of the truncation level \eqn{m},
+#' @return An object of class `summary.fmgpt` with a gene table (PIP, BFDR
+#'   selection and the credible set of each gene, if any;
+#'   for multi-chain fits also the range of the chain PIPs and the
+#'   `unstable` flag of [convergence()]), `credible_sets` (see
+#'   [credible_sets()]; `NULL` for fits made before 0.5.0), `ppc` (counts of
+#'   extreme posterior predictive p-values, for fits with `ppc = TRUE`; see
+#'   [ppc()]), `n_chains`, the
+#'   posterior distribution of the truncation level \eqn{m},
 #'   and `factor_variance`, the eigenvalue shares of the posterior mean of
 #'   \eqn{\Lambda\Lambda^\top}. The truncation level can exceed the number of
 #'   factors carrying appreciable variance: a column is kept while at least
@@ -150,20 +175,38 @@ print.fmgpt <- function(x, ...) {
 #'   on the rotation or labelling of the factors, so it is the better guide to
 #'   the effective number of factors.
 #' @export
-summary.fmgpt <- function(object, alpha = 0.1, ...) {
+summary.fmgpt <- function(object, alpha = 0.1, coverage = 0.95, min_purity = 0.5, ...) {
   p <- pip(object)
   thr <- bfdr(p, alpha)
   genes <- data.frame(gene = names(p), pip = p, selected = p >= thr, row.names = NULL)
-  out <- list(genes = genes[order(-genes$pip), ], threshold = thr, alpha = alpha,
+  cs <- if (!is.null(object$grex_cor)) credible_sets(object, coverage, min_purity)
+  if (!is.null(cs)) {
+    genes$credible_set <- NA_character_
+    for (nm in names(cs$members)) genes$credible_set[genes$gene %in% cs$members[[nm]]] <- nm
+  }
+  nc <- n_chains_of(object)
+  if (nc > 1L) {
+    gc <- gene_convergence(object, alpha)$table
+    genes$chain_range <- gc$range[match(genes$gene, gc$gene)]
+    genes$unstable <- gc$unstable[match(genes$gene, gc$gene)]
+  }
+  out <- list(genes = genes[order(-genes$pip), ], threshold = thr, alpha = alpha, n_chains = nc,
+              credible_sets = cs,
               m = table(object$draws$m), factor_variance = factor_variance(object),
               mode = object$mode, runtime = object$settings$runtime)
   if (object$mode == "joint") out$pip_snp <- object$pip_snp
+  if (!is.null(object$ppc) && nrow(object$ppc$cond_stats)) {
+    pc <- ppc(object)
+    out$ppc <- c(extreme = sum(pc$statistics$extreme), statistics = nrow(pc$statistics),
+                 extreme_correlations = sum(pc$correlation$extreme), correlations = nrow(pc$correlation))
+  }
   structure(out, class = "summary.fmgpt")
 }
 
 #' @export
 print.summary.fmgpt <- function(x, ...) {
-  cat("FM-GPT summary (", x$mode, " mode)\n", sep = "")
+  cat("FM-GPT summary (", x$mode, " mode", if (isTRUE(x$n_chains > 1)) sprintf(", %d chains", x$n_chains),
+      ")\n", sep = "")
   cat("Posterior of the truncation level m:\n")
   print(x$m)
   fv <- utils::head(x$factor_variance, 6)
@@ -171,6 +214,20 @@ print.summary.fmgpt <- function(x, ...) {
       paste(sprintf("%.2f", fv), collapse = " "), "\n")
   cat(sprintf("\nGenes (BFDR %.2f threshold on PIP = %.3f):\n", x$alpha, x$threshold))
   print(x$genes, row.names = FALSE, digits = 3)
+  if (!is.null(x$credible_sets)) {
+    cat("\n")
+    print(x$credible_sets)
+  }
+  if (!is.null(x$ppc)) {
+    cat(sprintf("Posterior predictive checks: %d of %d statistics and %d of %d trait correlations extreme (see ppc())\n",
+                x$ppc[["extreme"]], x$ppc[["statistics"]], x$ppc[["extreme_correlations"]],
+                x$ppc[["correlations"]]))
+  }
+  if (isTRUE(x$n_chains > 1)) {
+    nu <- sum(x$genes$unstable)
+    cat(sprintf("Unstable genes (chain PIPs on both sides of the threshold): %d%s\n", nu,
+                if (nu) paste0(" (", paste(x$genes$gene[x$genes$unstable], collapse = ", "), ")") else ""))
+  }
   invisible(x)
 }
 
@@ -214,16 +271,7 @@ factor_variance <- function(fit) {
 #' @export
 gene_trait_effects <- function(fit, probs = c(0.025, 0.975)) {
   stopifnot(inherits(fit, "fmgpt"))
-  L <- fit$draws$Lambda
-  B <- fit$draws$B
-  S <- dim(L)[1]
-  p <- dim(B)[2]
-  q <- dim(L)[2]
-  draws <- array(NA_real_, c(S, p, q))
-  for (s in seq_len(S)) {
-    m <- fit$draws$m[s]
-    draws[s, , ] <- matrix(B[s, , seq_len(m)], p, m) %*% t(matrix(L[s, , seq_len(m)], q, m))
-  }
+  draws <- gte_array(fit)
   dn <- list(fit$gene_names, fit$phenotype_names)
   out <- list(mean = apply(draws, c(2, 3), mean),
               lower = apply(draws, c(2, 3), stats::quantile, probs[1]),

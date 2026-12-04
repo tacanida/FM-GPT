@@ -261,8 +261,9 @@ genes in check:
 * **Pool loci and use the BFDR**, not a fixed PIP cut-off: a borderline gene
   is selected only if the selected set as a whole stays below the target
   FDR.
-* **Run more than one chain** for loci that matter, and report genes whose
-  PIPs agree between chains (vignette 2).
+* **Run more than one chain** (`n_chains`) for loci that matter, and report
+  genes whose PIPs agree between chains: `convergence()` flags genes whose
+  chain PIPs fall on both sides of the BFDR threshold (vignette 2).
 * **A sparser prior on the share of causal genes** (`pi1_beta`) when you
   expect about one causal gene per locus in large loci:
 
@@ -282,6 +283,78 @@ With the sparser prior, the null genes of locus C have PIPs of at most
 (default prior: `r r2(max(pip(fits$C)[!causal[names(pip(fits$C))]]))`),
 while C2 and C5 keep PIPs of
 `r rng(smry$sparse_C$pip[c("C2", "C5")], 3)`.
+
+# Credible sets: when correlated genes share the signal
+
+The PIP answers "is this gene causal?" one gene at a time. When two genes
+have nearly the same GReX, for example because their expression models rest
+on the same eQTLs, the data cannot tell them apart. The sampler then
+includes one in some draws and the other in the rest, and the PIP is split
+between them. Each may fall below the BFDR threshold although it is nearly
+certain that one of them is causal.
+
+To show this, locus C was refitted with an extra gene, C2b, whose GReX
+correlates 0.9995 with C2's (C2b
+is C2's GReX plus a little noise):
+
+```{r proxy}
+px <- smry$proxy_C
+pips_px <- px$pip
+thr_px <- bfdr(pips_px, 0.1)
+tab(t(pips_px), caption = "Locus C with C2b added: gene PIPs")
+```
+
+C2 and C2b have PIPs of `r r2(pips_px[["C2"]])` and `r r2(pips_px[["C2b"]])`.
+The BFDR at 0.1 on this locus alone sets the threshold at `r r3(thr_px)` and
+selects only `r lst(names(pips_px)[pips_px >= thr_px])`.
+
+`coinclusion()` shows why. It computes, from the joint draws, the
+probability that two genes are both in the model, and the correlation of
+their inclusion indicators. A strongly negative correlation means the genes
+substitute for each other:
+
+```{r coinclusion}
+co <- px$coinclusion
+tab(cbind(`C2 and C2b` = c(`P(both in the model)` = co$joint["C2", "C2b"],
+          `P(at least one)` = pips_px[["C2"]] + pips_px[["C2b"]] - co$joint["C2", "C2b"],
+          `correlation of the inclusion indicators` = co$phi["C2", "C2b"],
+          `GReX correlation` = co$grex_cor["C2", "C2b"])),
+    digits = 4, caption = "C2 and C2b across the posterior draws")
+```
+
+A **credible set** reports this as one finding: a small group of genes with
+correlated GReX that contains at least one gene in the model with posterior
+probability `coverage` (0.95 by default). This is how SuSiE, mvSuSiE and
+FOCUS report fine-mapping results. FM-GPT samples all genes jointly, so
+that probability is exact: the share of draws in which at least one gene of
+the set has a nonzero effect.
+
+```{r credible-call, eval = FALSE}
+cs <- credible_sets(fit, coverage = 0.95, min_purity = 0.5)
+cs$sets                 # one row per set: genes, coverage, purity, top gene
+plot_pip(fit, sets = TRUE)
+```
+
+```{r credible}
+cs_px <- px$credible_sets
+tab(cs_px$sets[, c("genes", "size", "coverage", "purity_min", "top_gene", "top_pip")],
+    caption = "Locus C with C2b: credible sets (coverage 0.95, minimum purity 0.5)")
+```
+
+`credible_sets()` builds the sets greedily. The gene with the largest PIP
+seeds a set. Then, one at a time, it adds the gene that most increases the
+set's coverage, among genes whose absolute GReX correlation with every member
+is at least `min_purity`. A set that reaches `coverage` is kept, and its
+genes cannot join another set. A gene whose PIP alone reaches `coverage`,
+like C5 here, forms a set of one. The purity (smallest absolute GReX
+correlation within a set) keeps unrelated genes out, so a set means "one of
+these interchangeable genes".
+
+Use the two summaries together. The BFDR selects genes that are each likely
+causal. A credible set of several genes says the locus has a causal gene
+that the data cannot pin down, with the set's coverage as its probability.
+Report its members as candidates for follow-up, not as separate discoveries.
+`summary(fit)` lists the credible sets and marks each gene's set.
 
 How often FM-GPT selects the causal genes, and how often a null gene, over
 many datasets is measured in vignette 5.

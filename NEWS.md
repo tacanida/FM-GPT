@@ -1,3 +1,77 @@
+# FMGPT 0.5.0
+
+Default fits are unchanged: with the same seed and data, `fmgpt()` gives
+exactly the posterior draws of 0.4.0, and none of the new options below
+(`ppc = TRUE`, `keep_data = TRUE`, extending a run) changes them. A test
+compares the draws with ones saved from 0.4.0.
+
+## New features
+
+* `fmgpt_extend()` continues a run from its final state and appends the new
+  draws, instead of refitting from scratch when the running PIPs have not
+  settled. The iteration count and the thinning schedule continue, and by
+  default the random-number state saved at the end of the run
+  (`fit$state$rng`) is restored, so a run of 200 iterations extended by 100
+  gives exactly the draws of a single run of 300. Pass the same data as to
+  `fmgpt()`; a fingerprint stored in the fit (`fit$data_fingerprint`) catches
+  different data. `discard_old = TRUE` keeps only the new draws.
+* `fmgpt(keep_data = TRUE)` stores the prepared data in the fit, so
+  `fmgpt_extend()` needs no data arguments.
+* Multiple chains built in: `fmgpt(n_chains = 3, cores = 3)` runs independent
+  chains (in parallel on Unix) and stacks their draws, with `draws$chain`
+  giving each draw's chain. Each chain has its own L'Ecuyer-CMRG stream derived
+  from one draw of the session's stream, so `set.seed()` makes the fit
+  reproducible and results do not depend on `cores`. `pip()`,
+  `gene_trait_effects()`, `summary()` and the plots pool the chains;
+  `plot_trace()` and `plot_running_pip()` draw one line per chain;
+  `fmgpt_extend()` extends every chain. `n_chains = 1` (the default) uses the
+  session's stream exactly as before.
+* `convergence()` compares chains: per-gene PIPs in each chain, their range,
+  a Monte Carlo standard error and an `unstable` flag for genes whose chain
+  PIPs straddle the pooled BFDR threshold; and the rank-normalized split
+  R-hat and bulk ESS (Vehtari et al., 2021) of rotation-invariant quantities
+  ($B\Lambda^\top$, communalities, intercepts, dispersions, hyperparameters,
+  $m$). `summary()` reports the number of chains and the unstable genes.
+* `pip()` of a list still means regions, never chains (now documented).
+  `pip(by_factor = TRUE)` and `fmgpt_loadings()` warn on multi-chain fits,
+  because factor labels are not comparable across chains.
+* Gene credible sets: `credible_sets()` groups genes with correlated GReX
+  into sets that contain at least one gene in the model with posterior
+  probability `coverage` (0.95), computed exactly from the joint draws, with
+  every pair in a set having absolute GReX correlation of at least
+  `min_purity` (0.5). This finds the causal signal that correlated genes split
+  between them, when each gene's PIP falls below the BFDR threshold.
+  `coinclusion()` gives the joint inclusion probabilities and the correlation
+  of the inclusion indicators. Fits store the GReX correlation in
+  `fit$grex_cor`; `summary()` lists the credible sets and `plot_pip(sets =
+  TRUE)` colours the bars by set. Vignette 3 has a new section on credible
+  sets.
+* Posterior predictive checks: `fmgpt(ppc = TRUE)` simulates replicate data
+  sets at every `ppc_every`-th retained draw, both given the current factor
+  scores (*conditional*: checks the observation model, i.e. residual variance,
+  prevalence, negative binomial dispersion and zeros) and with new factor
+  scores (*marginal*: checks the factor structure, e.g. the correlations
+  between phenotypes). The replicates use their own random-number stream, so
+  the posterior draws are exactly those of `ppc = FALSE`; `fmgpt_extend()`
+  and multi-chain fits carry the checks on. `ppc()` gives posterior predictive
+  p-values per trait and statistic (mean, variance, skewness, extremes,
+  variance-to-mean ratio, share of zeros) and for every trait correlation.
+  `plot_ppc()` is the graphical check: the observed distribution of each trait
+  against the replicated distributions, histograms of replicated statistics
+  with the observed value, observed against replicated trait correlations, and
+  an overview of all p-values. `summary()` counts the extreme p-values.
+* `predict()` method for fits: aligned latent factors (`type = "factor"`),
+  linear predictors (`"link"`) or expected phenotypes (`"response"`: original
+  units for continuous traits, probabilities for binary traits averaged over
+  the factor residual by Gauss-Hermite quadrature, expected counts) for new
+  GReX (plug-in) or genotypes (joint mode) and covariates, with credible
+  intervals. Fits store the centring and scaling of their inputs
+  (`fit$scaling`) for this.
+* Vignette 2 has a new section on posterior predictive checks and vignette 4
+  one on predicted risks with `predict()`; the main vignette fits are made
+  with `ppc = TRUE`.
+* `parallel` (part of R) is now imported.
+
 # FMGPT 0.4.0
 
 ## Breaking changes
