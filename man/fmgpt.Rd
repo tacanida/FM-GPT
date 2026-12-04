@@ -148,7 +148,9 @@ explained by its linear predictor, \eqn{h^2_k = Var(\theta_k)/(Var(\theta_k) + v
 \code{fmgpt()} warns of possible quasi-separation when a binary trait's
 communality exceeds 0.9 in more than 10\% of the draws.
 Use \code{\link[=pip]{pip()}}, \code{\link[=fmgpt_loadings]{fmgpt_loadings()}}, \code{\link[=gene_trait_effects]{gene_trait_effects()}} and \code{summary()} to
-summarise. The final sampler state is in \code{state} (including, in
+summarise. \code{grex_cor} is the \eqn{p \times p} correlation of the GReX
+(at the posterior-mean weights in joint mode), used by \code{\link[=credible_sets]{credible_sets()}}.
+The final sampler state is in \code{state} (including, in
 \code{state$rng}, the random-number state at the end of the run), so the run
 can be continued with \code{\link[=fmgpt_extend]{fmgpt_extend()}}. With several chains, \code{state} is a
 list of per-chain states (class \code{fmgpt_states}), \code{draws$chain} gives the

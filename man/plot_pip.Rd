@@ -4,7 +4,16 @@
 \alias{plot_pip}
 \title{Bar plot of gene PIPs with the Bayesian FDR threshold}
 \usage{
-plot_pip(fit, alpha = 0.1, top = NULL, sort = NULL, main = "Gene PIPs")
+plot_pip(
+  fit,
+  alpha = 0.1,
+  top = NULL,
+  sort = NULL,
+  sets = FALSE,
+  coverage = 0.95,
+  min_purity = 0.5,
+  main = "Gene PIPs"
+)
 }
 \arguments{
 \item{fit}{An \code{fmgpt} object, or a list of them (one per region), in which
@@ -18,10 +27,18 @@ if there are at most 50, otherwise the top 50).}
 \item{sort}{Order bars by decreasing PIP (default when \code{top} is used);
 otherwise genes keep their input order.}
 
+\item{sets}{If \code{TRUE}, colour the bars by gene credible set
+(\code{\link[=credible_sets]{credible_sets()}}, with \code{coverage} and \code{min_purity}): genes of the same
+set share a colour, genes in no set are grey, and genes not selected at
+BFDR \code{alpha} are drawn paler. The legend gives each set's coverage.}
+
+\item{coverage, min_purity}{Passed to \code{\link[=credible_sets]{credible_sets()}} when \code{sets = TRUE}.}
+
 \item{main}{Plot title.}
 }
 \value{
-A data frame of genes, PIPs and selection status, invisibly.
+A data frame of genes, PIPs and selection status (and credible set
+when \code{sets = TRUE}), invisibly.
 }
 \description{
 Bar plot of gene PIPs with the Bayesian FDR threshold

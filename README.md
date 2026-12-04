@@ -53,16 +53,19 @@ plot_paths(fit)                  # selected genes -> factors -> phenotypes
 plot_loadings(fit)               # aligned loadings and gene effects
 ```
 
-### Convergence
+### Convergence and credible sets
 
-Run several chains in one call and compare them; continue a run that has not
-settled instead of refitting:
+Run several chains in one call and compare them, and continue a run that has not
+settled instead of refitting. When genes with correlated GReX split the signal
+between them, a credible set reports them as one finding:
 
 ```r
 fit <- fmgpt(sim$Y, sim$response_types, X_hat = sim$grex_gwas,
              n_iter = 3000, burnin = 1000, n_chains = 3, cores = 3)
 convergence(fit)                 # PIP per chain, unstable genes, R-hat and ESS
 fit <- fmgpt_extend(fit, 2000, Y = sim$Y, X_hat = sim$grex_gwas)   # 2000 more iterations
+credible_sets(fit)               # groups of correlated genes with >= 95% chance of a causal gene
+plot_pip(fit, sets = TRUE)
 ```
 
 Covariates such as age, sex and genetic PCs can be passed through `covariates`. By default they enter the factor model; set `covariate_level = "trait"` to adjust each phenotype instead. They are never subject to selection. All hyperparameters are set with `fmgpt_priors()`.

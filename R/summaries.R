@@ -24,9 +24,9 @@ pip <- function(fit, by_factor = FALSE) {
     return(unlist(lapply(fit, pip, by_factor = FALSE)))
   }
   stopifnot(inherits(fit, "fmgpt"))
-  B <- fit$draws$B
-  nz <- !is.na(B) & B != 0
   if (by_factor) {
+    B <- fit$draws$B
+    nz <- !is.na(B) & B != 0
     if (n_chains_of(fit) > 1L) {
       warning("Factor labels are not comparable across chains; pip(by_factor = TRUE) pools them ",
               "by label. Use align_factors() for per-factor summaries.", call. = FALSE)
@@ -36,7 +36,7 @@ pip <- function(fit, by_factor = FALSE) {
     out[present == 0] <- NA
     return(out)
   }
-  stats::setNames(apply(nz, 2, function(x) mean(rowSums(x) > 0)), fit$gene_names)
+  stats::setNames(colMeans(inclusion_draws(fit)), fit$gene_names)
 }
 
 #' Bayesian false discovery rate threshold
@@ -155,10 +155,15 @@ print.fmgpt <- function(x, ...) {
 #' @param object An `fmgpt` object.
 #' @param alpha BFDR level used to flag genes within this region. For genome-
 #'   or phenome-wide control, pool PIPs across regions and use [bfdr()].
+#' @param coverage,min_purity Settings of the gene credible sets, see
+#'   [credible_sets()].
 #' @param ... Unused.
-#' @return An object of class `summary.fmgpt` with a gene table (PIP and BFDR
-#'   selection; for multi-chain fits also the range of the chain PIPs and the
-#'   `unstable` flag of [convergence()]), `n_chains`, the posterior distribution of the truncation level \eqn{m},
+#' @return An object of class `summary.fmgpt` with a gene table (PIP, BFDR
+#'   selection and the credible set of each gene, if any;
+#'   for multi-chain fits also the range of the chain PIPs and the
+#'   `unstable` flag of [convergence()]), `credible_sets` (see
+#'   [credible_sets()]; `NULL` for fits made before 0.5.0), `n_chains`, the
+#'   posterior distribution of the truncation level \eqn{m},
 #'   and `factor_variance`, the eigenvalue shares of the posterior mean of
 #'   \eqn{\Lambda\Lambda^\top}. The truncation level can exceed the number of
 #'   factors carrying appreciable variance: a column is kept while at least
@@ -168,10 +173,15 @@ print.fmgpt <- function(x, ...) {
 #'   on the rotation or labelling of the factors, so it is the better guide to
 #'   the effective number of factors.
 #' @export
-summary.fmgpt <- function(object, alpha = 0.1, ...) {
+summary.fmgpt <- function(object, alpha = 0.1, coverage = 0.95, min_purity = 0.5, ...) {
   p <- pip(object)
   thr <- bfdr(p, alpha)
   genes <- data.frame(gene = names(p), pip = p, selected = p >= thr, row.names = NULL)
+  cs <- if (!is.null(object$grex_cor)) credible_sets(object, coverage, min_purity)
+  if (!is.null(cs)) {
+    genes$credible_set <- NA_character_
+    for (nm in names(cs$members)) genes$credible_set[genes$gene %in% cs$members[[nm]]] <- nm
+  }
   nc <- n_chains_of(object)
   if (nc > 1L) {
     gc <- gene_convergence(object, alpha)$table
@@ -179,6 +189,7 @@ summary.fmgpt <- function(object, alpha = 0.1, ...) {
     genes$unstable <- gc$unstable[match(genes$gene, gc$gene)]
   }
   out <- list(genes = genes[order(-genes$pip), ], threshold = thr, alpha = alpha, n_chains = nc,
+              credible_sets = cs,
               m = table(object$draws$m), factor_variance = factor_variance(object),
               mode = object$mode, runtime = object$settings$runtime)
   if (object$mode == "joint") out$pip_snp <- object$pip_snp
@@ -196,6 +207,10 @@ print.summary.fmgpt <- function(x, ...) {
       paste(sprintf("%.2f", fv), collapse = " "), "\n")
   cat(sprintf("\nGenes (BFDR %.2f threshold on PIP = %.3f):\n", x$alpha, x$threshold))
   print(x$genes, row.names = FALSE, digits = 3)
+  if (!is.null(x$credible_sets)) {
+    cat("\n")
+    print(x$credible_sets)
+  }
   if (isTRUE(x$n_chains > 1)) {
     nu <- sum(x$genes$unstable)
     cat(sprintf("Unstable genes (chain PIPs on both sides of the threshold): %d%s\n", nu,

@@ -30,6 +30,17 @@
 * `pip()` of a list still means regions, never chains (now documented).
   `pip(by_factor = TRUE)` and `fmgpt_loadings()` warn on multi-chain fits,
   because factor labels are not comparable across chains.
+* Gene credible sets: `credible_sets()` groups genes with correlated GReX
+  into sets that contain at least one gene in the model with posterior
+  probability `coverage` (0.95), computed exactly from the joint draws, with
+  every pair in a set having absolute GReX correlation of at least
+  `min_purity` (0.5). This finds the causal signal that correlated genes split
+  between them, when each gene's PIP falls below the BFDR threshold.
+  `coinclusion()` gives the joint inclusion probabilities and the correlation
+  of the inclusion indicators. Fits store the GReX correlation in
+  `fit$grex_cor`; `summary()` lists the credible sets and `plot_pip(sets =
+  TRUE)` colours the bars by set. Vignette 3 has a new section on credible
+  sets.
 * `parallel` (part of R) is now imported.
 
 # FMGPT 0.4.0

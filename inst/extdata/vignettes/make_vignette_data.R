@@ -6,7 +6,8 @@
 #   fit_A.rds ...     the FM-GPT fits of loci A-D (default settings, plug-in
 #   fit_D.rds         GReX), thinned to 1000 draws and trimmed to the factor
 #                     columns the chain used; the sampler state is dropped
-#   summaries.rds     compact summaries of every other fit (three chains,
+#   summaries.rds     compact summaries of every other fit (three chains, a
+#                     locus with two near-collinear genes,
 #                     GReX modes, truncation rules, fixed m, covariates,
 #                     Polya-Gamma sampler, priors)
 #   replicates.rds    the replicate study: per-dataset PIPs, TWAS p-values,
@@ -117,10 +118,20 @@ trunc_jobs <- unlist(lapply(names(trunc_grid), function(nm) lapply(1:2, function
 })), recursive = FALSE)
 names(trunc_jobs) <- paste0("trunc_", rep(names(trunc_grid), each = 2), "_chain", 1:2)
 
+# Locus C with C2b, a gene whose GReX correlates 0.9995 with C2's, as for two
+# genes whose expression models rest on the same eQTLs (vignette 3, credible sets).
+fit_proxy_C <- function() {
+  set.seed(77)
+  x <- drop(scale(X_en[, "C2"]))
+  X <- cbind(X_en[, locus_genes("C")], C2b = x + rnorm(length(x), 0, sqrt(1 / 0.9995^2 - 1)))
+  set.seed(1)
+  fmgpt(Y, types, X_hat = X, covariates = ehr$covariates, n_iter = n_iter, burnin = burnin)
+}
+
 fits <- run_jobs(setNames(lapply(loci, fit_locus), paste0("main_", loci)))
 names(fits) <- loci
 sfits <- run_jobs(c(
-  list(chains_C = fit_locus("C", n_chains = 3)),
+  list(chains_C = fit_locus("C", n_chains = 3), proxy_C = fit_proxy_C),
   setNames(lapply(loci, fit_joint), paste0("joint_", loci)),
   setNames(lapply(loci, fit_two_stage), paste0("twostage_", loci)),
   setNames(lapply(loci, function(L) fit_locus(L, X = ehr$truth$grex_gwas)), paste0("oracle_", loci)),
@@ -198,6 +209,8 @@ fit_summary <- function(f) {
                                     function(x) max(abs(x), na.rm = TRUE)),
        r = colMeans(f$draws$r[, cnt, drop = FALSE]),
        separation_warning = isTRUE(f$separation_warning),
+       credible_sets = credible_sets(f),
+       coinclusion = coinclusion(f),
        chains = if (isTRUE(f$settings$n_chains > 1)) list(
          convergence = convergence(f),
          gene_trait = lapply(split(seq_along(f$draws$m), f$draws$chain), function(i) {

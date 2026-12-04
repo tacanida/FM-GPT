@@ -143,7 +143,9 @@
 #'   `fmgpt()` warns of possible quasi-separation when a binary trait's
 #'   communality exceeds 0.9 in more than 10% of the draws.
 #'   Use [pip()], [fmgpt_loadings()], [gene_trait_effects()] and `summary()` to
-#'   summarise. The final sampler state is in `state` (including, in
+#'   summarise. `grex_cor` is the \eqn{p \times p} correlation of the GReX
+#'   (at the posterior-mean weights in joint mode), used by [credible_sets()].
+#'   The final sampler state is in `state` (including, in
 #'   `state$rng`, the random-number state at the end of the run), so the run
 #'   can be continued with [fmgpt_extend()]. With several chains, `state` is a
 #'   list of per-chain states (class `fmgpt_states`), `draws$chain` gives the
@@ -846,7 +848,17 @@ finish_fit <- function(store, st, dat, call, settings) {
     colnames(fit$X_hat) <- gnames
     fit$snp_order <- gx$snp_order
   }
+  fit$grex_cor <- grex_correlation(if (dat$mode == "joint") fit$X_hat else dat$X_hat, gnames)
   structure(fit, class = "fmgpt")
+}
+
+# GReX correlation between genes (0 for a gene with constant GReX).
+grex_correlation <- function(X, gnames) {
+  R <- suppressWarnings(stats::cor(X))
+  R[is.na(R)] <- 0
+  diag(R) <- 1
+  dimnames(R) <- list(gnames, gnames)
+  R
 }
 
 `%||%` <- function(a, b) if (is.null(a)) b else a

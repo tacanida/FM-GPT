@@ -460,10 +460,17 @@ plot_running_pip <- function(fit, genes = NULL, alpha = 0.1, main = "Running gen
 #'   if there are at most 50, otherwise the top 50).
 #' @param sort Order bars by decreasing PIP (default when `top` is used);
 #'   otherwise genes keep their input order.
+#' @param sets If `TRUE`, colour the bars by gene credible set
+#'   ([credible_sets()], with `coverage` and `min_purity`): genes of the same
+#'   set share a colour, genes in no set are grey, and genes not selected at
+#'   BFDR `alpha` are drawn paler. The legend gives each set's coverage.
+#' @param coverage,min_purity Passed to [credible_sets()] when `sets = TRUE`.
 #' @param main Plot title.
-#' @return A data frame of genes, PIPs and selection status, invisibly.
+#' @return A data frame of genes, PIPs and selection status (and credible set
+#'   when `sets = TRUE`), invisibly.
 #' @export
-plot_pip <- function(fit, alpha = 0.1, top = NULL, sort = NULL, main = "Gene PIPs") {
+plot_pip <- function(fit, alpha = 0.1, top = NULL, sort = NULL, sets = FALSE, coverage = 0.95,
+                     min_purity = 0.5, main = "Gene PIPs") {
   p <- pip(fit)
   thr <- bfdr(p, alpha)
   if (is.null(top) && length(p) > 50) top <- 50
@@ -475,8 +482,28 @@ plot_pip <- function(fit, alpha = 0.1, top = NULL, sort = NULL, main = "Gene PIP
   sel <- pp >= thr
   op <- .fm_par(mar = c(5, 4, 3, 1))
   on.exit(graphics::par(op), add = TRUE)
-  bp <- graphics::barplot(pp, col = ifelse(sel, .fm_col$series[1], .fm_col$other), border = NA,
-                          ylim = c(0, 1.15), main = main, ylab = "posterior inclusion probability",
+  cols <- ifelse(sel, .fm_col$series[1], .fm_col$other)
+  set_of <- NULL
+  if (sets) {
+    cs <- credible_sets(fit, coverage, min_purity)
+    # genes of a named list of regions are named <region>.<gene> by pip()
+    key <- if (is.list(fit) && !inherits(fit, "fmgpt") && !is.null(names(fit))) {
+      unlist(lapply(seq_along(cs$members), function(i) {
+        stats::setNames(rep(names(cs$members)[i], length(cs$members[[i]])),
+                        paste(cs$sets$region[i], cs$members[[i]], sep = "."))
+      }))
+    } else {
+      unlist(lapply(names(cs$members), function(nm) stats::setNames(rep(nm, length(cs$members[[nm]])),
+                                                                     cs$members[[nm]])))
+    }
+    set_of <- unname(key[names(pp)])
+    set_col <- stats::setNames(.chain_col(seq_along(cs$members)), names(cs$members))
+    cols <- ifelse(is.na(set_of), .fm_col$other, set_col[set_of])
+    cols <- ifelse(sel, cols, grDevices::adjustcolor(cols, 0.45))
+  }
+  bp <- graphics::barplot(pp, col = cols, border = NA,
+                          ylim = c(0, if (sets) 1.3 else 1.15), main = main,
+                          ylab = "posterior inclusion probability",
                           yaxt = "n", las = 2, cex.names = if (length(pp) > 20) 0.6 else 0.85)
   graphics::axis(2, at = seq(0, 1, 0.2))
   if (thr <= 1) {
@@ -485,9 +512,20 @@ plot_pip <- function(fit, alpha = 0.1, top = NULL, sort = NULL, main = "Gene PIP
                    adj = c(1, -0.4), cex = 0.75, col = .fm_col$ink2)
   }
   if (length(pp) <= 30) graphics::text(bp, pp, sprintf("%.2f", pp), pos = 3, cex = 0.7, col = .fm_col$ink)
-  graphics::legend("topleft", c("selected", "not selected"), fill = c(.fm_col$series[1], .fm_col$other),
-                   border = NA, bty = "n", horiz = TRUE, text.col = .fm_col$ink2, cex = 0.8)
-  invisible(data.frame(gene = names(pp), pip = unname(pp), selected = unname(sel)))
+  if (sets) {
+    shown <- intersect(names(set_col), set_of)
+    leg <- c(sprintf("%s (coverage %.2f)", shown, cs$sets$coverage[match(shown, names(cs$members))]),
+             "no set", "paler: not selected")
+    graphics::legend("topleft", leg, border = NA, bty = "n", text.col = .fm_col$ink2, cex = 0.75,
+                     fill = c(set_col[shown], .fm_col$other, grDevices::adjustcolor(.fm_col$other, 0.45)),
+                     ncol = min(4L, length(leg)), inset = c(0, -0.02))
+  } else {
+    graphics::legend("topleft", c("selected", "not selected"), fill = c(.fm_col$series[1], .fm_col$other),
+                     border = NA, bty = "n", horiz = TRUE, text.col = .fm_col$ink2, cex = 0.8)
+  }
+  out <- data.frame(gene = names(pp), pip = unname(pp), selected = unname(sel))
+  if (sets) out$credible_set <- set_of
+  invisible(out)
 }
 
 #' How many factors? Truncation level and effective factors
