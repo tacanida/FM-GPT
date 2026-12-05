@@ -7,8 +7,12 @@
   keep the MGP prior. Gene effects use the paired spike-and-slab family of
   varbvs, extended to the gene-level and gene-by-factor indicators, and the
   inclusion probabilities are integrated over a grid weighted by the ELBO and
-  their Beta priors. So far it handles continuous phenotypes, plug-in GReX
-  (`X_hat`), no covariates and a fixed number of factors (`m`).
+  their Beta priors. Binary and count phenotypes use the Polya-Gamma
+  variational bound, with the negative binomial dispersion as a point
+  estimate; covariates enter at factor or trait level as in `fmgpt()`. So far
+  it needs plug-in GReX (`X_hat`) and a fixed number of factors (`m`), and
+  does not support `count_overdispersion`. Grid points can be fitted in
+  parallel (`cores`).
 * As with any mean-field spike-and-slab approximation, PIPs can be
   overconfident when GReX are strongly correlated; compare with `fmgpt()`.
 

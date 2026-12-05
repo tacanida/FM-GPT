@@ -8,21 +8,34 @@
 #' probabilities \eqn{\pi^{(\beta)}_1, \pi^{(\beta)}_2} are integrated over a grid,
 #' each grid point weighted by its ELBO and the Beta priors of [fmgpt_priors()].
 #'
-#' **Phase 0 of the VB implementation.** Only continuous phenotypes, plug-in
-#' GReX (`X_hat`), no covariates and a fixed number of factors are supported.
-#' Variational posteriors of spike-and-slab models are overconfident when
+#' Continuous phenotypes are Gaussian. Binary and count phenotypes use the
+#' Polya-Gamma variational bound (Durante and Rigon, 2019), which for binary
+#' traits equals the bound of Jaakkola and Jordan (2000); the negative binomial
+#' dispersion \eqn{r_k} is a point estimate (the maximizer of the bound under
+#' its gamma prior).
+#'
+#' **Still experimental.** Plug-in GReX (`X_hat`) only, a fixed number of
+#' factors, and no `count_overdispersion`. Variational posteriors of spike-and-slab models are overconfident when
 #' predictors are correlated: with correlated GReX the PIP tends to go to one
 #' of the correlated genes. Compare with [fmgpt()] before relying on the PIPs.
 #'
 #' @inheritParams fmgpt
+#' @param covariates Optional \eqn{n_2 \times d} matrix of covariates,
+#'   standardized internally and never selected. They enter at the level set by
+#'   `covariate_level`, as in [fmgpt()].
 #' @param m Number of factors (default \eqn{\lfloor 3\log q \rfloor}, at most `q`).
 #' @param pi1_grid,pi2_grid Grid values of \eqn{\pi^{(\beta)}_1} and
 #'   \eqn{\pi^{(\beta)}_2}, in (0, 1]. The defaults are 9 and 5 values evenly spaced
 #'   on the logit scale. The grid is treated as evenly spaced on the logit
 #'   scale when weighting.
-#' @param two_pass If `TRUE` (default), every grid point is fitted twice: from
-#'   the spectral start, then from the first-pass fit with the largest ELBO
-#'   (the initialization scheme of varbvs).
+#' @param two_pass If `TRUE` (default), the grid is fitted in two passes, as in
+#'   varbvs: first from the spectral start, then every grid point again from
+#'   the first-pass fit with the largest ELBO.
+#' @param pass1 Grid points of the first pass: `"subgrid"` (default) uses the
+#'   lowest, middle and highest value of each of `pi1_grid` and `pi2_grid` (at
+#'   most 9 points), `"full"` every grid point as varbvs does. The first pass
+#'   only chooses the common start of the second, and from the spectral start
+#'   it needs many more sweeps than the second pass.
 #' @param tol,tol_elbo Convergence: between two sweeps, the largest change of
 #'   any gene PIP and of any element of \eqn{E[B\Lambda^\top]} is below `tol`
 #'   and the relative change of the ELBO is below `tol_elbo`. Quantities that
@@ -32,17 +45,25 @@
 #'   \eqn{E[B\Lambda^\top]}.
 #' @param max_iter Maximum number of CAVI sweeps per grid point and pass.
 #' @param keep_fits If `TRUE`, keep the variational state of every grid point.
+#' @param cores Number of grid points fitted at the same time (forked processes
+#'   via [parallel::mclapply()]; on Windows they run one after the other).
+#'   Results do not depend on `cores`.
 #' @return An object of class `fmgptvb`, with
 #'   `pip` (gene PIPs, averaged over the grid: as in [pip()], the probability
 #'   that the gene affects at least one factor, \eqn{I^{(\beta)}_j = 1} and some
 #'   \eqn{U^{(\beta)}_{jl} = 1}), `pip_factor` (\eqn{p \times m}
 #'   gene-by-factor inclusion probabilities), `BLambda` (\eqn{p \times q},
 #'   \eqn{E[B\Lambda^\top]}, averaged over the grid), and, at the grid point with
-#'   the largest weight, `B`, `Lambda`, `F_mat`, `mu`, `tau2`, `s2`, `a1`, `a2`.
+#'   the largest weight, `B`, `Lambda`, `F_mat`, `mu`, `tau2` (continuous
+#'   traits), `r` (count traits), `alpha` (covariate effects: \eqn{d \times m} at
+#'   factor level, \eqn{q \times d} at trait level), `s2`, `a1`, `a2`.
 #'   `grid` is a data frame with each grid point's ELBO, log weight, weight,
 #'   number of sweeps and convergence flag. `elbo_decreases` counts sweeps in
 #'   which the objective went down by more than round-off (it should be 0).
-#' @references Carbonetto P, Stephens M (2012). Scalable variational inference
+#' @references Durante D, Rigon T (2019). Conditionally conjugate mean-field
+#'   variational Bayes for logistic models. Statistical Science 34(3), 472-485.
+#'
+#'   Carbonetto P, Stephens M (2012). Scalable variational inference
 #'   for Bayesian variable selection in regression, and its accuracy in genetic
 #'   association studies. Bayesian Analysis 7(1), 73-108.
 #' @seealso [fmgpt()]
@@ -55,19 +76,19 @@
 #' @export
 fmgptvb <- function(Y, response_types, X_hat = NULL,
                     Z_ref = NULL, X_ref = NULL, Z_gwas = NULL, snp_gene = NULL,
-                    covariates = NULL, m = NULL, priors = fmgpt_priors(),
+                    covariates = NULL, covariate_level = c("factor", "trait"),
+                    m = NULL, priors = fmgpt_priors(),
                     pi1_grid = NULL, pi2_grid = NULL, two_pass = TRUE,
+                    pass1 = c("subgrid", "full"),
                     tol = 1e-4, tol_elbo = 1e-7, max_iter = 2000L,
-                    keep_fits = FALSE, verbose = FALSE) {
+                    keep_fits = FALSE, cores = 1L, verbose = FALSE) {
   call <- match.call()
   if (!inherits(priors, "fmgpt_priors")) stop("`priors` must come from fmgpt_priors().", call. = FALSE)
+  covariate_level <- match.arg(covariate_level)
+  pass1 <- match.arg(pass1)
   dat <- prepare_data(Y, response_types, X_hat, Z_ref, X_ref, Z_gwas, snp_gene,
-                      covariates, "factor", FALSE)
-  if (length(dat$idx_bin) || length(dat$idx_count)) {
-    stop("fmgptvb() supports only continuous phenotypes so far.", call. = FALSE)
-  }
+                      covariates, covariate_level, FALSE)
   if (dat$mode != "plugin") stop("fmgptvb() supports only plug-in GReX (`X_hat`) so far.", call. = FALSE)
-  if (dat$has_cov) stop("fmgptvb() does not support covariates yet.", call. = FALSE)
   q <- dat$q
   if (is.null(m)) m <- max(1L, min(q, floor(3 * log(q))))
   m <- check_count(m, "m")
@@ -75,25 +96,29 @@ fmgptvb <- function(Y, response_types, X_hat = NULL,
   pi1_grid <- vb_check_grid(pi1_grid %||% stats::plogis(seq(-4, 3, length.out = 9)), "pi1_grid")
   pi2_grid <- vb_check_grid(pi2_grid %||% stats::plogis(seq(-2, 3, length.out = 5)), "pi2_grid")
   ctrl <- list(tol = tol, tol_elbo = tol_elbo, max_iter = check_count(max_iter, "max_iter"))
+  cores <- check_count(cores, "cores")
 
   t0 <- proc.time()[["elapsed"]]
-  vd <- vb_data(dat)
+  vd <- vb_data(dat, priors)
+  vd$pairs <- vb_pairs(m)
   grid <- expand.grid(pi1 = pi1_grid, pi2 = pi2_grid)
   G <- nrow(grid)
-  start <- vb_init(vd, priors, m)
-  fits <- vector("list", G)
-  for (i in seq_len(G)) {
-    fits[[i]] <- vb_fit_one(vb_set_pi(start, grid$pi1[i], grid$pi2[i]), vd, priors, ctrl)
-    if (verbose) message(sprintf("pass 1, grid point %d/%d: ELBO %.3f (%d sweeps)", i, G,
-                                 fits[[i]]$elbo, fits[[i]]$iter))
+  start <- vb_init(vd, dat, priors, m)
+  run_pass <- function(from, pass, idx = seq_len(G)) {
+    vb_lapply(idx, cores, function(i) {
+      f <- vb_fit_one(vb_set_pi(from, grid$pi1[i], grid$pi2[i]), vd, priors, ctrl)
+      if (verbose) message(sprintf("pass %d, grid point %d/%d: ELBO %.3f (%d sweeps)", pass, i, G,
+                                   f$elbo, f$iter))
+      f
+    })
   }
   if (two_pass && G > 1L) {
-    best <- fits[[which.max(vapply(fits, `[[`, 0, "elbo"))]]
-    for (i in seq_len(G)) {
-      fits[[i]] <- vb_fit_one(vb_set_pi(best, grid$pi1[i], grid$pi2[i]), vd, priors, ctrl)
-      if (verbose) message(sprintf("pass 2, grid point %d/%d: ELBO %.3f (%d sweeps)", i, G,
-                                   fits[[i]]$elbo, fits[[i]]$iter))
-    }
+    idx1 <- if (pass1 == "full") seq_len(G) else vb_subgrid(grid, pi1_grid, pi2_grid)
+    fits1 <- run_pass(start, 1L, idx1)
+    best <- fits1[[which.max(vapply(fits1, `[[`, 0, "elbo"))]]
+    fits <- run_pass(best, 2L)
+  } else {
+    fits <- run_pass(start, 1L)
   }
   grid$elbo <- vapply(fits, `[[`, 0, "elbo")
   grid$logw <- grid$elbo + vb_log_grid_prior(grid$pi1, priors$pi1_beta) +
@@ -104,7 +129,9 @@ fmgptvb <- function(Y, response_types, X_hat = NULL,
   grid$converged <- vapply(fits, `[[`, TRUE, "converged")
 
   fit <- vb_finish(fits, grid, dat, vd, call,
-                   settings = list(m = m, priors = priors, two_pass = two_pass, tol = tol,
+                   settings = list(m = m, priors = priors, two_pass = two_pass, pass1 = pass1,
+                                   tol = tol,
+                                   covariate_level = if (dat$has_cov) covariate_level,
                                    tol_elbo = tol_elbo, max_iter = ctrl$max_iter,
                                    runtime = proc.time()[["elapsed"]] - t0))
   if (isTRUE(keep_fits)) fit$fits <- fits
@@ -113,6 +140,29 @@ fmgptvb <- function(Y, response_types, X_hat = NULL,
             " sweeps.", call. = FALSE)
   }
   fit
+}
+
+# lapply over grid points on `cores` forked processes where possible. The fits
+# use no random numbers, so results do not depend on `cores`.
+vb_lapply <- function(X, cores, fun) {
+  cores <- min(cores, length(X))
+  if (cores > 1L && .Platform$OS.type == "windows") cores <- 1L
+  if (cores == 1L) return(lapply(X, fun))
+  res <- parallel::mclapply(X, fun, mc.cores = cores, mc.preschedule = TRUE)
+  bad <- vapply(res, function(r) inherits(r, "try-error") || is.null(r), TRUE)
+  if (any(bad)) {
+    r <- res[[which(bad)[1]]]
+    stop("Fitting grid point ", which(bad)[1], " failed: ",
+         if (inherits(r, "try-error")) conditionMessage(attr(r, "condition")) else "worker process failed",
+         call. = FALSE)
+  }
+  res
+}
+
+# Rows of `grid` at the lowest, middle and highest value of each axis.
+vb_subgrid <- function(grid, g1, g2) {
+  pick <- function(g) unique(g[c(1L, (length(g) + 1L) %/% 2L, length(g))])
+  which(grid$pi1 %in% pick(g1) & grid$pi2 %in% pick(g2))
 }
 
 vb_check_grid <- function(x, what) {
@@ -129,37 +179,89 @@ vb_log_grid_prior <- function(pi, ab) {
   ifelse(pi >= 1, 0, stats::dbeta(pi, ab[1], ab[2], log = TRUE) + log(pi) + log1p(-pi))
 }
 
-# Data the CAVI updates use.
-vb_data <- function(dat) {
-  Y <- unclass(dat$Y)
-  attributes(Y) <- list(dim = dim(dat$Y))
-  X <- dat$X_hat
-  attributes(X) <- list(dim = dim(dat$X_hat))
-  list(Y = Y, X = X, XtX = dat$XtX, n = dat$n2, q = dat$q, p = dat$p,
-       sumY = colSums(Y), sumY2 = colSums(Y^2))
+# Data the CAVI updates use. Dfix holds the columns of the trait-level design
+# that do not depend on F: the intercept and, at trait level, the covariates.
+vb_data <- function(dat, pr) {
+  strip <- function(M) {
+    attributes(M) <- list(dim = dim(M))
+    M
+  }
+  Y <- strip(dat$Y)
+  q <- dat$q
+  vd <- list(Y = Y, X = strip(dat$X_hat), XtX = dat$XtX, n = dat$n2, q = q, p = dat$p,
+             idx_cont = dat$idx_cont, idx_bin = dat$idx_bin, idx_count = dat$idx_count,
+             idx_disc = dat$idx_disc, xi_base = dat$xi_base, d_f = 0L, dt = 0L)
+  vd$xi_base[, dat$idx_count] <- 0   # vb_xi() adds y + r for counts
+  vd$xi_base[, dat$idx_bin] <- 1
+  vd$Dfix <- matrix(1, dat$n2, 1)
+  if (dat$has_cov) {
+    C <- strip(dat$C)
+    if (dat$cov_level == "factor") {
+      vd$C <- C
+      vd$CtC <- crossprod(C)
+      vd$d_f <- ncol(C)
+    } else {
+      vd$Dfix <- cbind(1, C)
+      vd$dt <- ncol(C)
+    }
+  }
+  vd$ne <- ncol(vd$Dfix)
+  # count tables for the r update: N_t = #{i: y_ik > t}, t = 0, ..., max(y) - 1
+  vd$count_tab <- lapply(stats::setNames(dat$idx_count, dat$idx_count), function(k) {
+    y <- Y[, k]
+    t <- seq_len(max(y)) - 1
+    list(t = t, N = vapply(t, function(tt) sum(y > tt), 0))
+  })
+  vd$nu <- rep(pr$nu, q)
+  if (!is.null(pr$nu_discrete)) vd$nu[dat$idx_disc] <- pr$nu_discrete
+  vd
 }
 
-# Spectral start, as in the Gibbs sampler's init_state(): F and Lambda from the
-# leading singular vectors of the standardized phenotypes. Gene effects start
-# at zero with inclusion probabilities at their grid values; no random numbers.
-vb_init <- function(vd, pr, m) {
+# Spectral start, as in the Gibbs sampler's init_state(): intercepts from the
+# trait means (log odds for binary traits; for counts, r from the method of
+# moments and mu = log(mean / r)), F and Lambda from the leading singular
+# vectors of the standardized phenotypes (log1p for counts). Gene effects
+# start at zero; the Polya-Gamma tilts at 0. No random numbers.
+vb_init <- function(vd, dat, pr, m) {
   n <- vd$n
   q <- vd$q
   p <- vd$p
-  sv <- svd(vd$Y, nu = m, nv = m)
+  Y <- vd$Y
+  mu <- numeric(q)
+  r <- rep(NA_real_, q)
+  for (k in vd$idx_bin) mu[k] <- stats::qlogis(min(max(mean(Y[, k]), 0.01), 0.99))
+  for (k in vd$idx_count) {
+    mk <- mean(Y[, k])
+    vk <- stats::var(Y[, k])
+    r[k] <- if (vk > mk) min(max(mk^2 / (vk - mk), 1), 100) else 50
+    mu[k] <- log(max(mk, 0.01) / r[k])
+  }
+  Ys <- Y
+  for (k in vd$idx_count) Ys[, k] <- log1p(Y[, k])
+  Ys <- scale(Ys)
+  sv <- svd(Ys, nu = m, nv = m)
   EF <- sqrt(n) * sv$u[, seq_len(m), drop = FALSE]
   Lam <- sv$v[, seq_len(m), drop = FALSE] %*% diag(sv$d[seq_len(m)] / sqrt(n), m)
-  th_V <- array(0, c(m + 1L, m + 1L, q))
-  for (k in seq_len(q)) th_V[, , k] <- diag(0.01, m + 1L)
+  K <- vd$ne + m
+  th_V <- array(0, c(K, K, q))
+  for (k in seq_len(q)) th_V[, , k] <- diag(0.01, K)
   s2 <- pr$s2_rate / pr$s2_shape * 2
-  list(m = m, EF = EF, VF = diag(0.01, m),
-       th_m = cbind(0, Lam), th_V = th_V,
-       psi_a = rep(pr$a_sigma + n / 2, q), psi_b = rep((pr$a_sigma + n / 2) * 0.5, q),
-       phi_a = (pr$nu + 1) / 2, phi_b = matrix((pr$nu + 1) / 2, q, m),
-       vt_a = rep(1, m), vt_b = rep(1, m), a1 = 2, a2 = 3,
-       gene = list(omega = rep(0.5, p), u = matrix(0.5, p, m), mb = matrix(0, p, m),
-                   vb = matrix(s2, p, m), s2 = s2),
-       update_s2 = TRUE, pi1 = NA_real_, pi2 = NA_real_)
+  pairs <- vb_pairs(m)
+  VFpack <- matrix(rep(ifelse(pairs[, 1] == pairs[, 2], 0.01, 0), each = n), n)
+  vs <- list(m = m, EF = EF, VFpack = VFpack, logdetVF = n * m * log(0.01),
+             th_m = cbind(mu, matrix(0, q, vd$dt), Lam, deparse.level = 0), th_V = th_V,
+             psi_a = rep(pr$a_sigma + n / 2, q), psi_b = rep((pr$a_sigma + n / 2) * 0.5, q),
+             pgc = matrix(0, n, q), r = r,
+             phi_a = (vd$nu + 1) / 2, phi_b = matrix((vd$nu + 1) / 2, q, m),
+             vt_a = rep(1, m), vt_b = rep(1, m), a1 = 2, a2 = 3,
+             gene = list(omega = rep(0.5, p), u = matrix(0.5, p, m), mb = matrix(0, p, m),
+                         vb = matrix(s2, p, m), s2 = s2),
+             update_s2 = TRUE, pi1 = NA_real_, pi2 = NA_real_)
+  if (vd$d_f > 0) {
+    vs$al_m <- matrix(0, vd$d_f, m)
+    vs$al_V <- diag(pr$alpha_var, vd$d_f)
+  }
+  vs
 }
 
 vb_set_pi <- function(vs, pi1, pi2) {
@@ -178,12 +280,12 @@ vb_fit_one <- function(vs, vd, pr, ctrl) {
   decreases <- 0L
   converged <- FALSE
   for (it in seq_len(ctrl$max_iter)) {
-    old <- vb_invariants(vs)
+    old <- vb_invariants(vs, vd)
     vs <- vb_sweep(vs, vd, pr)
     e <- as.numeric(vb_elbo(vs, vd, pr))
     trace[it] <- e
     if (e < prev - 1e-8 * max(1, abs(prev))) decreases <- decreases + 1L
-    change <- max(abs(vb_invariants(vs) - old))
+    change <- max(abs(vb_invariants(vs, vd) - old))
     if (it > 1L && abs(e - prev) <= ctrl$tol_elbo * abs(e) && change < ctrl$tol) {
       converged <- TRUE
       prev <- e
@@ -204,7 +306,7 @@ vb_fit_one <- function(vs, vd, pr, ctrl) {
 # prior is isotropic; only the MGP prior on Lambda prefers one rotation), and
 # mean-field CAVI drifts very slowly along that direction while these
 # quantities and the ELBO stay put. Convergence is judged on them.
-vb_invariants <- function(vs) c(vb_gene_pip(vs$gene), vb_EB(vs$gene) %*% t(vb_Lambda(vs)))
+vb_invariants <- function(vs, vd) c(vb_gene_pip(vs$gene), vb_EB(vs$gene) %*% t(vb_Lambda(vs, vd)))
 
 # Collect the grid fits into an fmgptvb object.
 vb_finish <- function(fits, grid, dat, vd, call, settings) {
@@ -214,20 +316,23 @@ vb_finish <- function(fits, grid, dat, vd, call, settings) {
   avg <- function(f) Reduce(`+`, Map(function(x, wi) wi * f(x), fits, w))
   pip <- avg(function(x) vb_gene_pip(x$gene))
   pip_factor <- avg(function(x) vb_alpha(x$gene))
-  BLambda <- avg(function(x) vb_EB(x$gene) %*% t(vb_Lambda(x)))
+  BLambda <- avg(function(x) vb_EB(x$gene) %*% t(vb_Lambda(x, vd)))
   best <- fits[[which.max(w)]]
   names(pip) <- gnames
   dimnames(pip_factor) <- list(gnames, NULL)
   dimnames(BLambda) <- list(gnames, pnames)
   B <- vb_EB(best$gene)
-  Lambda <- vb_Lambda(best)
+  Lambda <- vb_Lambda(best, vd)
   dimnames(B) <- list(gnames, NULL)
   dimnames(Lambda) <- list(pnames, NULL)
   structure(list(
     pip = pip, pip_factor = pip_factor, BLambda = BLambda,
     B = B, Lambda = Lambda, F_mat = best$EF,
     mu = stats::setNames(best$th_m[, 1], pnames),
-    tau2 = stats::setNames(best$psi_b / (best$psi_a - 1), pnames),
+    tau2 = stats::setNames(ifelse(dat$response_types == "continuous",
+                                  best$psi_b / (best$psi_a - 1), NA_real_), pnames),
+    r = stats::setNames(best$r, pnames),
+    alpha = vb_alpha_out(best, vd, dat, pnames),
     s2 = best$gene$s2, a1 = best$a1, a2 = best$a2,
     grid = grid, elbo_decreases = sum(vapply(fits, `[[`, 0L, "elbo_decreases")),
     call = call, settings = settings, response_types = dat$response_types,
@@ -235,6 +340,14 @@ vb_finish <- function(fits, grid, dat, vd, call, settings) {
     gene_names = gnames, phenotype_names = pnames,
     grex_cor = grex_correlation(dat$X_hat, gnames)
   ), class = "fmgptvb")
+}
+
+# Covariate effects of the best grid point, or NULL without covariates.
+vb_alpha_out <- function(vs, vd, dat, pnames) {
+  if (!dat$has_cov) return(NULL)
+  cnames <- dat$cov_names %||% paste0("cov", seq_len(dat$d))
+  if (vd$d_f > 0) return(matrix(vs$al_m, vd$d_f, vs$m, dimnames = list(cnames, NULL)))
+  matrix(vs$th_m[, 1 + seq_len(vd$dt)], vd$q, vd$dt, dimnames = list(pnames, cnames))
 }
 
 #' @export

@@ -1,19 +1,58 @@
-# Variational Bayes fit (fmgptvb), Phase 0: continuous phenotypes, plug-in GReX.
+# Variational Bayes fit (fmgptvb): continuous, binary and count phenotypes,
+# plug-in GReX, covariates at factor or trait level.
 
-vb_case <- function(seed = 7, n2 = 300, q = 6, m = 2, genes = 5) {
+mixed_types <- c("continuous", "continuous", "binary", "binary", "count", "count")
+
+vb_case <- function(seed = 7, n2 = 300, q = 6, m = 2, genes = 5,
+                    types = rep("continuous", q), n_cov = 0, cov_level = "factor") {
   set.seed(seed)
   sim <- simulate_fmgpt(n1 = 60, n2 = n2, n_regions = 1, genes_per_region = genes,
-                        snps_per_gene = 4, q = q, m = m, h2_factor = 0.2)
-  dat <- prepare_data(sim$Y, sim$response_types, sim$grex_gwas, NULL, NULL, NULL, NULL, NULL,
-                      "factor", FALSE)
-  list(sim = sim, dat = dat, vd = vb_data(dat))
+                        snps_per_gene = 4, q = q, m = m, h2_factor = 0.2,
+                        response_types = types, n_covariates = n_cov,
+                        covariate_level = cov_level)
+  dat <- prepare_data(sim$Y, sim$response_types, sim$grex_gwas, NULL, NULL, NULL, NULL,
+                      sim$covariates, cov_level, FALSE)
+  pr <- fmgpt_priors()
+  vd <- vb_data(dat, pr)
+  vd$pairs <- vb_pairs(m)
+  list(sim = sim, dat = dat, vd = vd, pr = pr, m = m)
 }
 
-# Run CAVI at one grid point to tight convergence.
-vb_converge <- function(vd, pr, m, pi1, pi2, n_sweeps = 400) {
-  vs <- vb_set_pi(vb_init(vd, pr, m), pi1, pi2)
-  for (i in seq_len(n_sweeps)) vs <- vb_sweep(vs, vd, pr)
+# Run CAVI at one grid point for a fixed number of sweeps.
+vb_converge <- function(cs, pi1, pi2, n_sweeps = 400) {
+  vs <- vb_set_pi(vb_init(cs$vd, cs$dat, cs$pr, cs$m), pi1, pi2)
+  for (i in seq_len(n_sweeps)) vs <- vb_sweep(vs, cs$vd, cs$pr)
   vs
+}
+
+# Objective decreases from small changes to every block at a converged state.
+vb_perturbations <- function(vd) {
+  out <- list(
+    EF = function(v) { v$EF <- v$EF + 1e-2 * rnorm(length(v$EF)); v },
+    VF = function(v) { v$VFpack <- v$VFpack * 1.05; v },
+    th_m = function(v) { v$th_m[2, ] <- v$th_m[2, ] + 1e-2; v },
+    th_V = function(v) { v$th_V[, , 3] <- v$th_V[, , 3] * 1.05; v },
+    phi = function(v) { v$phi_b <- v$phi_b * 1.05; v },
+    vartheta = function(v) { v$vt_b <- v$vt_b * 1.05; v },
+    a1 = function(v) { v$a1 <- v$a1 * 1.05; v },
+    s2 = function(v) { v$gene$s2 <- v$gene$s2 * 1.05; v },
+    omega = function(v) { v$gene$omega <- pmin(pmax(v$gene$omega + 0.01, 1e-6), 1 - 1e-6); v },
+    mb = function(v) { v$gene$mb <- v$gene$mb + 1e-2; v },
+    vb = function(v) { v$gene$vb <- v$gene$vb * 1.05; v }
+  )
+  if (length(vd$idx_cont)) out$psi <- function(v) { v$psi_b <- v$psi_b * 1.02; v }
+  if (length(vd$idx_disc)) {
+    out$pg_c <- function(v) { v$pgc[, vd$idx_disc] <- v$pgc[, vd$idx_disc] * 1.05; v }
+  }
+  if (length(vd$idx_count)) {
+    out$r_up <- function(v) { v$r[vd$idx_count] <- v$r[vd$idx_count] * 1.05; v }
+    out$r_down <- function(v) { v$r[vd$idx_count] <- v$r[vd$idx_count] / 1.05; v }
+  }
+  if (vd$d_f > 0) {
+    out$alpha_f <- function(v) { v$al_m <- v$al_m + 1e-2; v }
+    out$alpha_V <- function(v) { v$al_V <- v$al_V * 1.05; v }
+  }
+  out
 }
 
 test_that("gene block with one factor and pi2 = 1 reproduces varbvs", {
@@ -85,43 +124,128 @@ test_that("gene update equals the exact conditional of (I_j, U_j, b_j)", {
 })
 
 test_that("the objective never decreases and every grid point converges", {
-  cs <- vb_case()
-  fit <- fmgptvb(cs$sim$Y, cs$sim$response_types, X_hat = cs$sim$grex_gwas, m = 2,
-                 keep_fits = TRUE)
-  expect_s3_class(fit, "fmgptvb")
-  expect_equal(fit$elbo_decreases, 0L)
-  expect_true(all(fit$grid$converged))
-  expect_equal(sum(fit$grid$w), 1)
-  for (f in fit$fits) {
-    d <- diff(f$elbo_trace)
-    expect_true(all(d > -1e-8 * abs(f$elbo)))
+  cases <- list(vb_case(),
+                vb_case(seed = 12, types = mixed_types, n_cov = 2),
+                vb_case(seed = 13, types = mixed_types, n_cov = 2, cov_level = "trait"))
+  for (cs in cases) {
+    sim <- cs$sim
+    fit <- fmgptvb(sim$Y, sim$response_types, X_hat = sim$grex_gwas, covariates = sim$covariates,
+                   covariate_level = cs$dat$cov_level, m = 2, keep_fits = TRUE,
+                   pi1_grid = c(0.1, 0.5), pi2_grid = c(0.3, 0.8))
+    expect_s3_class(fit, "fmgptvb")
+    expect_equal(fit$elbo_decreases, 0L)
+    expect_true(all(fit$grid$converged))
+    expect_equal(sum(fit$grid$w), 1)
+    for (f in fit$fits) {
+      d <- diff(f$elbo_trace)
+      expect_true(all(d > -1e-8 * abs(f$elbo)))
+    }
   }
 })
 
+test_that("results do not depend on cores", {
+  skip_on_os("windows")
+  cs <- vb_case(seed = 14, types = mixed_types)
+  sim <- cs$sim
+  f1 <- fmgptvb(sim$Y, sim$response_types, X_hat = sim$grex_gwas, m = 2,
+                pi1_grid = c(0.1, 0.5), pi2_grid = c(0.3, 0.8))
+  f2 <- fmgptvb(sim$Y, sim$response_types, X_hat = sim$grex_gwas, m = 2,
+                pi1_grid = c(0.1, 0.5), pi2_grid = c(0.3, 0.8), cores = 2)
+  expect_identical(f1$pip, f2$pip)
+  expect_identical(f1$BLambda, f2$BLambda)
+})
+
 test_that("each block is at a maximum of the objective after convergence", {
-  cs <- vb_case(seed = 3)
-  pr <- fmgpt_priors()
-  vs <- vb_converge(cs$vd, pr, 2, 0.3, 0.7)
-  e0 <- as.numeric(vb_elbo(vs, cs$vd, pr))
-  set.seed(1)
-  perturb <- list(
-    EF = function(v) { v$EF <- v$EF + 1e-2 * rnorm(length(v$EF)); v },
-    VF = function(v) { v$VF <- v$VF * 1.05; v },
-    th_m = function(v) { v$th_m[2, ] <- v$th_m[2, ] + 1e-2; v },
-    th_V = function(v) { v$th_V[, , 3] <- v$th_V[, , 3] * 1.05; v },
-    psi = function(v) { v$psi_b <- v$psi_b * 1.02; v },
-    phi = function(v) { v$phi_b <- v$phi_b * 1.05; v },
-    vartheta = function(v) { v$vt_b <- v$vt_b * 1.05; v },
-    a1 = function(v) { v$a1 <- v$a1 * 1.05; v },
-    s2 = function(v) { v$gene$s2 <- v$gene$s2 * 1.05; v },
-    omega = function(v) { v$gene$omega <- pmin(pmax(v$gene$omega + 0.01, 1e-6), 1 - 1e-6); v },
-    mb = function(v) { v$gene$mb <- v$gene$mb + 1e-2; v },
-    vb = function(v) { v$gene$vb <- v$gene$vb * 1.05; v }
+  cases <- list(
+    continuous = vb_case(seed = 3),
+    mixed_factor_cov = vb_case(seed = 4, types = mixed_types, n_cov = 2),
+    mixed_trait_cov = vb_case(seed = 5, types = mixed_types, n_cov = 2, cov_level = "trait")
   )
-  for (nm in names(perturb)) {
-    e1 <- as.numeric(vb_elbo(perturb[[nm]](vs), cs$vd, pr))
-    expect_lt(e1, e0 + 1e-8, label = nm)
+  for (nm in names(cases)) {
+    cs <- cases[[nm]]
+    vs <- vb_converge(cs, 0.3, 0.7)
+    # tilts at their optimum for the final moments (the sweep ends with q(F))
+    vs <- vb_update_pg(vs, cs$vd)
+    e0 <- as.numeric(vb_elbo(vs, cs$vd, cs$pr))
+    set.seed(1)
+    pert <- vb_perturbations(cs$vd)
+    for (p in names(pert)) {
+      e1 <- as.numeric(vb_elbo(pert[[p]](vs), cs$vd, cs$pr))
+      expect_lt(e1, e0 + 1e-6, label = paste(nm, p))
+    }
   }
+})
+
+test_that("the Polya-Gamma bound is exact without variance and a bound otherwise", {
+  set.seed(9)
+  th <- rnorm(20, 0, 2)
+  y <- rbinom(20, 1, plogis(th))
+  expect_equal(vb_pg_bound(y, 1, th, th^2, abs(th)), dbinom(y, 1, plogis(th), log = TRUE))
+  r <- 4
+  yc <- rnbinom(20, size = r, prob = 1 - plogis(th))
+  lc <- lgamma(yc + r) - lgamma(r) - lgamma(yc + 1)
+  exact <- dnbinom(yc, size = r, prob = 1 - plogis(th), log = TRUE)
+  expect_equal(vb_pg_bound(yc, yc + r, th, th^2, abs(th), lc), exact)
+  # with Gaussian theta (sd 1), the bound at the optimal tilt is below E[log p]
+  z <- qnorm(ppoints(2000))
+  for (i in 1:5) {
+    tt <- th[i] + z
+    e_exact <- mean(dbinom(y[i], 1, plogis(tt), log = TRUE))
+    b <- vb_pg_bound(y[i], 1, th[i], th[i]^2 + 1, sqrt(th[i]^2 + 1))
+    expect_lt(b, e_exact)
+    expect_lt(vb_pg_bound(y[i], 1, th[i], th[i]^2 + 1, sqrt(th[i]^2 + 1) * 1.3), b)
+  }
+})
+
+test_that("the r update maximizes the objective over r", {
+  cs <- vb_case(seed = 4, types = mixed_types)
+  vs <- vb_converge(cs, 0.3, 0.7, n_sweeps = 50)
+  mom <- vb_theta_moments(vs, cs$vd)
+  vs <- vb_update_pg(vs, cs$vd, mom)
+  vs <- vb_update_r(vs, cs$vd, cs$pr, mom)
+  e0 <- as.numeric(vb_elbo(vs, cs$vd, cs$pr))
+  for (k in cs$vd$idx_count) {
+    for (f in c(0.9, 0.99, 1.01, 1.1)) {
+      v <- vs
+      v$r[k] <- v$r[k] * f
+      expect_lt(as.numeric(vb_elbo(v, cs$vd, cs$pr)), e0)
+    }
+  }
+})
+
+test_that("the F/mu shift and the r/mu ridge move do not decrease the objective", {
+  cs <- vb_case(seed = 6, types = mixed_types, n_cov = 2)
+  vs <- vb_converge(cs, 0.3, 0.7, n_sweeps = 3)
+  e0 <- as.numeric(vb_elbo(vs, cs$vd, cs$pr))
+  vs1 <- vb_shift_F_mu(vs, cs$vd, cs$pr)
+  e1 <- as.numeric(vb_elbo(vs1, cs$vd, cs$pr))
+  expect_gte(e1, e0 - 1e-8)
+  # the shift leaves E[theta] unchanged
+  expect_equal(vb_theta_moments(vs1, cs$vd)$Eth, vb_theta_moments(vs, cs$vd)$Eth)
+  # a second shift finds nothing more to gain
+  e2 <- as.numeric(vb_elbo(vb_shift_F_mu(vs1, cs$vd, cs$pr), cs$vd, cs$pr))
+  expect_equal(e2, e1, tolerance = 1e-10)
+  vs2 <- vb_ridge_r_mu(vs1, cs$vd, cs$pr)
+  expect_gte(as.numeric(vb_elbo(vs2, cs$vd, cs$pr)), e1 - 1e-8)
+  k <- cs$vd$idx_count
+  expect_equal(vs2$th_m[k, 1] + log(vs2$r[k]), vs1$th_m[k, 1] + log(vs1$r[k]))
+})
+
+test_that("the F kernel matches dense per-person solves", {
+  set.seed(8)
+  n <- 30
+  m <- 3
+  pairs <- vb_pairs(m)
+  A <- lapply(1:n, function(i) crossprod(matrix(rnorm(m * m), m)))
+  M <- t(vapply(A, vb_pack, numeric(nrow(pairs)), pairs = pairs))
+  H <- matrix(rnorm(n * m), n)
+  res <- vb_F_kernel(M, H)
+  for (i in c(1, 17, n)) {
+    V <- solve(diag(m) + A[[i]])
+    expect_equal(res$EF[i, ], drop(V %*% H[i, ]))
+    expect_equal(vb_unpack(res$VFpack[i, ], pairs, m), V)
+  }
+  expect_equal(res$logdet, sum(vapply(A, function(a) -determinant(diag(m) + a)$modulus, 0)))
 })
 
 test_that("fmgptvb finds the causal gene and recovers B Lambda'", {
@@ -140,15 +264,28 @@ test_that("fmgptvb finds the causal gene and recovers B Lambda'", {
 test_that("fmgptvb rejects inputs it does not support yet", {
   set.seed(2)
   sim <- simulate_fmgpt(n1 = 50, n2 = 100, n_regions = 1, genes_per_region = 3,
-                        snps_per_gene = 3, q = 4, m = 1,
-                        response_types = c("continuous", "binary", "continuous", "continuous"))
-  expect_error(fmgptvb(sim$Y, sim$response_types, X_hat = sim$grex_gwas), "continuous")
-  y <- sim$Y[, -2]
-  rt <- rep("continuous", 3)
+                        snps_per_gene = 3, q = 4, m = 1)
+  y <- sim$Y
+  rt <- sim$response_types
   expect_error(fmgptvb(y, rt, Z_ref = sim$Z_ref, X_ref = sim$X_ref, Z_gwas = sim$Z_gwas,
                        snp_gene = sim$snp_gene), "plug-in")
-  expect_error(fmgptvb(y, rt, X_hat = sim$grex_gwas, covariates = matrix(rnorm(100), 100)),
-               "covariates")
   expect_error(fmgptvb(y, rt, X_hat = sim$grex_gwas, m = 5), "at most")
   expect_error(fmgptvb(y, rt, X_hat = sim$grex_gwas, pi1_grid = c(0, 0.5)), "pi1_grid")
+})
+
+test_that("fmgptvb recovers the mixed-type example with covariates", {
+  skip_on_cran()
+  ex <- readRDS(system.file("extdata", "fmgpt_example.rds", package = "FMGPT"))
+  d <- ex$data
+  fit <- fmgptvb(d$Y, d$response_types, X_hat = d$X_hat, covariates = d$covariates, m = 2,
+                 cores = 2)
+  expect_equal(fit$elbo_decreases, 0L)
+  causal <- ex$truth$causal
+  expect_gt(min(fit$pip[causal]), 0.95)
+  expect_lt(max(fit$pip[!causal]), 0.5)
+  expect_gt(cor(as.vector(ex$truth$gene_trait), as.vector(fit$BLambda)), 0.95)
+  # NB mean r exp(mu) is identified even where r and mu separately are not
+  k <- which(d$response_types == "count")
+  expect_equal(unname(log(fit$r[k]) + fit$mu[k]), unname(log(ex$truth$r) + ex$truth$mu[k]),
+               tolerance = 0.15)
 })

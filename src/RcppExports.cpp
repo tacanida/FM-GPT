@@ -174,6 +174,18 @@ BEGIN_RCPP
     return rcpp_result_gen;
 END_RCPP
 }
+// vb_F_kernel
+List vb_F_kernel(const arma::mat& M, const arma::mat& H);
+RcppExport SEXP _FMGPT_vb_F_kernel(SEXP MSEXP, SEXP HSEXP) {
+BEGIN_RCPP
+    Rcpp::RObject rcpp_result_gen;
+    Rcpp::RNGScope rcpp_rngScope_gen;
+    Rcpp::traits::input_parameter< const arma::mat& >::type M(MSEXP);
+    Rcpp::traits::input_parameter< const arma::mat& >::type H(HSEXP);
+    rcpp_result_gen = Rcpp::wrap(vb_F_kernel(M, H));
+    return rcpp_result_gen;
+END_RCPP
+}
 
 static const R_CallMethodDef CallEntries[] = {
     {"_FMGPT_update_F_cpp", (DL_FUNC) &_FMGPT_update_F_cpp, 7},
@@ -185,6 +197,7 @@ static const R_CallMethodDef CallEntries[] = {
     {"_FMGPT_update_gamma_block_cpp", (DL_FUNC) &_FMGPT_update_gamma_block_cpp, 22},
     {"_FMGPT_rpg_frac_cpp", (DL_FUNC) &_FMGPT_rpg_frac_cpp, 3},
     {"_FMGPT_rpg_series_cpp", (DL_FUNC) &_FMGPT_rpg_series_cpp, 3},
+    {"_FMGPT_vb_F_kernel", (DL_FUNC) &_FMGPT_vb_F_kernel, 2},
     {NULL, NULL, 0}
 };
 

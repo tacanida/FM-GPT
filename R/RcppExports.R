@@ -143,3 +143,7 @@ rpg_series_cpp <- function(h, z, K = 4L) {
     .Call(`_FMGPT_rpg_series_cpp`, h, z, K)
 }
 
+vb_F_kernel <- function(M, H) {
+    .Call(`_FMGPT_vb_F_kernel`, M, H)
+}
+

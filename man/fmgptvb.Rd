@@ -13,15 +13,18 @@ fmgptvb(
   Z_gwas = NULL,
   snp_gene = NULL,
   covariates = NULL,
+  covariate_level = c("factor", "trait"),
   m = NULL,
   priors = fmgpt_priors(),
   pi1_grid = NULL,
   pi2_grid = NULL,
   two_pass = TRUE,
+  pass1 = c("subgrid", "full"),
   tol = 1e-04,
   tol_elbo = 1e-07,
   max_iter = 2000L,
   keep_fits = FALSE,
+  cores = 1L,
   verbose = FALSE
 )
 }
@@ -42,8 +45,13 @@ SNP column belongs to. The cis-SNP weights \eqn{\gamma} are then sampled
 jointly with the rest of the model, conditioning on both the reference
 panel and the GWAS phenotypes. Supply either \code{X_hat} or all four of these.}
 
-\item{covariates}{Optional \eqn{n_2 \times d} matrix of covariates (e.g. age,
-sex, genetic PCs); standardized internally and never subject to selection.}
+\item{covariates}{Optional \eqn{n_2 \times d} matrix of covariates,
+standardized internally and never selected. They enter at the level set by
+\code{covariate_level}, as in \code{\link[=fmgpt]{fmgpt()}}.}
+
+\item{covariate_level}{Where covariates enter: \code{"factor"} (default; Equation 2,
+so gene effects are covariate-adjusted effects on the factors) or \code{"trait"}
+(each phenotype gets its own covariate effects in Equation 3).}
 
 \item{m}{Number of factors (default \eqn{\lfloor 3\log q \rfloor}, at most \code{q}).}
 
@@ -54,9 +62,15 @@ sex, genetic PCs); standardized internally and never subject to selection.}
 on the logit scale. The grid is treated as evenly spaced on the logit
 scale when weighting.}
 
-\item{two_pass}{If \code{TRUE} (default), every grid point is fitted twice: from
-the spectral start, then from the first-pass fit with the largest ELBO
-(the initialization scheme of varbvs).}
+\item{two_pass}{If \code{TRUE} (default), the grid is fitted in two passes, as in
+varbvs: first from the spectral start, then every grid point again from
+the first-pass fit with the largest ELBO.}
+
+\item{pass1}{Grid points of the first pass: \code{"subgrid"} (default) uses the
+lowest, middle and highest value of each of \code{pi1_grid} and \code{pi2_grid} (at
+most 9 points), \code{"full"} every grid point as varbvs does. The first pass
+only chooses the common start of the second, and from the spectral start
+it needs many more sweeps than the second pass.}
 
 \item{tol, tol_elbo}{Convergence: between two sweeps, the largest change of
 any gene PIP and of any element of \eqn{E[B\Lambda^\top]} is below \code{tol}
@@ -70,6 +84,10 @@ the factor model to rotations, with no effect on the ELBO or on
 
 \item{keep_fits}{If \code{TRUE}, keep the variational state of every grid point.}
 
+\item{cores}{Number of grid points fitted at the same time (forked processes
+via \code{\link[parallel:mclapply]{parallel::mclapply()}}; on Windows they run one after the other).
+Results do not depend on \code{cores}.}
+
 \item{verbose}{Print progress (every 10 percent) if \code{TRUE}.}
 }
 \value{
@@ -79,7 +97,9 @@ that the gene affects at least one factor, \eqn{I^{(\beta)}_j = 1} and some
 \eqn{U^{(\beta)}_{jl} = 1}), \code{pip_factor} (\eqn{p \times m}
 gene-by-factor inclusion probabilities), \code{BLambda} (\eqn{p \times q},
 \eqn{E[B\Lambda^\top]}, averaged over the grid), and, at the grid point with
-the largest weight, \code{B}, \code{Lambda}, \code{F_mat}, \code{mu}, \code{tau2}, \code{s2}, \code{a1}, \code{a2}.
+the largest weight, \code{B}, \code{Lambda}, \code{F_mat}, \code{mu}, \code{tau2} (continuous
+traits), \code{r} (count traits), \code{alpha} (covariate effects: \eqn{d \times m} at
+factor level, \eqn{q \times d} at trait level), \code{s2}, \code{a1}, \code{a2}.
 \code{grid} is a data frame with each grid point's ELBO, log weight, weight,
 number of sweeps and convergence flag. \code{elbo_decreases} counts sweeps in
 which the objective went down by more than round-off (it should be 0).
@@ -94,9 +114,14 @@ probabilities \eqn{\pi^{(\beta)}_1, \pi^{(\beta)}_2} are integrated over a grid,
 each grid point weighted by its ELBO and the Beta priors of \code{\link[=fmgpt_priors]{fmgpt_priors()}}.
 }
 \details{
-\strong{Phase 0 of the VB implementation.} Only continuous phenotypes, plug-in
-GReX (\code{X_hat}), no covariates and a fixed number of factors are supported.
-Variational posteriors of spike-and-slab models are overconfident when
+Continuous phenotypes are Gaussian. Binary and count phenotypes use the
+Polya-Gamma variational bound (Durante and Rigon, 2019), which for binary
+traits equals the bound of Jaakkola and Jordan (2000); the negative binomial
+dispersion \eqn{r_k} is a point estimate (the maximizer of the bound under
+its gamma prior).
+
+\strong{Still experimental.} Plug-in GReX (\code{X_hat}) only, a fixed number of
+factors, and no \code{count_overdispersion}. Variational posteriors of spike-and-slab models are overconfident when
 predictors are correlated: with correlated GReX the PIP tends to go to one
 of the correlated genes. Compare with \code{\link[=fmgpt]{fmgpt()}} before relying on the PIPs.
 }
@@ -108,6 +133,9 @@ fit <- fmgptvb(sim$Y, sim$response_types, X_hat = sim$grex_gwas, m = 1)
 fit$pip
 }
 \references{
+Durante D, Rigon T (2019). Conditionally conjugate mean-field
+variational Bayes for logistic models. Statistical Science 34(3), 472-485.
+
 Carbonetto P, Stephens M (2012). Scalable variational inference
 for Bayesian variable selection in regression, and its accuracy in genetic
 association studies. Bayesian Analysis 7(1), 73-108.
