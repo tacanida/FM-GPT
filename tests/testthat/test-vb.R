@@ -503,3 +503,95 @@ test_that("choosing m works in joint mode", {
   expect_equal(fit$m, 2L)
   expect_equal(fit$elbo_decreases, 0L)
 })
+
+# ---- C++ kernels against plain-R references ----------------------------------------
+
+test_that("theta moments and the q(t_k) update match plain R", {
+  cs <- vb_case(seed = 61, types = mixed_types, n_cov = 2, cov_level = "trait")
+  vd <- cs$vd
+  vs <- vb_converge(cs, 0.3, 0.5, n_sweeps = 10)
+  ED <- cbind(vd$Dfix, vs$EF)
+  lam <- vb_lam_idx(vs, vd)
+  pw <- vb_pack_w(vd$pairs)
+  Eth2 <- matrix(0, vd$n, vd$q)
+  for (k in seq_len(vd$q)) {
+    Ett <- vs$th_V[, , k] + tcrossprod(vs$th_m[k, ])
+    Eth2[, k] <- rowSums((ED %*% Ett) * ED) +
+      drop(vs$VFpack %*% (vb_pack(Ett[lam, lam, drop = FALSE], vd$pairs) * pw))
+  }
+  mom <- vb_theta_moments(vs, vd)
+  expect_equal(mom$Eth, ED %*% t(vs$th_m))
+  expect_equal(mom$Eth2, Eth2)
+
+  up <- vb_update_theta(vs, vd, cs$pr)
+  wt <- vb_weights(vs, vd)
+  Ephi <- vb_Ephi(vs)
+  Eeta <- vb_Eeta(vs)
+  for (k in seq_len(vd$q)) {
+    w <- wt$W[, k]
+    P <- crossprod(ED, w * ED)
+    P[lam, lam] <- P[lam, lam] + vb_unpack(colSums(w * vs$VFpack), vd$pairs, vs$m)
+    diag(P) <- diag(P) + c(1 / cs$pr$mu_var, rep(1 / cs$pr$alpha_var, vd$dt), Ephi[k, ] * Eeta)
+    V <- solve(P)
+    expect_equal(up$th_V[, , k], V, tolerance = 1e-10)
+    expect_equal(up$th_m[k, ], drop(V %*% crossprod(ED, wt$WY[, k])), tolerance = 1e-10)
+  }
+})
+
+test_that("both forms of the count sum agree, with their derivatives", {
+  set.seed(62)
+  y <- rnbinom(500, size = 3, mu = 40)
+  y[1:10] <- 0
+  tu <- table(y[y > 0])
+  t <- seq_len(max(y)) - 1
+  tab <- list(use_table = TRUE, t = t, N = vapply(t, function(tt) sum(y > tt), 0))
+  val <- list(use_table = FALSE, u = as.numeric(names(tu)), c = as.numeric(tu))
+  for (r in c(0.3, 2, 25)) {
+    exact <- sum(lgamma(y + r) - lgamma(r))
+    expect_equal(vb_count_sum_cpp(tab, r), exact, tolerance = 1e-10)
+    expect_equal(vb_count_sum_cpp(val, r), exact, tolerance = 1e-10)
+  }
+})
+
+test_that("the r and ridge updates find the maximum that optimize() finds", {
+  cs <- vb_case(seed = 63, types = mixed_types)
+  vd <- cs$vd
+  pr <- cs$pr
+  vs <- vb_converge(cs, 0.3, 0.5, n_sweeps = 30)
+  mom <- vb_theta_moments(vs, vd)
+  for (form in c("table", "values")) {
+    vd2 <- vd
+    for (kk in names(vd2$count_tab)) vd2$count_tab[[kk]]$use_table <- form == "table" &&
+      !is.null(vd2$count_tab[[kk]]$N)
+    for (k in vd$idx_count) {
+      y <- vd$Y[, k]
+      lin <- sum(vb_log2cosh(vs$pgc[, k]) + mom$Eth[, k] / 2)
+      f <- function(lr) {
+        r <- exp(lr)
+        sum(lgamma(y + r) - lgamma(r)) - r * lin + (pr$r_shape - 1) * lr - pr$r_rate * r
+      }
+      ref <- exp(stats::optimize(f, log(c(1e-3, 1e4)), maximum = TRUE, tol = 1e-10)$maximum)
+      for (r0 in c(0.5, vs$r[k], 50)) {
+        vs2 <- vs
+        vs2$r[k] <- r0
+        expect_equal(vb_update_r(vs2, vd2, pr, mom)$r[k], ref, tolerance = 1e-6,
+                     label = paste(form, k, r0))
+      }
+    }
+  }
+  # ridge: the joint move ends at the maximum along r e^s, mu - s
+  vs$r[vd$idx_count] <- vs$r[vd$idx_count] * 3
+  out <- vb_ridge_r_mu(vs, vd, pr, mom)
+  for (k in vd$idx_count) {
+    g <- function(s) {
+      v <- vs
+      v$r[k] <- vs$r[k] * exp(s)
+      v$th_m[k, 1] <- vs$th_m[k, 1] - s
+      # the moments shift with mu: E[theta] - s, E[theta^2] - 2 s E[theta] + s^2
+      as.numeric(vb_elbo(v, vd, pr))
+    }
+    s_hat <- log(out$r[k] / vs$r[k])
+    expect_gt(g(s_hat), g(s_hat - 1e-3))
+    expect_gt(g(s_hat), g(s_hat + 1e-3))
+  }
+})

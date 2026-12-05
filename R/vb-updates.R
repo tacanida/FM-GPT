@@ -54,7 +54,12 @@ vb_logsumexp2 <- function(a, b) {
 }
 
 # E[omega] / xi for omega ~ PG(xi, c): tanh(c/2) / (2c), 1/4 at c = 0.
-vb_pg_mean1 <- function(c) ifelse(c < 1e-6, 0.25 - c^2 / 48, tanh(c / 2) / (2 * c))
+vb_pg_mean1 <- function(c) {
+  out <- tanh(c / 2) / (2 * c)
+  small <- c < 1e-6
+  out[small] <- 0.25 - c[small]^2 / 48
+  out
+}
 
 # log(2 cosh(c/2)) for c >= 0.
 vb_log2cosh <- function(c) c / 2 + log1p(exp(-c))
@@ -141,18 +146,7 @@ vb_weights <- function(vs, vd) {
 
 # E[theta] and E[theta^2] (n x q).
 vb_theta_moments <- function(vs, vd) {
-  ED <- cbind(vd$Dfix, vs$EF)
-  lam <- vb_lam_idx(vs, vd)
-  pw <- vb_pack_w(vd$pairs)
-  Eth <- ED %*% t(vs$th_m)
-  Eth2 <- matrix(0, vd$n, vd$q)
-  for (k in seq_len(vd$q)) {
-    tk <- vs$th_m[k, ]
-    Ett <- vs$th_V[, , k] + tcrossprod(tk)
-    Eth2[, k] <- rowSums((ED %*% Ett) * ED) +
-      drop(vs$VFpack %*% (vb_pack(Ett[lam, lam, drop = FALSE], vd$pairs) * pw))
-  }
-  list(Eth = Eth, Eth2 = Eth2)
+  vb_theta_moments_cpp(cbind(vd$Dfix, vs$EF), vs$th_m, vs$th_V, vs$VFpack, vd$ne)
 }
 
 # ---- Gene block -------------------------------------------------------------
@@ -214,19 +208,11 @@ vb_update_alpha_f <- function(vs, vd, pr) {
 # mean V sum_i WY_ik E[D_i].
 vb_update_theta <- function(vs, vd, pr) {
   wt <- vb_weights(vs, vd)
-  ED <- cbind(vd$Dfix, vs$EF)
-  lam <- vb_lam_idx(vs, vd)
-  Ephi <- vb_Ephi(vs)
-  Eeta <- vb_Eeta(vs)
-  for (k in seq_len(vd$q)) {
-    w <- wt$W[, k]
-    P <- crossprod(ED, w * ED)
-    P[lam, lam] <- P[lam, lam] + vb_unpack(colSums(w * vs$VFpack), vd$pairs, vs$m)
-    diag(P) <- diag(P) + c(1 / pr$mu_var, rep(1 / pr$alpha_var, vd$dt), Ephi[k, ] * Eeta)
-    V <- chol2inv(chol(P))
-    vs$th_V[, , k] <- V
-    vs$th_m[k, ] <- drop(V %*% crossprod(ED, wt$WY[, k]))
-  }
+  prior_prec <- cbind(1 / pr$mu_var, matrix(1 / pr$alpha_var, vd$q, vd$dt),
+                      vb_Ephi(vs) * rep(vb_Eeta(vs), each = vd$q))
+  res <- vb_theta_update_cpp(cbind(vd$Dfix, vs$EF), wt$W, wt$WY, vs$VFpack, vd$ne, prior_prec)
+  vs$th_m <- res$th_m
+  vs$th_V <- res$th_V
   vs
 }
 
@@ -259,11 +245,8 @@ vb_update_r <- function(vs, vd, pr, mom = vb_theta_moments(vs, vd), r_range = c(
   for (k in vd$idx_count) {
     tab <- vd$count_tab[[as.character(k)]]
     lin <- sum(vb_log2cosh(vs$pgc[, k]) + mom$Eth[, k] / 2)
-    f <- function(lr) {
-      r <- exp(lr)
-      sum(tab$N * log(r + tab$t)) - r * lin + (pr$r_shape - 1) * lr - pr$r_rate * r
-    }
-    vs$r[k] <- exp(stats::optimize(f, log(r_range), maximum = TRUE, tol = 1e-10)$maximum)
+    vs$r[k] <- vb_r_update_cpp(tab, lin, pr$r_shape, pr$r_rate, vs$r[k], log(r_range[1]),
+                               log(r_range[2]))
   }
   vs
 }
@@ -296,20 +279,14 @@ vb_ridge_r_mu <- function(vs, vd, pr, mom = vb_theta_moments(vs, vd), s_range = 
     s_e1 <- sum(e1)
     q_y <- c(sum(y * g * (e2 - cc^2)), sum(y * g * e1), sum(y * g))
     q_1 <- c(sum(g * (e2 - cc^2)), sum(g * e1), sum(g))
-    f <- function(s) {
-      r <- r0 * exp(s)
-      quad <- function(qq) qq[1] - 2 * s * qq[2] + s^2 * qq[3]
-      sum(tab$N * log(r + tab$t)) - s_yl2c - r * s_l2c +
-        0.5 * (s_ye1 - s * sy - r * (s_e1 - s * n)) -
-        0.5 * (quad(q_y) + r * quad(q_1)) +
-        (pr$r_shape - 1) * log(r) - pr$r_rate * r - (m0 - s)^2 / (2 * pr$mu_var)
-    }
+    # objective as a function of the shift s: see vb_ridge_cpp()
     lo <- max(s_range[1], log(1e-3 / r0))
     hi <- min(s_range[2], log(1e4 / r0))
-    opt <- stats::optimize(f, c(lo, hi), maximum = TRUE, tol = 1e-10)
-    if (opt$objective > f(0)) {
-      vs$r[k] <- r0 * exp(opt$maximum)
-      vs$th_m[k, 1] <- m0 - opt$maximum
+    opt <- vb_ridge_cpp(tab, r0, m0, n, sy, s_yl2c, s_l2c, s_ye1, s_e1, q_y, q_1,
+                        pr$r_shape, pr$r_rate, pr$mu_var, lo, hi)
+    if (opt[2] > 0) {
+      vs$r[k] <- r0 * exp(opt[1])
+      vs$th_m[k, 1] <- m0 - opt[1]
     }
   }
   vs
@@ -460,8 +437,12 @@ vb_elbo <- function(vs, vd, pr) {
     for (k in vd$idx_disc) {
       y <- vd$Y[, k]
       cc <- vs$pgc[, k]
-      lc <- if (k %in% vd$idx_count) lgamma(y + vs$r[k]) - lgamma(vs$r[k]) - lgamma(y + 1) else 0
-      lik_y <- lik_y + sum(vb_pg_bound(y, xi[, k], mom$Eth[, k], mom$Eth2[, k], cc, lc))
+      lik_y <- lik_y + sum(vb_pg_bound(y, xi[, k], mom$Eth[, k], mom$Eth2[, k], cc))
+      if (k %in% vd$idx_count) {
+        # sum_i lgamma(y_i + r) - lgamma(r) - lgamma(y_i + 1), from the count table
+        tab <- vd$count_tab[[as.character(k)]]
+        lik_y <- lik_y + vb_count_sum_cpp(tab, vs$r[k]) - tab$lfact
+      }
     }
     lr <- vs$r[vd$idx_count]
     lik_y <- lik_y + sum((pr$r_shape - 1) * log(lr) - pr$r_rate * lr)

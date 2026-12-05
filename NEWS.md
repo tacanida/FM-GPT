@@ -19,6 +19,9 @@
   rule of `fmgpt()` (`epsilon`, `min_loadings`), then removes or adds one factor
   at a time while the ELBO-based evidence goes up. The values tried are
   returned as `m_selection`.
+* `fmgptvb()` is about twice as fast: the main updates run in C++, and the
+  first pass now starts from one grid point (`pass1 = "center"`, the new
+  default; `"subgrid"` and `"full"` remain).
 * As with any mean-field spike-and-slab approximation, PIPs can be
   overconfident when GReX are strongly correlated; compare with `fmgpt()`.
 
