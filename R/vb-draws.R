@@ -9,7 +9,8 @@
 # the paired family (I_j ~ Ber(omega_j), U_jl ~ Ber(u_jl), b_jl ~ N(mb_jl, vb_jl),
 # B_jl = I_j U_jl b_jl) and, in joint mode, gamma_d = I_d g_d from the paired
 # family of each cis-SNP. Point estimates (r, s2, a1, a2, sigma2, upsilon2)
-# enter as they are; pi1 and pi2 are the grid point's values.
+# enter as they are; pi1 and pi2 are the grid point's values, or draws from
+# q(pi1), q(pi2) in mean-field mode.
 #
 # The draws are stored by the Gibbs sampler's store_draw(), so latent SDs,
 # standardized loadings and communalities are computed exactly as for fmgpt(),
@@ -61,6 +62,10 @@ vb_draw_state <- function(vs, vd, dat, pre) {
              B = (I * U) * b, I_beta = as.numeric(I),
              tau2 = rep(NA_real_, q), r = vs$r, s2 = vs$gene$s2, pi1 = vs$pi1, pi2 = vs$pi2,
              a1 = vs$a1, a2 = vs$a2)
+  if (!is.null(vs$q_pi)) {
+    st$pi1 <- stats::rbeta(1, vs$q_pi[1], vs$q_pi[2])
+    st$pi2 <- stats::rbeta(1, vs$q_pi[3], vs$q_pi[4])
+  }
   ic <- vd$idx_cont
   st$tau2[ic] <- 1 / stats::rgamma(length(ic), vs$psi_a[ic], vs$psi_b[ic])
   if (vd$dt > 0) st$alpha <- th[, 1 + seq_len(vd$dt), drop = FALSE]

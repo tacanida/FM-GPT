@@ -5,8 +5,8 @@
 #' multiplicative gamma process prior. The gene block uses the paired
 #' spike-and-slab family of varbvs (Carbonetto and Stephens, 2012), extended to
 #' FM-GPT's gene-level and gene-by-factor indicators. The inclusion
-#' probabilities \eqn{\pi^{(\beta)}_1, \pi^{(\beta)}_2} are integrated over a grid,
-#' each grid point weighted by its ELBO and the Beta priors of [fmgpt_priors()].
+#' probabilities \eqn{\pi^{(\beta)}_1, \pi^{(\beta)}_2} get Beta variational
+#' posteriors under the Beta priors of [fmgpt_priors()] (`pi_method`, see below).
 #'
 #' Continuous phenotypes are Gaussian. Binary and count phenotypes use the
 #' Polya-Gamma variational bound (Durante and Rigon, 2019), which for binary
@@ -32,22 +32,46 @@
 #' while gene PIPs and the GReX matched [fmgpt()]. Use [fmgpt()] for SNP-level
 #' claims.
 #'
+#' **Inclusion probabilities.** With `pi_method = "mean_field"` (default),
+#' \eqn{q(\pi^{(\beta)}_1)} and \eqn{q(\pi^{(\beta)}_2)} are Beta distributions
+#' updated in every sweep, from the expected numbers of included genes and of
+#' included gene-by-factor pairs (conjugate updates; in the gene updates
+#' \eqn{\log\pi} becomes \eqn{E[\log\pi]}). One fit per start. Like any
+#' mean-field posterior of a hyperparameter, \eqn{q(\pi)} is narrower than the
+#' posterior, which makes the PIPs of null genes somewhat smaller than with a
+#' grid. `pi_method = "adaptive"` then refits the model at the 3 by 3
+#' Gauss-Hermite nodes of a normal approximation of
+#' \eqn{q(\mathrm{logit}\,\pi_1)\,q(\mathrm{logit}\,\pi_2)} with \eqn{\pi} fixed,
+#' and averages the 9 fits with weights proportional to the rule weight times
+#' exp(ELBO) times the prior divided by the normal density (quadrature of the
+#' posterior of \eqn{\pi}). `pi_method = "grid"` is the scheme of varbvs: the
+#' model is fitted at every point of a fixed grid (`pi1_grid`, `pi2_grid`; see
+#' `two_pass`, `pass1`) and the fits are averaged with weights proportional to
+#' exp(ELBO) times the prior. In simulations (140 data sets, `m` chosen) the
+#' three gave Brier scores of the gene PIPs of 0.053, 0.052 and 0.052 and
+#' correlations with the Gibbs PIPs of 0.983, 0.986 and 0.986; the mean-field fit
+#' was a median 1.4 times and the adaptive fit 1.2 times faster than the grid.
+#' Most of that run time is the choice of `m`, which is the same for all three;
+#' at fixed `m` the mean-field fit was a median 7.5 times and the adaptive fit
+#' 2.3 times faster than the grid.
+#'
 #' **Number of factors.** With `m = NULL`, `m` is chosen by comparing the
 #' evidence ELBO \eqn{+\, m\log 2} (the \eqn{m\log 2} is for the sign symmetry of
 #' the factors: the posterior has \eqn{2^m} mirror modes of which the
 #' variational fit finds one). A factor is effective when at least
 #' `min_loadings` of its standardized loadings reach `epsilon` in absolute
 #' value, the rule of [fmgpt()]. With `m_select = "forward"` (default), a
-#' one-factor model is fitted at the first-pass grid points (see `pass1`); at
-#' the one with the largest ELBO, factors are added one at a time while the
+#' one-factor model is fitted (mean-field \eqn{q(\pi)} for `pi_method` `"mean_field"`
+#' and `"adaptive"`; at the first-pass grid points for `"grid"`, see `pass1`); at
+#' the fit with the largest ELBO, factors are added one at a time while the
 #' evidence goes up and the new factor is effective. Each added factor is fitted
 #' from two starts, the current fit plus a factor started from the leading
 #' singular vector of the residual, and a fresh spectral start, keeping the one
 #' with the larger ELBO. With `m_select = "overfit"`, the model is
-#' first fitted with `m_max` factors at the first-pass grid points, the factors
+#' first fitted with `m_max` factors (as above), the factors
 #' that are not effective are dropped, and from there one factor at a time is
-#' removed or added while the evidence (summed over the first-pass grid points
-#' with the grid prior) goes up. Both gave the same accuracy in simulations;
+#' removed or added while the evidence (for `"grid"`, summed over the first-pass
+#' grid points with the grid prior) goes up. Both gave the same accuracy in simulations;
 #' `"overfit"` is several times slower because the unneeded factors of the
 #' overfitted fit shrink slowly. The table of values tried is returned as
 #' `m_selection`.
@@ -83,16 +107,18 @@
 #'   in [fmgpt()]: a factor is dropped when fewer than `min_loadings` of its
 #'   standardized loadings reach `epsilon` in absolute value. It is applied to
 #'   the variational means.
-#' @param pi1_grid,pi2_grid Grid values of \eqn{\pi^{(\beta)}_1} and
-#'   \eqn{\pi^{(\beta)}_2}, in (0, 1]. The defaults are 5 and 3 values evenly spaced
+#' @param pi_method How the inclusion probabilities are handled:
+#'   `"mean_field"` (default), `"adaptive"` or `"grid"` (see Details).
+#' @param pi1_grid,pi2_grid For `pi_method = "grid"`: grid values of
+#'   \eqn{\pi^{(\beta)}_1} and \eqn{\pi^{(\beta)}_2}, in (0, 1]. The defaults are 5 and 3 values evenly spaced
 #'   on the logit scale (\eqn{\pi^{(\beta)}_1} from 0.018 to 0.95,
 #'   \eqn{\pi^{(\beta)}_2} from 0.12 to 0.95). The grid is treated as evenly spaced
 #'   on the logit scale when weighting. In simulations, a 9 by 5 and a 17 by 9
 #'   grid gave the same calibration of the gene PIPs at several times the cost.
-#' @param two_pass If `TRUE` (default), the grid is fitted in two passes, as in
+#' @param two_pass For `pi_method = "grid"`. If `TRUE` (default), the grid is fitted in two passes, as in
 #'   varbvs: first from the spectral start, then every grid point again from
 #'   the first-pass fit with the largest ELBO.
-#' @param pass1 Grid points of the first pass: `"center"` (default) the middle
+#' @param pass1 For `pi_method = "grid"`, grid points of the first pass: `"center"` (default) the middle
 #'   value of each of `pi1_grid` and `pi2_grid` (one point), `"subgrid"` the
 #'   lowest, middle and highest value of each (at most 9 points), `"full"`
 #'   every grid point as varbvs does. The first pass only chooses the common
@@ -110,9 +136,9 @@
 #' @param n_starts Number of starting points. Start 1 is the spectral start (or
 #'   the fit reached while choosing `m`); the others are random rotations of the
 #'   factors of the spectral start (drawn from R's random number generator, so
-#'   use [set.seed()] for reproducible results). Each start is fitted over the
-#'   whole grid, and all fits are averaged with weights proportional to
-#'   exp(ELBO) times the grid prior. Mean-field fits from different starts can
+#'   use [set.seed()] for reproducible results). Each start is fitted as set by
+#'   `pi_method`, and all fits are averaged with their weights (for
+#'   `"mean_field"`, proportional to exp(ELBO)). Mean-field fits from different starts can
 #'   reach different optima, which mostly moves intermediate PIPs (0.2 to 0.8);
 #'   `pip_starts` shows the spread.
 #' @param n_draws Number of pseudo-draws from the variational posterior stored
@@ -139,8 +165,12 @@
 #'   points of exp(ELBO) times the grid prior).
 #'   `m` is the number of factors and `m_selection` the table of values tried
 #'   when it was chosen (`NULL` if `m` was given).
-#'   `grid` is a data frame with each grid point's ELBO, log weight, weight,
-#'   number of sweeps and convergence flag. `elbo_decreases` counts sweeps in
+#'   `grid` is a data frame with one row per fit (one per start for
+#'   `"mean_field"`, with `pi1`, `pi2` set to `NA`; the 9 nodes per start for
+#'   `"adaptive"`; the grid points for `"grid"`): ELBO, log weight, weight,
+#'   number of sweeps and convergence flag. `q_pi` holds the Beta parameters
+#'   (`a1`, `b1`, `a2`, `b2`) of the mean-field \eqn{q(\pi_1)}, \eqn{q(\pi_2)} of each
+#'   start (`"mean_field"` and `"adaptive"`), and `pi_method` the method. `elbo_decreases` counts sweeps in
 #'   which the objective went down by more than round-off (it should be 0).
 #'   `draws` holds the pseudo-draws (see Details).
 #' @references Durante D, Rigon T (2019). Conditionally conjugate mean-field
@@ -166,7 +196,7 @@ fmgptvb <- function(Y, response_types, X_hat = NULL,
                     Z_ref = NULL, X_ref = NULL, Z_gwas = NULL, snp_gene = NULL,
                     covariates = NULL, covariate_level = c("factor", "trait"),
                     m = NULL, m_select = c("forward", "overfit"), m_max = NULL, epsilon = 0.1, min_loadings = 2L,
-                    priors = fmgpt_priors(),
+                    priors = fmgpt_priors(), pi_method = c("mean_field", "adaptive", "grid"),
                     pi1_grid = NULL, pi2_grid = NULL, two_pass = TRUE,
                     pass1 = c("center", "subgrid", "full"), n_starts = 1L,
                     tol = 1e-4, tol_elbo = 1e-7, max_iter = 2000L, n_draws = 1000L,
@@ -191,6 +221,10 @@ fmgptvb <- function(Y, response_types, X_hat = NULL,
     m <- check_count(m, "m")
     if (m > q) stop("`m` must be at most the number of phenotypes.", call. = FALSE)
   }
+  pi_method <- match.arg(pi_method)
+  if (pi_method != "grid" && (!is.null(pi1_grid) || !is.null(pi2_grid))) {
+    stop("`pi1_grid` and `pi2_grid` apply to pi_method = \"grid\" only.", call. = FALSE)
+  }
   pi1_grid <- vb_check_grid(pi1_grid %||% stats::plogis(seq(-4, 3, length.out = 5)), "pi1_grid")
   pi2_grid <- vb_check_grid(pi2_grid %||% stats::plogis(seq(-2, 3, length.out = 3)), "pi2_grid")
   n_starts <- check_count(n_starts, "n_starts")
@@ -207,54 +241,75 @@ fmgptvb <- function(Y, response_types, X_hat = NULL,
   G <- nrow(grid)
   idx1 <- switch(pass1, full = seq_len(G), subgrid = vb_subgrid(grid, pi1_grid, pi2_grid),
                  center = vb_center_point(grid, pi1_grid, pi2_grid))
+  # the choice of m runs on the first-pass grid points (grid) or on mean-field fits
+  sub <- if (pi_method == "grid") grid[idx1, , drop = FALSE] else data.frame(pi1 = NA_real_, pi2 = NA_real_)
   m_selection <- NULL
   decreases0 <- 0L
   if (choose_m) {
     select_fun <- if (m_select == "forward") vb_select_forward else vb_select_overfit
-    sel <- select_fun(vd, dat, priors, ctrl, grid[idx1, , drop = FALSE], m_max, epsilon,
-                       min_loadings, cores, verbose)
+    sel <- select_fun(vd, dat, priors, ctrl, sub, m_max, epsilon, min_loadings, cores, verbose)
     m <- sel$m
     m_selection <- sel$tried
     decreases0 <- sel$decreases
   }
   vd$pairs <- vb_pairs(m)
-  run_pass <- function(from, pass, idx = seq_len(G), label = "") {
-    vb_lapply(idx, cores, function(i) {
-      f <- vb_fit_one(vb_set_pi(from, grid$pi1[i], grid$pi2[i]), vd, priors, ctrl)
-      if (verbose) message(sprintf("%spass %d, grid point %d/%d: ELBO %.3f (%d sweeps)", label,
-                                   pass, i, G, f$elbo, f$iter))
+  run_points <- function(from, pts, what, label = "") {
+    vb_lapply(seq_len(nrow(pts)), cores, function(i) {
+      f <- vb_fit_one(vb_set_pi(from, pts$pi1[i], pts$pi2[i]), vd, priors, ctrl)
+      if (verbose) message(sprintf("%s%s %d/%d: ELBO %.3f (%d sweeps)", label, what, i,
+                                   nrow(pts), f$elbo, f$iter))
       f
     })
   }
-  # all grid points from one start; `warm` is a fit that already serves as the
-  # pass-2 start (the fit reached while choosing m)
+  mf_fits <- list()
+  # the fits of one start and their table (pi1, pi2 and the log weight
+  # correction lcorr of the adaptive rule); `warm` is a fit that already serves
+  # as the final start (the fit reached while choosing m)
   fit_start <- function(start, warm, label) {
-    if (warm && two_pass) return(run_pass(start, 2L, label = label))
-    if (two_pass && G > 1L) {
-      fits1 <- run_pass(start, 1L, idx1, label)
-      return(run_pass(fits1[[which.max(vapply(fits1, `[[`, 0, "elbo"))]], 2L, label = label))
+    if (pi_method == "grid") {
+      fits <- if (warm && two_pass) {
+        run_points(start, grid, "pass 2, grid point", label)
+      } else if (two_pass && G > 1L) {
+        fits1 <- run_points(start, grid[idx1, , drop = FALSE], "pass 1, grid point", label)
+        run_points(fits1[[which.max(vapply(fits1, `[[`, 0, "elbo"))]], grid, "pass 2, grid point", label)
+      } else {
+        run_points(start, grid, "grid point", label)
+      }
+      return(list(fits = fits, tab = cbind(grid, lcorr = 0)))
     }
-    run_pass(start, 1L, label = label)
+    mf <- run_points(start, data.frame(pi1 = NA_real_, pi2 = NA_real_), "mean-field fit", label)
+    if (pi_method == "mean_field") {
+      return(list(fits = mf, tab = data.frame(pi1 = NA_real_, pi2 = NA_real_, lcorr = 0)))
+    }
+    nodes <- vb_adaptive_nodes(mf[[1]]$q_pi)
+    list(fits = run_points(mf[[1]], nodes, "adaptive node", label), tab = nodes, mf = mf[[1]])
   }
   spectral <- vb_init(vd, dat, priors, m)
-  fits <- list()
+  per_start <- vector("list", n_starts)
   for (s in seq_len(n_starts)) {
     label <- if (n_starts > 1L) sprintf("start %d, ", s) else ""
-    fits[[s]] <- if (s == 1L) {
-      if (choose_m && two_pass) fit_start(sel$best, TRUE, label) else fit_start(spectral, FALSE, label)
+    per_start[[s]] <- if (s == 1L) {
+      if (choose_m && (two_pass || pi_method != "grid")) fit_start(sel$best, TRUE, label) else
+        fit_start(spectral, FALSE, label)
     } else {
       fit_start(vb_rotate_start(spectral, vd, vb_random_rotation(m)), FALSE, label)
     }
   }
-  grid <- do.call(rbind, lapply(seq_len(n_starts), function(s) cbind(start = s, grid)))
-  fits <- unlist(fits, recursive = FALSE)
+  grid <- do.call(rbind, lapply(seq_len(n_starts), function(s) cbind(start = s, per_start[[s]]$tab)))
+  fits <- unlist(lapply(per_start, `[[`, "fits"), recursive = FALSE)
+  mf_fits <- lapply(per_start, `[[`, "mf")
   grid$elbo <- vapply(fits, `[[`, 0, "elbo")
   grid$logw <- grid$elbo + vb_log_grid_prior(grid$pi1, priors$pi1_beta) +
-    vb_log_grid_prior(grid$pi2, priors$pi2_beta)
+    vb_log_grid_prior(grid$pi2, priors$pi2_beta) + grid$lcorr
+  grid$lcorr <- NULL
   grid$w <- exp(grid$logw - max(grid$logw))
   grid$w <- grid$w / sum(grid$w)
   grid$iter <- vapply(fits, `[[`, 0L, "iter")
   grid$converged <- vapply(fits, `[[`, TRUE, "converged")
+  if (pi_method == "adaptive") {
+    grid$iter_mean_field <- rep(vapply(mf_fits, `[[`, 0L, "iter"), each = 9L)
+    decreases0 <- decreases0 + sum(vapply(mf_fits, `[[`, 0L, "elbo_decreases"))
+  }
   if (n_starts == 1L) grid$start <- NULL
 
   fit <- vb_finish(fits, grid, dat, vd, call,
@@ -262,7 +317,9 @@ fmgptvb <- function(Y, response_types, X_hat = NULL,
                                    m_max = if (choose_m) m_max,
                                    epsilon = if (choose_m) epsilon,
                                    min_loadings = if (choose_m) min_loadings, priors = priors,
-                                   two_pass = two_pass, pass1 = pass1, n_starts = n_starts,
+                                   pi_method = pi_method,
+                                   two_pass = if (pi_method == "grid") two_pass,
+                                   pass1 = if (pi_method == "grid") pass1, n_starts = n_starts,
                                    tol = tol,
                                    covariate_level = if (dat$has_cov) covariate_level,
                                    tol_elbo = tol_elbo, max_iter = ctrl$max_iter,
@@ -270,6 +327,12 @@ fmgptvb <- function(Y, response_types, X_hat = NULL,
                                    runtime = proc.time()[["elapsed"]] - t0))
   fit$m <- m
   fit$m_selection <- m_selection
+  fit$pi_method <- pi_method
+  qf <- if (pi_method == "mean_field") fits else mf_fits
+  if (pi_method != "grid") {
+    fit$q_pi <- t(vapply(qf, function(f) f$q_pi, numeric(4)))
+    dimnames(fit$q_pi) <- list(paste0("start", seq_len(n_starts)), c("a1", "b1", "a2", "b2"))
+  }
   st <- if (is.null(grid$start)) rep(1L, nrow(grid)) else grid$start
   fit$starts <- data.frame(start = seq_len(n_starts),
                            log_evidence = vapply(seq_len(n_starts), function(s) {
@@ -336,7 +399,9 @@ vb_check_grid <- function(x, what) {
 # Beta density times the Jacobian pi (1 - pi). A grid value of 1 (fixed
 # inclusion) gets weight 0 on the log scale.
 vb_log_grid_prior <- function(pi, ab) {
-  ifelse(pi >= 1, 0, stats::dbeta(pi, ab[1], ab[2], log = TRUE) + log(pi) + log1p(-pi))
+  out <- ifelse(pi >= 1, 0, stats::dbeta(pi, ab[1], ab[2], log = TRUE) + log(pi) + log1p(-pi))
+  out[is.na(pi)] <- 0   # mean-field fits: the prior of pi is in the ELBO
+  out
 }
 
 # Data the CAVI updates use. Dfix holds the columns of the trait-level design
@@ -457,11 +522,45 @@ vb_rotate_start <- function(vs, vd, Q) {
   vs
 }
 
+# Fix (pi1, pi2) at a grid point, or with pi1 = pi2 = NA switch to mean-field
+# q(pi1), q(pi2) (kept if the state already has them; else started at
+# Beta(2, 2), updated in the first sweep).
 vb_set_pi <- function(vs, pi1, pi2) {
   vs$pi1 <- pi1
   vs$pi2 <- pi2
+  if (is.na(pi1)) {
+    vs$q_pi <- vs$q_pi %||% c(2, 2, 2, 2)
+  } else {
+    vs$q_pi <- NULL
+  }
   vs$elbo <- vs$elbo_trace <- vs$iter <- vs$converged <- NULL
   vs
+}
+
+# Normal approximation of q(logit pi) under Beta(a, b): mean digamma(a) -
+# digamma(b), variance trigamma(a) + trigamma(b).
+vb_logit_normal <- function(a, b) {
+  a <- unname(a)
+  b <- unname(b)
+  c(mean = digamma(a) - digamma(b), sd = sqrt(trigamma(a) + trigamma(b)))
+}
+
+# pi_method = "adaptive": 3 x 3 product Gauss-Hermite rule on the normal
+# approximation of q(logit pi1) q(logit pi2) of a mean-field fit. Returns the
+# nodes (pi1, pi2) and the log weight correction log(rule weight) - log(normal
+# density) that turns ELBO + log prior into a quadrature weight.
+vb_adaptive_nodes <- function(q_pi) {
+  z <- c(-sqrt(3), 0, sqrt(3))
+  wz <- c(1, 4, 1) / 6
+  n1 <- vb_logit_normal(q_pi[1], q_pi[2])
+  n2 <- vb_logit_normal(q_pi[3], q_pi[4])
+  l1 <- n1[["mean"]] + n1[["sd"]] * z
+  l2 <- n2[["mean"]] + n2[["sd"]] * z
+  g <- expand.grid(i = 1:3, k = 1:3)
+  data.frame(pi1 = stats::plogis(l1[g$i]), pi2 = stats::plogis(l2[g$k]),
+             lcorr = log(wz[g$i] * wz[g$k]) -
+               stats::dnorm(l1[g$i], n1[["mean"]], n1[["sd"]], log = TRUE) -
+               stats::dnorm(l2[g$k], n2[["mean"]], n2[["sd"]], log = TRUE))
 }
 
 # CAVI to convergence at one grid point. Counts sweeps where the objective
@@ -566,12 +665,23 @@ vb_alpha_out <- function(vs, vd, dat, pnames) {
 #' @export
 print.fmgptvb <- function(x, digits = 3, ...) {
   cat("FM-GPT variational fit (fmgptvb, experimental)\n")
-  cat(sprintf("  %d phenotypes, %d genes, %d factors%s, %d grid points (%.1f s)\n",
+  method <- x$pi_method %||% "grid"
+  cat(sprintf("  %d phenotypes, %d genes, %d factors%s, pi1 and pi2 by %s (%.1f s)\n",
               length(x$phenotype_names), length(x$gene_names), x$settings$m,
-              if (is.null(x$m_selection)) "" else " (chosen)", nrow(x$grid),
+              if (is.null(x$m_selection)) "" else " (chosen)",
+              switch(method, mean_field = "mean-field q(pi)",
+                     adaptive = sprintf("adaptive grid (%d points)", nrow(x$grid)),
+                     grid = sprintf("grid (%d points)", nrow(x$grid))),
               x$settings$runtime))
-  top <- x$grid[which.max(x$grid$w), ]
-  cat(sprintf("  largest grid weight %.2f at pi1 = %.3f, pi2 = %.3f\n", top$w, top$pi1, top$pi2))
+  if (method == "grid") {
+    top <- x$grid[which.max(x$grid$w), ]
+    cat(sprintf("  largest grid weight %.2f at pi1 = %.3f, pi2 = %.3f\n", top$w, top$pi1, top$pi2))
+  } else {
+    b <- x$q_pi[which.max(x$starts$log_evidence), ]
+    ci <- function(a, bb) sprintf("%.3f (95%% interval %.3f-%.3f)", a / (a + bb),
+                                  stats::qbeta(0.025, a, bb), stats::qbeta(0.975, a, bb))
+    cat("  q(pi1): mean", ci(b[["a1"]], b[["b1"]]), "\n  q(pi2): mean", ci(b[["a2"]], b[["b2"]]), "\n")
+  }
   if (x$elbo_decreases > 0) cat("  WARNING: the ELBO decreased in", x$elbo_decreases, "sweeps\n")
   if (identical(x$mode, "joint")) {
     cat("  Note: SNP PIPs (pip_snp) of the variational fit are overconfident under LD;\n",

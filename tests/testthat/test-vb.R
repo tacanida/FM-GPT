@@ -147,7 +147,7 @@ test_that("the objective never decreases and every grid point converges", {
     sim <- cs$sim
     fit <- fmgptvb(sim$Y, sim$response_types, X_hat = sim$grex_gwas, covariates = sim$covariates,
                    covariate_level = cs$dat$cov_level, m = 2, keep_fits = TRUE,
-                   pi1_grid = c(0.1, 0.5), pi2_grid = c(0.3, 0.8))
+                   pi_method = "grid", pi1_grid = c(0.1, 0.5), pi2_grid = c(0.3, 0.8))
     expect_s3_class(fit, "fmgptvb")
     expect_equal(fit$elbo_decreases, 0L)
     expect_true(all(fit$grid$converged))
@@ -164,9 +164,9 @@ test_that("results do not depend on cores", {
   cs <- vb_case(seed = 14, types = mixed_types)
   sim <- cs$sim
   f1 <- fmgptvb(sim$Y, sim$response_types, X_hat = sim$grex_gwas, m = 2,
-                pi1_grid = c(0.1, 0.5), pi2_grid = c(0.3, 0.8))
+                pi_method = "grid", pi1_grid = c(0.1, 0.5), pi2_grid = c(0.3, 0.8))
   f2 <- fmgptvb(sim$Y, sim$response_types, X_hat = sim$grex_gwas, m = 2,
-                pi1_grid = c(0.1, 0.5), pi2_grid = c(0.3, 0.8), cores = 2)
+                pi_method = "grid", pi1_grid = c(0.1, 0.5), pi2_grid = c(0.3, 0.8), cores = 2)
   expect_identical(f1$pip, f2$pip)
   expect_identical(f1$BLambda, f2$BLambda)
 })
@@ -287,7 +287,7 @@ test_that("fmgptvb rejects inputs it does not support yet", {
   rt <- sim$response_types
   expect_error(fmgptvb(y, rt, Z_ref = sim$Z_ref, X_ref = sim$X_ref, Z_gwas = sim$Z_gwas), "Supply")
   expect_error(fmgptvb(y, rt, X_hat = sim$grex_gwas, m = 5), "at most")
-  expect_error(fmgptvb(y, rt, X_hat = sim$grex_gwas, pi1_grid = c(0, 0.5)), "pi1_grid")
+  expect_error(fmgptvb(y, rt, X_hat = sim$grex_gwas, pi_method = "grid", pi1_grid = c(0, 0.5)), "pi1_grid")
   expect_error(fmgptvb(y, rt, X_hat = sim$grex_gwas, m_max = 5), "at most")
   expect_error(fmgptvb(y, rt, X_hat = sim$grex_gwas, epsilon = 1), "epsilon")
 })
@@ -381,7 +381,7 @@ test_that("fmgptvb chooses the true number of factors", {
                           snps_per_gene = 4, q = 8, m = true_m, h2_factor = 0.2)
     for (how in c("forward", "overfit")) {
       fit <- fmgptvb(sim$Y, sim$response_types, X_hat = sim$grex_gwas, m_select = how,
-                     m_max = 6, cores = 2, pi1_grid = c(0.1, 0.3, 0.6), pi2_grid = c(0.3, 0.8))
+                     m_max = 6, cores = 2, pi_method = "grid", pi1_grid = c(0.1, 0.3, 0.6), pi2_grid = c(0.3, 0.8))
       expect_equal(fit$m, true_m)
       expect_equal(fit$settings$m, true_m)
       expect_equal(ncol(fit$Lambda), true_m)
@@ -401,7 +401,7 @@ test_that("a given m skips the selection", {
   cs <- vb_case(seed = 35)
   sim <- cs$sim
   fit <- fmgptvb(sim$Y, sim$response_types, X_hat = sim$grex_gwas, m = 2,
-                 pi1_grid = c(0.1, 0.5), pi2_grid = c(0.3, 0.8))
+                 pi_method = "grid", pi1_grid = c(0.1, 0.5), pi2_grid = c(0.3, 0.8))
   expect_null(fit$m_selection)
   expect_equal(fit$m, 2L)
 })
@@ -479,7 +479,7 @@ test_that("joint-mode fits never decrease the objective and find the causal gene
     fit <- fmgptvb(sim$Y, sim$response_types, Z_ref = sim$Z_ref, X_ref = sim$X_ref,
                    Z_gwas = sim$Z_gwas, snp_gene = sim$snp_gene, covariates = sim$covariates,
                    covariate_level = cs$dat$cov_level, m = 2, keep_fits = TRUE,
-                   pi1_grid = c(0.1, 0.5), pi2_grid = c(0.3, 0.8))
+                   pi_method = "grid", pi1_grid = c(0.1, 0.5), pi2_grid = c(0.3, 0.8))
     expect_equal(fit$elbo_decreases, 0L)
     expect_true(all(fit$grid$converged))
     for (f in fit$fits) expect_true(all(diff(f$elbo_trace) > -1e-8 * abs(f$elbo)))
@@ -499,7 +499,7 @@ test_that("choosing m works in joint mode", {
   sim <- cs$sim
   fit <- fmgptvb(sim$Y, sim$response_types, Z_ref = sim$Z_ref, X_ref = sim$X_ref,
                  Z_gwas = sim$Z_gwas, snp_gene = sim$snp_gene, cores = 2,
-                 pi1_grid = c(0.1, 0.5), pi2_grid = c(0.3, 0.8))
+                 pi_method = "grid", pi1_grid = c(0.1, 0.5), pi2_grid = c(0.3, 0.8))
   expect_equal(fit$m, 2L)
   expect_equal(fit$elbo_decreases, 0L)
 })
@@ -613,7 +613,8 @@ test_that("n_starts pools the starts by their ELBO weights", {
   sim <- cs$sim
   run <- function() {
     set.seed(5)
-    fmgptvb(sim$Y, sim$response_types, X_hat = sim$grex_gwas, m = 2, n_starts = 3)
+    fmgptvb(sim$Y, sim$response_types, X_hat = sim$grex_gwas, m = 2, n_starts = 3,
+            pi_method = "grid")
   }
   fit <- run()
   G <- 15L   # default grid, 5 x 3
@@ -628,7 +629,7 @@ test_that("n_starts pools the starts by their ELBO weights", {
   expect_equal(fit$elbo_decreases, 0L)
   expect_identical(run()$pip, fit$pip)
   # one start: same as before, no start column
-  f1 <- fmgptvb(sim$Y, sim$response_types, X_hat = sim$grex_gwas, m = 2)
+  f1 <- fmgptvb(sim$Y, sim$response_types, X_hat = sim$grex_gwas, m = 2, pi_method = "grid")
   expect_equal(nrow(f1$grid), G)
   expect_null(f1$grid$start)
   expect_equal(unname(f1$pip_starts[, 1]), unname(f1$pip))
@@ -702,8 +703,9 @@ test_that("a VB fit with pseudo-draws works with the fmgpt() summaries", {
   expect_equal(dim(fit$draws$B), c(500L, ncol(sim$grex_gwas), 2L))
   expect_identical(pip(fit), fit$pip)
   expect_identical(pip(fit, by_factor = TRUE), fit$pip_factor)
-  # the mixture over grid points is sampled with the grid weights
-  expect_equal(mean(fit$draws$pi1_beta), sum(fit$grid$w * fit$grid$pi1), tolerance = 0.1)
+  # pi draws come from q(pi) (mean-field default)
+  b <- fit$q_pi[1, ]
+  expect_equal(mean(fit$draws$pi1_beta), b[["a1"]] / (b[["a1"]] + b[["b1"]]), tolerance = 0.1)
   ge <- gene_trait_effects(fit)
   expect_lt(max(abs(ge$mean - fit$BLambda)), 0.05)
   s <- summary(fit)
@@ -727,4 +729,94 @@ test_that("a VB fit with pseudo-draws works with the fmgpt() summaries", {
   expect_identical(f0$pip, fit$pip)
   expect_error(fmgptvb(sim$Y, sim$response_types, X_hat = sim$grex_gwas, m = 2, n_draws = -1),
                "n_draws")
+})
+
+# ---- mean-field and adaptive q(pi) -------------------------------------------------
+
+test_that("mean-field q(pi): concentrated q gives the fixed-pi gene update", {
+  cs <- vb_case(seed = 91)
+  vs <- vb_converge(cs, 0.3, 0.6, n_sweeps = 20)
+  big <- 1e9
+  L <- vb_pi_logs(list(q_pi = big * c(0.3, 0.7, 0.6, 0.4)))
+  expect_equal(unlist(L), unlist(vb_pi_logs_fixed(0.3, 0.6)), tolerance = 1e-7)
+  XtX <- vb_XtX(vs, cs$vd)
+  XtF <- crossprod(vb_X(vs, cs$vd), vs$EF)
+  g1 <- vb_gene_sweep(vs$gene, XtX, XtF, 0.3, 0.6)
+  g2 <- vb_gene_sweep(vs$gene, XtX, XtF, NA, NA, logs = L)
+  expect_equal(g2$omega, g1$omega, tolerance = 1e-6)
+  expect_equal(g2$u, g1$u, tolerance = 1e-6)
+  # with fixed pi the generalized KL equals the Bernoulli KL of before
+  g <- vs$gene
+  kl_norm <- 0.5 * (log(g$s2 / g$vb) + (g$vb + g$mb^2) / g$s2 - 1)
+  old <- sum(vb_kl_bern(g$omega, 0.3)) + sum(g$omega * rowSums(vb_kl_bern(g$u, 0.6) + g$u * kl_norm))
+  expect_equal(-unname(attr(vb_elbo(vs, cs$vd, cs$pr), "parts")[["kl_gene"]]), old)
+})
+
+test_that("mean-field q(pi): conjugate update, monotone ELBO and optimum in every block", {
+  cases <- list(continuous = vb_case(seed = 92),
+                mixed_cov = vb_case(seed = 93, types = mixed_types, n_cov = 2),
+                joint = vb_case(seed = 94, joint = TRUE))
+  for (nm in names(cases)) {
+    cs <- cases[[nm]]
+    vs <- vb_set_pi(vb_init(cs$vd, cs$dat, cs$pr, cs$m), NA, NA)
+    e <- numeric(150)
+    for (i in seq_along(e)) {
+      vs <- vb_sweep(vs, cs$vd, cs$pr)
+      e[i] <- as.numeric(vb_elbo(vs, cs$vd, cs$pr))
+    }
+    expect_true(all(diff(e) > -1e-8 * abs(e[-1])), label = paste(nm, "monotone"))
+    g <- vs$gene
+    expect_equal(vs$q_pi, c(1 + sum(g$omega), 1 + length(g$omega) - sum(g$omega),
+                            1 + sum(g$omega * g$u), 1 + sum(g$omega) * cs$m - sum(g$omega * g$u)))
+    vs <- vb_update_pg(vs, cs$vd)
+    e0 <- as.numeric(vb_elbo(vs, cs$vd, cs$pr))
+    set.seed(1)
+    pert <- vb_perturbations(cs$vd)
+    for (k in 1:4) for (f in c(0.97, 1.03)) {
+      pert[[sprintf("q_pi%d_%g", k, f)]] <- local({
+        kk <- k; ff <- f
+        function(v) { v$q_pi[kk] <- v$q_pi[kk] * ff; v }
+      })
+    }
+    for (p in names(pert)) {
+      e1 <- as.numeric(vb_elbo(pert[[p]](vs), cs$vd, cs$pr))
+      expect_lt(e1, e0 + 1e-6, label = paste(nm, p))
+    }
+  }
+})
+
+test_that("pi_method: mean-field default, adaptive nodes and weights, grid unchanged", {
+  cs <- vb_case(seed = 95, n2 = 500)
+  sim <- cs$sim
+  fit <- fmgptvb(sim$Y, sim$response_types, X_hat = sim$grex_gwas, m = 2, n_draws = 0)
+  expect_identical(fit$pi_method, "mean_field")
+  expect_equal(nrow(fit$grid), 1L)
+  expect_true(is.na(fit$grid$pi1) && fit$grid$w == 1)
+  expect_equal(colnames(fit$q_pi), c("a1", "b1", "a2", "b2"))
+  expect_equal(fit$elbo_decreases, 0L)
+  expect_output(print(fit), "q\\(pi1\\): mean")
+  ad <- fmgptvb(sim$Y, sim$response_types, X_hat = sim$grex_gwas, m = 2, n_draws = 0,
+                pi_method = "adaptive")
+  expect_equal(nrow(ad$grid), 9L)
+  expect_equal(sum(ad$grid$w), 1)
+  expect_equal(ad$q_pi, fit$q_pi)
+  b <- fit$q_pi[1, ]
+  n1 <- vb_logit_normal(b[["a1"]], b[["b1"]])
+  expect_equal(sort(unique(qlogis(ad$grid$pi1))), n1[["mean"]] + c(-1, 0, 1) * sqrt(3) * n1[["sd"]])
+  # if the weights were exactly the normal approximation, the rule weights come back
+  nd <- vb_adaptive_nodes(b)
+  n2 <- vb_logit_normal(b[["a2"]], b[["b2"]])
+  dens <- dnorm(qlogis(nd$pi1), n1[["mean"]], n1[["sd"]], log = TRUE) +
+    dnorm(qlogis(nd$pi2), n2[["mean"]], n2[["sd"]], log = TRUE)
+  expect_equal(sum(exp(nd$lcorr + dens)), 1)
+  expect_output(print(ad), "adaptive grid \\(9 points\\)")
+  expect_true(cor(ad$pip, fit$pip) > 0.95)
+  gr <- fmgptvb(sim$Y, sim$response_types, X_hat = sim$grex_gwas, m = 2, n_draws = 0, pi_method = "grid")
+  expect_equal(nrow(gr$grid), 15L)
+  expect_null(gr$q_pi)
+  expect_error(fmgptvb(sim$Y, sim$response_types, X_hat = sim$grex_gwas, pi1_grid = c(0.1, 0.5)),
+               "pi_method")
+  # m chosen with mean-field fits
+  fm <- fmgptvb(sim$Y, sim$response_types, X_hat = sim$grex_gwas, n_draws = 0)
+  expect_equal(fm$m, 2L)
 })

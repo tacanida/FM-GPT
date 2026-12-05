@@ -20,6 +20,7 @@ fmgptvb(
   epsilon = 0.1,
   min_loadings = 2L,
   priors = fmgpt_priors(),
+  pi_method = c("mean_field", "adaptive", "grid"),
   pi1_grid = NULL,
   pi2_grid = NULL,
   two_pass = TRUE,
@@ -76,18 +77,21 @@ the variational means.}
 
 \item{priors}{Hyperparameters, see \code{\link[=fmgpt_priors]{fmgpt_priors()}}.}
 
-\item{pi1_grid, pi2_grid}{Grid values of \eqn{\pi^{(\beta)}_1} and
-\eqn{\pi^{(\beta)}_2}, in (0, 1]. The defaults are 5 and 3 values evenly spaced
+\item{pi_method}{How the inclusion probabilities are handled:
+\code{"mean_field"} (default), \code{"adaptive"} or \code{"grid"} (see Details).}
+
+\item{pi1_grid, pi2_grid}{For \code{pi_method = "grid"}: grid values of
+\eqn{\pi^{(\beta)}_1} and \eqn{\pi^{(\beta)}_2}, in (0, 1]. The defaults are 5 and 3 values evenly spaced
 on the logit scale (\eqn{\pi^{(\beta)}_1} from 0.018 to 0.95,
 \eqn{\pi^{(\beta)}_2} from 0.12 to 0.95). The grid is treated as evenly spaced
 on the logit scale when weighting. In simulations, a 9 by 5 and a 17 by 9
 grid gave the same calibration of the gene PIPs at several times the cost.}
 
-\item{two_pass}{If \code{TRUE} (default), the grid is fitted in two passes, as in
+\item{two_pass}{For \code{pi_method = "grid"}. If \code{TRUE} (default), the grid is fitted in two passes, as in
 varbvs: first from the spectral start, then every grid point again from
 the first-pass fit with the largest ELBO.}
 
-\item{pass1}{Grid points of the first pass: \code{"center"} (default) the middle
+\item{pass1}{For \code{pi_method = "grid"}, grid points of the first pass: \code{"center"} (default) the middle
 value of each of \code{pi1_grid} and \code{pi2_grid} (one point), \code{"subgrid"} the
 lowest, middle and highest value of each (at most 9 points), \code{"full"}
 every grid point as varbvs does. The first pass only chooses the common
@@ -98,9 +102,9 @@ than the second pass. In simulations \code{"center"} gave the same results as
 \item{n_starts}{Number of starting points. Start 1 is the spectral start (or
 the fit reached while choosing \code{m}); the others are random rotations of the
 factors of the spectral start (drawn from R's random number generator, so
-use \code{\link[=set.seed]{set.seed()}} for reproducible results). Each start is fitted over the
-whole grid, and all fits are averaged with weights proportional to
-exp(ELBO) times the grid prior. Mean-field fits from different starts can
+use \code{\link[=set.seed]{set.seed()}} for reproducible results). Each start is fitted as set by
+\code{pi_method}, and all fits are averaged with their weights (for
+\code{"mean_field"}, proportional to exp(ELBO)). Mean-field fits from different starts can
 reach different optima, which mostly moves intermediate PIPs (0.2 to 0.8);
 \code{pip_starts} shows the spread.}
 
@@ -144,8 +148,12 @@ start) and \code{starts} each start's log evidence (log of the sum over its grid
 points of exp(ELBO) times the grid prior).
 \code{m} is the number of factors and \code{m_selection} the table of values tried
 when it was chosen (\code{NULL} if \code{m} was given).
-\code{grid} is a data frame with each grid point's ELBO, log weight, weight,
-number of sweeps and convergence flag. \code{elbo_decreases} counts sweeps in
+\code{grid} is a data frame with one row per fit (one per start for
+\code{"mean_field"}, with \code{pi1}, \code{pi2} set to \code{NA}; the 9 nodes per start for
+\code{"adaptive"}; the grid points for \code{"grid"}): ELBO, log weight, weight,
+number of sweeps and convergence flag. \code{q_pi} holds the Beta parameters
+(\code{a1}, \code{b1}, \code{a2}, \code{b2}) of the mean-field \eqn{q(\pi_1)}, \eqn{q(\pi_2)} of each
+start (\code{"mean_field"} and \code{"adaptive"}), and \code{pi_method} the method. \code{elbo_decreases} counts sweeps in
 which the objective went down by more than round-off (it should be 0).
 \code{draws} holds the pseudo-draws (see Details).
 }
@@ -155,8 +163,8 @@ inference (CAVI) instead of Gibbs sampling. The loadings get the
 multiplicative gamma process prior. The gene block uses the paired
 spike-and-slab family of varbvs (Carbonetto and Stephens, 2012), extended to
 FM-GPT's gene-level and gene-by-factor indicators. The inclusion
-probabilities \eqn{\pi^{(\beta)}_1, \pi^{(\beta)}_2} are integrated over a grid,
-each grid point weighted by its ELBO and the Beta priors of \code{\link[=fmgpt_priors]{fmgpt_priors()}}.
+probabilities \eqn{\pi^{(\beta)}_1, \pi^{(\beta)}_2} get Beta variational
+posteriors under the Beta priors of \code{\link[=fmgpt_priors]{fmgpt_priors()}} (\code{pi_method}, see below).
 }
 \details{
 Continuous phenotypes are Gaussian. Binary and count phenotypes use the
@@ -183,22 +191,46 @@ at a Bayesian FDR of 10\% gave a realized FDR of 13\% (6.7\% with \code{\link[=f
 while gene PIPs and the GReX matched \code{\link[=fmgpt]{fmgpt()}}. Use \code{\link[=fmgpt]{fmgpt()}} for SNP-level
 claims.
 
+\strong{Inclusion probabilities.} With \code{pi_method = "mean_field"} (default),
+\eqn{q(\pi^{(\beta)}_1)} and \eqn{q(\pi^{(\beta)}_2)} are Beta distributions
+updated in every sweep, from the expected numbers of included genes and of
+included gene-by-factor pairs (conjugate updates; in the gene updates
+\eqn{\log\pi} becomes \eqn{E[\log\pi]}). One fit per start. Like any
+mean-field posterior of a hyperparameter, \eqn{q(\pi)} is narrower than the
+posterior, which makes the PIPs of null genes somewhat smaller than with a
+grid. \code{pi_method = "adaptive"} then refits the model at the 3 by 3
+Gauss-Hermite nodes of a normal approximation of
+\eqn{q(\mathrm{logit}\,\pi_1)\,q(\mathrm{logit}\,\pi_2)} with \eqn{\pi} fixed,
+and averages the 9 fits with weights proportional to the rule weight times
+exp(ELBO) times the prior divided by the normal density (quadrature of the
+posterior of \eqn{\pi}). \code{pi_method = "grid"} is the scheme of varbvs: the
+model is fitted at every point of a fixed grid (\code{pi1_grid}, \code{pi2_grid}; see
+\code{two_pass}, \code{pass1}) and the fits are averaged with weights proportional to
+exp(ELBO) times the prior. In simulations (140 data sets, \code{m} chosen) the
+three gave Brier scores of the gene PIPs of 0.053, 0.052 and 0.052 and
+correlations with the Gibbs PIPs of 0.983, 0.986 and 0.986; the mean-field fit
+was a median 1.4 times and the adaptive fit 1.2 times faster than the grid.
+Most of that run time is the choice of \code{m}, which is the same for all three;
+at fixed \code{m} the mean-field fit was a median 7.5 times and the adaptive fit
+2.3 times faster than the grid.
+
 \strong{Number of factors.} With \code{m = NULL}, \code{m} is chosen by comparing the
 evidence ELBO \eqn{+\, m\log 2} (the \eqn{m\log 2} is for the sign symmetry of
 the factors: the posterior has \eqn{2^m} mirror modes of which the
 variational fit finds one). A factor is effective when at least
 \code{min_loadings} of its standardized loadings reach \code{epsilon} in absolute
 value, the rule of \code{\link[=fmgpt]{fmgpt()}}. With \code{m_select = "forward"} (default), a
-one-factor model is fitted at the first-pass grid points (see \code{pass1}); at
-the one with the largest ELBO, factors are added one at a time while the
+one-factor model is fitted (mean-field \eqn{q(\pi)} for \code{pi_method} \code{"mean_field"}
+and \code{"adaptive"}; at the first-pass grid points for \code{"grid"}, see \code{pass1}); at
+the fit with the largest ELBO, factors are added one at a time while the
 evidence goes up and the new factor is effective. Each added factor is fitted
 from two starts, the current fit plus a factor started from the leading
 singular vector of the residual, and a fresh spectral start, keeping the one
 with the larger ELBO. With \code{m_select = "overfit"}, the model is
-first fitted with \code{m_max} factors at the first-pass grid points, the factors
+first fitted with \code{m_max} factors (as above), the factors
 that are not effective are dropped, and from there one factor at a time is
-removed or added while the evidence (summed over the first-pass grid points
-with the grid prior) goes up. Both gave the same accuracy in simulations;
+removed or added while the evidence (for \code{"grid"}, summed over the first-pass
+grid points with the grid prior) goes up. Both gave the same accuracy in simulations;
 \code{"overfit"} is several times slower because the unneeded factors of the
 overfitted fit shrink slowly. The table of values tried is returned as
 \code{m_selection}.

@@ -4,6 +4,8 @@
 # (a factor is effective when at least `min_loadings` of its standardized
 # loadings reach `epsilon`; the Gibbs sampler's standardized_loadings() applied
 # to the variational means) and the evidence ELBO + m_eff log 2.
+# The fits use mean-field q(pi) when `sub` is a single row of NA (pi_method
+# "mean_field" and "adaptive"), else the grid points in `sub`.
 # The m_eff log 2 term is for the sign symmetry of the m_eff effective columns:
 # flipping the signs of (lambda_.l, F_.l, beta_.l) leaves likelihood and prior
 # unchanged, so the posterior has 2^m_eff mirror modes of which the variational

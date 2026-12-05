@@ -6,8 +6,7 @@
   inference. It is a separate code path; `fmgpt()` is unchanged. The loadings
   keep the MGP prior. Gene effects use the paired spike-and-slab family of
   varbvs, extended to the gene-level and gene-by-factor indicators, and the
-  inclusion probabilities are integrated over a grid weighted by the ELBO and
-  their Beta priors. Binary and count phenotypes use the Polya-Gamma
+  inclusion probabilities get Beta variational posteriors (see `pi_method`). Binary and count phenotypes use the Polya-Gamma
   variational bound, with the negative binomial dispersion as a point
   estimate; covariates enter at factor or trait level as in `fmgpt()`. It
   supports plug-in GReX (`X_hat`) and the joint mode (`Z_ref`, `X_ref`,
@@ -22,7 +21,15 @@
 * `fmgptvb()` is about twice as fast: the main updates run in C++, and the
   first pass now starts from one grid point (`pass1 = "center"`, the new
   default; `"subgrid"` and `"full"` remain).
-* The default grid of `fmgptvb()` is now 5 by 3 values of the gene-level and
+* `fmgptvb()` has a new `pi_method`. The default `"mean_field"` gives the
+  gene-level and gene-by-factor inclusion probabilities Beta variational
+  posteriors updated in each sweep (conjugate), so one fit replaces the grid.
+  `"adaptive"` refits at a 3 by 3 Gauss-Hermite grid placed by the mean-field
+  fit, and `"grid"` is the previous varbvs-style grid. In simulations the
+  mean-field fit gave nearly the same gene PIPs as the grid (null-gene PIPs
+  slightly smaller) and was a median 7.5 times faster at fixed `m`, 1.4 times
+  with `m` chosen (the choice of `m` dominates the run time).
+* The default grid of `pi_method = "grid"` is now 5 by 3 values of the gene-level and
   gene-by-factor inclusion probabilities (was 9 by 5): in a calibration study the
   gene PIPs were calibrated as well as with the finer grids, and as well as
   those of `fmgpt()` (Bayesian FDR control included), at a fraction of the cost.

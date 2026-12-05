@@ -29,7 +29,9 @@
 #                                   q(I_j = 1) = omega_j; given I_j = 1, q(U_jl = 1) = u_jl
 #                                   and b_jl | U_jl = 1 ~ N(mb_jl, vb_jl); otherwise
 #                                   b_jl keeps its prior.
-#   pi1, pi2                        fixed (grid point)
+#   pi1, pi2                        fixed (grid point), or
+#   q_pi = (a1, b1, a2, b2)         q(pi1) = Beta(a1, b1), q(pi2) = Beta(a2, b2)
+#                                   (mean-field mode; pi1 = pi2 = NA)
 # Every update maximizes the objective (ELBO plus the log priors of the point
 # estimates a1, a2, s2 and r) in its block, so the objective cannot decrease.
 
@@ -41,8 +43,27 @@ vb_kl_gamma <- function(a, b, a0, b0) {
   (a - a0) * digamma(a) - lgamma(a) + lgamma(a0) + a0 * (log(b) - log(b0)) + a * (b0 - b) / b
 }
 
-# x * log(y) with 0 * log(anything) = 0.
+# x * log(y) with 0 * log(anything) = 0, and x * y with 0 * y = 0 (y may be -Inf).
 vb_xlogy <- function(x, y) ifelse(x == 0, 0, x * log(y))
+vb_xy <- function(x, y) ifelse(x == 0, 0, x * y)
+
+# E[log pi] and E[log(1 - pi)] of pi1 (l1, l0) and pi2 (l2, l2m): under q(pi) in
+# mean-field mode, else at the fixed values (a grid point).
+vb_pi_logs <- function(vs) {
+  b <- vs$q_pi
+  if (is.null(b)) return(vb_pi_logs_fixed(vs$pi1, vs$pi2))
+  list(l1 = digamma(b[1]) - digamma(b[1] + b[2]), l0 = digamma(b[2]) - digamma(b[1] + b[2]),
+       l2 = digamma(b[3]) - digamma(b[3] + b[4]), l2m = digamma(b[4]) - digamma(b[3] + b[4]))
+}
+vb_pi_logs_fixed <- function(pi1, pi2) {
+  list(l1 = log(pi1), l0 = log1p(-pi1), l2 = log(pi2), l2m = log1p(-pi2))
+}
+
+# KL(Beta(a, b) || Beta(a0, b0)).
+vb_kl_beta <- function(a, b, a0, b0) {
+  lbeta(a0, b0) - lbeta(a, b) + (a - a0) * digamma(a) + (b - b0) * digamma(b) +
+    (a0 - a + b0 - b) * digamma(a + b)
+}
 
 # KL(Bernoulli(a) || Bernoulli(p)).
 vb_kl_bern <- function(a, p) vb_xlogy(a, a / p) + vb_xlogy(1 - a, (1 - a) / (1 - p))
@@ -159,17 +180,20 @@ vb_theta_moments <- function(vs, vd) {
 #   log BF_jl = log(vb / s2) / 2 + mb^2 / (2 vb)
 #   logit u_jl = logit pi2 + log BF_jl
 #   logit omega_j = logit pi1 + sum_l log(1 - pi2 + pi2 BF_jl)
+# In mean-field mode log pi and log(1 - pi) are replaced by their expectations
+# under q(pi) (`logs`, see vb_pi_logs()).
 # XtEF is X'E[G] (p x m), G = F minus the factor-level covariate part. With
 # m = 1 and pi2 = 1 this is the coordinate update of varbvs (Carbonetto and
 # Stephens 2012) with sigma = 1 and sa = s2.
-vb_gene_sweep <- function(g, XtX, XtEF, pi1, pi2, order = seq_len(nrow(XtX))) {
+vb_gene_sweep <- function(g, XtX, XtEF, pi1, pi2, order = seq_len(nrow(XtX)),
+                          logs = vb_pi_logs_fixed(pi1, pi2)) {
   cdiag <- diag(XtX)
   EB <- vb_EB(g)
   XtR <- XtEF - XtX %*% EB
-  lp1 <- stats::qlogis(pi1)
-  lp2 <- stats::qlogis(pi2)
-  l1m <- log1p(-pi2)
-  lpi2 <- log(pi2)
+  lp1 <- logs$l1 - logs$l0
+  lp2 <- logs$l2 - logs$l2m
+  l1m <- logs$l2m
+  lpi2 <- logs$l2
   for (j in order) {
     r <- XtR[j, ] + cdiag[j] * EB[j, ]
     v <- 1 / (cdiag[j] + 1 / g$s2)
@@ -184,6 +208,19 @@ vb_gene_sweep <- function(g, XtX, XtEF, pi1, pi2, order = seq_len(nrow(XtX))) {
     EB[j, ] <- new
   }
   g
+}
+
+# Mean-field q(pi1), q(pi2): conjugate Beta updates from the expected numbers of
+# included genes and of included gene-factor pairs. Given I_j = 0 the U_jl keep
+# their prior, so only the pairs of included genes inform pi2.
+vb_update_q_pi <- function(vs, pr) {
+  g <- vs$gene
+  k1 <- sum(g$omega)
+  k2 <- sum(g$omega * g$u)
+  n2 <- k1 * ncol(g$u)
+  vs$q_pi <- c(pr$pi1_beta[1] + k1, pr$pi1_beta[2] + length(g$omega) - k1,
+               pr$pi2_beta[1] + k2, pr$pi2_beta[2] + n2 - k2)
+  vs
 }
 
 # s2: maximizer of the objective under its IG(s2_shape, s2_rate) prior,
@@ -387,7 +424,8 @@ vb_sweep <- function(vs, vd, pr) {
   target <- vs$EF
   if (vd$d_f > 0) target <- target - vd$C %*% vs$al_m
   vs$gene <- vb_gene_sweep(vs$gene, vb_XtX(vs, vd), crossprod(vb_X(vs, vd), target),
-                           vs$pi1, vs$pi2)
+                           vs$pi1, vs$pi2, logs = vb_pi_logs(vs))
+  if (!is.null(vs$q_pi)) vs <- vb_update_q_pi(vs, pr)
   if (isTRUE(vs$update_s2)) vs$gene <- vb_update_s2(vs$gene, pr)
   if (vd$d_f > 0) vs <- vb_update_alpha_f(vs, vd, pr)
   vs <- vb_update_theta(vs, vd, pr)
@@ -490,8 +528,15 @@ vb_elbo <- function(vs, vd, pr) {
 
   # gene block
   kl_norm <- 0.5 * (log(g$s2 / g$vb) + (g$vb + g$mb^2) / g$s2 - 1)
-  kl_gene <- sum(vb_kl_bern(g$omega, vs$pi1)) +
-    sum(g$omega * rowSums(vb_kl_bern(g$u, vs$pi2) + g$u * kl_norm))
+  L <- vb_pi_logs(vs)
+  kl_ind <- function(a, l, l0) vb_xlogy(a, a) + vb_xlogy(1 - a, 1 - a) - vb_xy(a, l) - vb_xy(1 - a, l0)
+  kl_gene <- sum(kl_ind(g$omega, L$l1, L$l0)) +
+    sum(g$omega * rowSums(kl_ind(g$u, L$l2, L$l2m) + g$u * kl_norm))
+  if (!is.null(vs$q_pi)) {
+    b <- vs$q_pi
+    kl_gene <- kl_gene + vb_kl_beta(b[1], b[2], pr$pi1_beta[1], pr$pi1_beta[2]) +
+      vb_kl_beta(b[3], b[4], pr$pi2_beta[1], pr$pi2_beta[2])
+  }
   lp_s2 <- -(pr$s2_shape + 1) * log(g$s2) - pr$s2_rate / g$s2
 
   parts <- c(lik_y = lik_y, kl_psi = -kl_psi, lp_theta = lp_th, ent_theta = ent_th,
