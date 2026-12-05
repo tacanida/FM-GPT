@@ -1,3 +1,17 @@
+# FMGPT (development version)
+
+## Variational Bayes fit (experimental, Phase 0)
+
+* New `fmgptvb()` fits the FM-GPT model by coordinate-ascent variational
+  inference. It is a separate code path; `fmgpt()` is unchanged. The loadings
+  keep the MGP prior. Gene effects use the paired spike-and-slab family of
+  varbvs, extended to the gene-level and gene-by-factor indicators, and the
+  inclusion probabilities are integrated over a grid weighted by the ELBO and
+  their Beta priors. So far it handles continuous phenotypes, plug-in GReX
+  (`X_hat`), no covariates and a fixed number of factors (`m`).
+* As with any mean-field spike-and-slab approximation, PIPs can be
+  overconfident when GReX are strongly correlated; compare with `fmgpt()`.
+
 # FMGPT 0.6.0
 
 Default fits are unchanged: with the same seed and data, `fmgpt()` gives
