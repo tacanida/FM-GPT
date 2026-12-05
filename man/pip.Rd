@@ -18,7 +18,10 @@ pooled).}
 factor \eqn{l} exists. Factor labels can change when factors are added or
 dropped, so interpret this with the trace of \code{fit$draws$m} in mind. Labels
 are not comparable across chains, so for a multi-chain fit this warns and
-pools by label; use \code{\link[=align_factors]{align_factors()}} instead.}
+pools by label; use \code{\link[=align_factors]{align_factors()}} instead.
+For a variational fit (\code{\link[=fmgptvb]{fmgptvb()}}) the exact PIPs under the variational
+posterior are returned (\code{fit$pip}, \code{fit$pip_factor}), not their
+Monte Carlo estimates from the pseudo-draws.}
 }
 \value{
 A named numeric vector (or matrix when \code{by_factor = TRUE}).

@@ -45,6 +45,7 @@
 #' @export
 convergence <- function(fit, alpha = 0.1) {
   stopifnot(inherits(fit, "fmgpt"))
+  vb_refuse(fit, "convergence()")
   ch <- chain_labels(fit)
   genes <- gene_convergence(fit, alpha, ch)
   par <- convergence_draws(fit)

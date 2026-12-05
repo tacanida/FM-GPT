@@ -634,3 +634,97 @@ test_that("n_starts pools the starts by their ELBO weights", {
   expect_equal(unname(f1$pip_starts[, 1]), unname(f1$pip))
   expect_output(print(fit), "3 starts")
 })
+
+# ---- pseudo-draws ------------------------------------------------------------------
+
+test_that("row-wise Cholesky factors reproduce the covariances of q(F)", {
+  set.seed(81)
+  m <- 3
+  n <- 7
+  pairs <- vb_pairs(m)
+  Vs <- lapply(seq_len(n), function(i) crossprod(matrix(rnorm(m * m), m)) + diag(0.1, m))
+  VFpack <- t(vapply(Vs, function(V) V[pairs], numeric(nrow(pairs))))
+  L <- vb_rowwise_chol(VFpack, m)
+  for (i in seq_len(n)) expect_equal(tcrossprod(L[i, , ]), Vs[[i]])
+})
+
+test_that("pseudo-draws follow q: moments of every block", {
+  cs <- vb_case(seed = 82, m = 2, types = c(rep("continuous", 4), "binary", "count"),
+                n_cov = 2, cov_level = "factor")
+  vs <- vb_converge(cs, 0.3, 0.5, n_sweeps = 60)
+  vd <- cs$vd
+  set.seed(1)
+  S <- 4000
+  d <- vb_draws(list(vs), 1, vd, cs$dat, S)
+  mc <- function(x, mean, var) {   # Monte Carlo agreement, 5 standard errors
+    expect_true(all(abs(x - mean) <= 5 * sqrt(var / S) + 1e-12))
+  }
+  g <- vs$gene
+  mc(colMeans(d$I_beta), g$omega, g$omega * (1 - g$omega))
+  EB <- vb_EB(g)
+  mc(apply(d$B, c(2, 3), mean), EB, vb_VarB(g))
+  mc(colMeans(inclusion_draws(list(draws = d, gene_names = NULL))), vb_gene_pip(g),
+     vb_gene_pip(g) * (1 - vb_gene_pip(g)))
+  lam <- vb_lam_idx(vs, vd)
+  vlam <- t(vapply(seq_len(vd$q), function(k) diag(vs$th_V[, , k])[lam], numeric(vs$m)))
+  mc(apply(d$Lambda, c(2, 3), mean), vb_Lambda(vs, vd), vlam)
+  mc(colMeans(d$mu), vs$th_m[, 1], vapply(seq_len(vd$q), function(k) vs$th_V[1, 1, k], 0))
+  ic <- vd$idx_cont
+  a <- vs$psi_a[ic]
+  b <- vs$psi_b[ic]
+  mc(colMeans(d$tau2[, ic]), b / (a - 1), b^2 / ((a - 1)^2 * (a - 2)))
+  expect_true(all(is.na(d$tau2[, -ic])))
+  expect_equal(unname(d$r[1, ]), unname(vs$r))
+  mc(apply(d$alpha, c(2, 3), mean), vs$al_m, matrix(diag(vs$al_V), vd$d_f, vs$m))
+  expect_true(all(d$pi1_beta == 0.3) && all(d$pi2_beta == 0.5) && all(d$m == 2L))
+  # B is exactly 0 when the gene or the pair is excluded
+  expect_true(all(d$B[, , 1][d$I_beta == 0] == 0))
+})
+
+test_that("pseudo-draws of the cis-SNP weights follow q in joint mode", {
+  cs <- vb_case(seed = 83, joint = TRUE)
+  vs <- vb_converge(cs, 0.3, 0.5, n_sweeps = 40)
+  set.seed(2)
+  S <- 4000
+  d <- vb_draws(list(vs), 1, cs$vd, cs$dat, S)
+  gr <- vs$grex
+  expect_true(all(abs(colMeans(d$I_gamma) - gr$nu) <= 5 * sqrt(gr$nu * (1 - gr$nu) / S) + 1e-12))
+  expect_true(all(abs(colMeans(d$gamma) - vb_grex_Eg(gr)) <= 5 * sqrt(vb_grex_Vg(gr) / S) + 1e-12))
+  expect_true(all(d$gamma[d$I_gamma == 0] == 0))
+})
+
+test_that("a VB fit with pseudo-draws works with the fmgpt() summaries", {
+  cs <- vb_case(seed = 84, n2 = 500)
+  sim <- cs$sim
+  set.seed(9)
+  fit <- fmgptvb(sim$Y, sim$response_types, X_hat = sim$grex_gwas, m = 2, n_draws = 500)
+  expect_s3_class(fit, c("fmgptvb", "fmgpt"), exact = TRUE)
+  expect_equal(dim(fit$draws$B), c(500L, ncol(sim$grex_gwas), 2L))
+  expect_identical(pip(fit), fit$pip)
+  expect_identical(pip(fit, by_factor = TRUE), fit$pip_factor)
+  # the mixture over grid points is sampled with the grid weights
+  expect_equal(mean(fit$draws$pi1_beta), sum(fit$grid$w * fit$grid$pi1), tolerance = 0.1)
+  ge <- gene_trait_effects(fit)
+  expect_lt(max(abs(ge$mean - fit$BLambda)), 0.05)
+  s <- summary(fit)
+  expect_true(s$variational)
+  expect_equal(s$genes$pip, unname(sort(fit$pip, decreasing = TRUE)))
+  expect_output(print(s), "variational fit")
+  expect_s3_class(credible_sets(fit), "fmgpt_credible_sets")
+  expect_type(predict(fit, newdata_X_hat = sim$grex_gwas[1:3, ])$mean, "double")
+  expect_error(convergence(fit), "does not apply to a variational")
+  expect_error(fmgpt_extend(fit, 10), "does not apply to a variational")
+  expect_error(plot_trace(fit), "does not apply to a variational")
+  expect_error(plot_running_pip(fit), "does not apply to a variational")
+  expect_output(print(fit), "FM-GPT variational fit")
+  # reproducible with set.seed; the fit itself does not depend on the draws
+  set.seed(9)
+  again <- fmgptvb(sim$Y, sim$response_types, X_hat = sim$grex_gwas, m = 2, n_draws = 500)
+  expect_identical(again$draws, fit$draws)
+  f0 <- fmgptvb(sim$Y, sim$response_types, X_hat = sim$grex_gwas, m = 2, n_draws = 0)
+  expect_identical(class(f0), "fmgptvb")
+  expect_null(f0$draws)
+  expect_identical(f0$pip, fit$pip)
+  expect_error(fmgptvb(sim$Y, sim$response_types, X_hat = sim$grex_gwas, m = 2, n_draws = -1),
+               "n_draws")
+})

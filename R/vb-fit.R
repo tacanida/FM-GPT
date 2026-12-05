@@ -52,6 +52,22 @@
 #' overfitted fit shrink slowly. The table of values tried is returned as
 #' `m_selection`.
 #'
+#' **Pseudo-draws.** With `n_draws > 0` the fit also holds `n_draws` independent
+#' draws from the variational posterior in `fit$draws`, in the format of
+#' [fmgpt()]: each draw picks a grid point with its weight and draws every block
+#' from that point's variational distribution (point estimates such as
+#' \eqn{r_k} and \eqn{s^2} enter as they are). The fit then also has class
+#' `fmgpt`, so [summary()], [gene_trait_effects()], [trait_claims()],
+#' [pleiotropy()], [credible_sets()], [coinclusion()], [covariate_trait_effects()],
+#' [align_factors()], [predict()] and the plots of [plot.fmgpt()] work on it.
+#' [pip()] returns the exact PIPs, `fit$pip`, not their Monte Carlo estimates.
+#' Within a grid point the blocks are independent under the variational
+#' posterior, so co-inclusion and credible sets do not show genes that
+#' substitute for each other the way the Gibbs draws do. [convergence()],
+#' [fmgpt_extend()], [plot_trace()] and [plot_running_pip()] are about the
+#' Markov chain and refuse a variational fit. The draws use R's random number
+#' generator; the fit itself does not.
+#'
 #' @inheritParams fmgpt
 #' @param covariates Optional \eqn{n_2 \times d} matrix of covariates,
 #'   standardized internally and never selected. They enter at the level set by
@@ -99,11 +115,13 @@
 #'   exp(ELBO) times the grid prior. Mean-field fits from different starts can
 #'   reach different optima, which mostly moves intermediate PIPs (0.2 to 0.8);
 #'   `pip_starts` shows the spread.
+#' @param n_draws Number of pseudo-draws from the variational posterior stored
+#'   in `fit$draws` (default 1000; 0 for none). See Details.
 #' @param keep_fits If `TRUE`, keep the variational state of every grid point.
 #' @param cores Number of grid points fitted at the same time (forked processes
 #'   via [parallel::mclapply()]; on Windows they run one after the other).
 #'   Results do not depend on `cores`.
-#' @return An object of class `fmgptvb`, with
+#' @return An object of class `fmgptvb` (and `fmgpt` when `n_draws > 0`), with
 #'   `pip` (gene PIPs, averaged over the grid: as in [pip()], the probability
 #'   that the gene affects at least one factor, \eqn{I^{(\beta)}_j = 1} and some
 #'   \eqn{U^{(\beta)}_{jl} = 1}), `pip_factor` (\eqn{p \times m}
@@ -124,6 +142,7 @@
 #'   `grid` is a data frame with each grid point's ELBO, log weight, weight,
 #'   number of sweeps and convergence flag. `elbo_decreases` counts sweeps in
 #'   which the objective went down by more than round-off (it should be 0).
+#'   `draws` holds the pseudo-draws (see Details).
 #' @references Durante D, Rigon T (2019). Conditionally conjugate mean-field
 #'   variational Bayes for logistic models. Statistical Science 34(3), 472-485.
 #'
@@ -150,7 +169,7 @@ fmgptvb <- function(Y, response_types, X_hat = NULL,
                     priors = fmgpt_priors(),
                     pi1_grid = NULL, pi2_grid = NULL, two_pass = TRUE,
                     pass1 = c("center", "subgrid", "full"), n_starts = 1L,
-                    tol = 1e-4, tol_elbo = 1e-7, max_iter = 2000L,
+                    tol = 1e-4, tol_elbo = 1e-7, max_iter = 2000L, n_draws = 1000L,
                     keep_fits = FALSE, cores = 1L, verbose = FALSE) {
   call <- match.call()
   if (!inherits(priors, "fmgpt_priors")) stop("`priors` must come from fmgpt_priors().", call. = FALSE)
@@ -175,6 +194,10 @@ fmgptvb <- function(Y, response_types, X_hat = NULL,
   pi1_grid <- vb_check_grid(pi1_grid %||% stats::plogis(seq(-4, 3, length.out = 5)), "pi1_grid")
   pi2_grid <- vb_check_grid(pi2_grid %||% stats::plogis(seq(-2, 3, length.out = 3)), "pi2_grid")
   n_starts <- check_count(n_starts, "n_starts")
+  if (!is.numeric(n_draws) || length(n_draws) != 1L || is.na(n_draws) || n_draws < 0 ||
+      n_draws != round(n_draws)) {
+    stop("`n_draws` must be a non-negative integer.", call. = FALSE)
+  }
   ctrl <- list(tol = tol, tol_elbo = tol_elbo, max_iter = check_count(max_iter, "max_iter"))
   cores <- check_count(cores, "cores")
 
@@ -243,6 +266,7 @@ fmgptvb <- function(Y, response_types, X_hat = NULL,
                                    tol = tol,
                                    covariate_level = if (dat$has_cov) covariate_level,
                                    tol_elbo = tol_elbo, max_iter = ctrl$max_iter,
+                                   n_draws = n_draws,
                                    runtime = proc.time()[["elapsed"]] - t0))
   fit$m <- m
   fit$m_selection <- m_selection
@@ -260,6 +284,11 @@ fmgptvb <- function(Y, response_types, X_hat = NULL,
   fit$pip_starts <- matrix(fit$pip_starts, ncol = n_starts,
                            dimnames = list(names(fit$pip), paste0("start", seq_len(n_starts))))
   fit$elbo_decreases <- fit$elbo_decreases + decreases0
+  if (n_draws > 0) {
+    fit$draws <- vb_draws(fits, grid$w, vd, dat, n_draws)
+    fit$scaling <- data_scaling(dat)
+    class(fit) <- c("fmgptvb", "fmgpt")
+  }
   if (isTRUE(keep_fits)) fit$fits <- fits
   if (!all(grid$converged)) {
     warning(sum(!grid$converged), " grid point(s) did not converge in ", ctrl$max_iter,
@@ -511,6 +540,10 @@ vb_finish <- function(fits, grid, dat, vd, call, settings) {
     gene_names = gnames, phenotype_names = pnames,
     grex_cor = grex_correlation(if (is.null(gr)) dat$X_hat else gr$X_hat, gnames)
   ), class = "fmgptvb")
+  out$covariate_level <- if (dat$has_cov) dat$cov_level else NA_character_
+  if (dat$has_cov) {
+    out$covariate_names <- dat$cov_names %||% paste0("cov", seq_len(dat$d))
+  }
   if (!is.null(gr)) {
     out$gamma <- gr$gamma
     out$pip_snp <- gr$pip_snp

@@ -17,6 +17,9 @@
 #'   dropped, so interpret this with the trace of `fit$draws$m` in mind. Labels
 #'   are not comparable across chains, so for a multi-chain fit this warns and
 #'   pools by label; use [align_factors()] instead.
+#'   For a variational fit ([fmgptvb()]) the exact PIPs under the variational
+#'   posterior are returned (`fit$pip`, `fit$pip_factor`), not their
+#'   Monte Carlo estimates from the pseudo-draws.
 #' @return A named numeric vector (or matrix when `by_factor = TRUE`).
 #' @export
 pip <- function(fit, by_factor = FALSE) {
@@ -24,6 +27,7 @@ pip <- function(fit, by_factor = FALSE) {
     return(unlist(lapply(fit, pip, by_factor = FALSE)))
   }
   stopifnot(inherits(fit, "fmgpt"))
+  if (inherits(fit, "fmgptvb")) return(if (by_factor) fit$pip_factor else fit$pip)  # exact under q
   if (by_factor) {
     B <- fit$draws$B
     nz <- !is.na(B) & B != 0
@@ -256,6 +260,7 @@ summary.fmgpt <- function(object, alpha = 0.1, coverage = 0.95, min_purity = 0.5
               max_lfsr = max_lfsr,
               m = table(object$draws$m), factor_variance = factor_variance(object),
               mode = object$mode, runtime = object$settings$runtime,
+              variational = inherits(object, "fmgptvb"),
               loading_prior = object$settings$loading_prior %||% "mgp", spike_slab = ss)
   if (object$mode == "joint") out$pip_snp <- object$pip_snp
   if (!is.null(object$ppc) && nrow(object$ppc$cond_stats)) {
@@ -269,7 +274,7 @@ summary.fmgpt <- function(object, alpha = 0.1, coverage = 0.95, min_purity = 0.5
 #' @export
 print.summary.fmgpt <- function(x, ...) {
   cat("FM-GPT summary (", x$mode, " mode", if (isTRUE(x$n_chains > 1)) sprintf(", %d chains", x$n_chains),
-      ")\n", sep = "")
+      if (isTRUE(x$variational)) ", variational fit: effects from pseudo-draws of q", ")\n", sep = "")
   cat("Posterior of the truncation level m:\n")
   print(x$m)
   if (!is.null(x$spike_slab)) {

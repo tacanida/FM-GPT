@@ -32,6 +32,12 @@
 * In joint mode the SNP PIPs of `fmgptvb()` are overconfident under LD (SNP-level
   Bayesian FDR 10% gave 13% false discoveries in simulations); the help page and
   `print()` say so. Gene PIPs are not affected.
+* `fmgptvb()` stores `n_draws` (default 1000) pseudo-draws from the variational
+  posterior in `fit$draws`, in the format of `fmgpt()`, and the fit then also has
+  class `fmgpt`: `summary()`, `gene_trait_effects()`, `trait_claims()`,
+  `credible_sets()`, `predict()` and the plots work on it, while `pip()` returns
+  the exact variational PIPs. `convergence()`, `fmgpt_extend()`, `plot_trace()`
+  and `plot_running_pip()` refuse a variational fit.
 * As with any mean-field spike-and-slab approximation, PIPs can be
   overconfident when GReX are strongly correlated; compare with `fmgpt()`.
 

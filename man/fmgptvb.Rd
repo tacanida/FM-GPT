@@ -28,6 +28,7 @@ fmgptvb(
   tol = 1e-04,
   tol_elbo = 1e-07,
   max_iter = 2000L,
+  n_draws = 1000L,
   keep_fits = FALSE,
   cores = 1L,
   verbose = FALSE
@@ -113,6 +114,9 @@ the factor model to rotations, with no effect on the ELBO or on
 
 \item{max_iter}{Maximum number of CAVI sweeps per grid point and pass.}
 
+\item{n_draws}{Number of pseudo-draws from the variational posterior stored
+in \code{fit$draws} (default 1000; 0 for none). See Details.}
+
 \item{keep_fits}{If \code{TRUE}, keep the variational state of every grid point.}
 
 \item{cores}{Number of grid points fitted at the same time (forked processes
@@ -122,7 +126,7 @@ Results do not depend on \code{cores}.}
 \item{verbose}{Print progress (every 10 percent) if \code{TRUE}.}
 }
 \value{
-An object of class \code{fmgptvb}, with
+An object of class \code{fmgptvb} (and \code{fmgpt} when \code{n_draws > 0}), with
 \code{pip} (gene PIPs, averaged over the grid: as in \code{\link[=pip]{pip()}}, the probability
 that the gene affects at least one factor, \eqn{I^{(\beta)}_j = 1} and some
 \eqn{U^{(\beta)}_{jl} = 1}), \code{pip_factor} (\eqn{p \times m}
@@ -143,6 +147,7 @@ when it was chosen (\code{NULL} if \code{m} was given).
 \code{grid} is a data frame with each grid point's ELBO, log weight, weight,
 number of sweeps and convergence flag. \code{elbo_decreases} counts sweeps in
 which the objective went down by more than round-off (it should be 0).
+\code{draws} holds the pseudo-draws (see Details).
 }
 \description{
 Fits the FM-GPT model of \code{\link[=fmgpt]{fmgpt()}} by coordinate-ascent variational
@@ -197,6 +202,22 @@ with the grid prior) goes up. Both gave the same accuracy in simulations;
 \code{"overfit"} is several times slower because the unneeded factors of the
 overfitted fit shrink slowly. The table of values tried is returned as
 \code{m_selection}.
+
+\strong{Pseudo-draws.} With \code{n_draws > 0} the fit also holds \code{n_draws} independent
+draws from the variational posterior in \code{fit$draws}, in the format of
+\code{\link[=fmgpt]{fmgpt()}}: each draw picks a grid point with its weight and draws every block
+from that point's variational distribution (point estimates such as
+\eqn{r_k} and \eqn{s^2} enter as they are). The fit then also has class
+\code{fmgpt}, so \code{\link[=summary]{summary()}}, \code{\link[=gene_trait_effects]{gene_trait_effects()}}, \code{\link[=trait_claims]{trait_claims()}},
+\code{\link[=pleiotropy]{pleiotropy()}}, \code{\link[=credible_sets]{credible_sets()}}, \code{\link[=coinclusion]{coinclusion()}}, \code{\link[=covariate_trait_effects]{covariate_trait_effects()}},
+\code{\link[=align_factors]{align_factors()}}, \code{\link[=predict]{predict()}} and the plots of \code{\link[=plot.fmgpt]{plot.fmgpt()}} work on it.
+\code{\link[=pip]{pip()}} returns the exact PIPs, \code{fit$pip}, not their Monte Carlo estimates.
+Within a grid point the blocks are independent under the variational
+posterior, so co-inclusion and credible sets do not show genes that
+substitute for each other the way the Gibbs draws do. \code{\link[=convergence]{convergence()}},
+\code{\link[=fmgpt_extend]{fmgpt_extend()}}, \code{\link[=plot_trace]{plot_trace()}} and \code{\link[=plot_running_pip]{plot_running_pip()}} are about the
+Markov chain and refuse a variational fit. The draws use R's random number
+generator; the fit itself does not.
 }
 \examples{
 set.seed(1)

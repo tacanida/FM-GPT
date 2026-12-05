@@ -445,6 +445,7 @@ plot_trace <- function(fit, which = c("m", "s2", "pi1_beta", "tau2", "mu", "r", 
                                       "running_pip"),
                        traits = NULL, effects = 2, alpha = 0.1, layout = TRUE) {
   stopifnot(inherits(fit, "fmgpt"))
+  vb_refuse(fit, "plot_trace()")
   allowed <- c("m", "s2", "pi1_beta", "pi2_beta", "a1", "a2", "tau2", "mu", "r", "effects",
                "running_pip", "rho", "n_loadings", "rho_mu", "n_active")
   if (any(c("rho", "n_loadings") %in% which) && !is_spike_slab_fit(fit)) {
@@ -575,6 +576,7 @@ plot_trace <- function(fit, which = c("m", "s2", "pi1_beta", "tau2", "mu", "r", 
 #' @export
 plot_running_pip <- function(fit, genes = NULL, alpha = 0.1, main = "Running gene PIP") {
   stopifnot(inherits(fit, "fmgpt"))
+  vb_refuse(fit, "plot_running_pip()")
   nz <- inclusion_draws(fit)
   ch <- chain_of(fit)
   nc <- max(ch)
