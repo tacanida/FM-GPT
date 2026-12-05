@@ -25,6 +25,12 @@
 #' \eqn{\pi^{(\gamma)}_j} gets a Beta variational posterior, and \eqn{\sigma^2_j}
 #' and \eqn{\upsilon^2_j} are point estimates. The GWAS GReX are
 #' \eqn{Z^G\Gamma}, not standardized, as in [fmgpt()].
+#' **SNP PIPs (`pip_snp`) are overconfident:** with linkage disequilibrium among
+#' a gene's cis-SNPs the mean-field fit tends to put the inclusion on one of the
+#' correlated SNPs. In simulations with sparse cis-SNP weights, selecting SNPs
+#' at a Bayesian FDR of 10% gave a realized FDR of 13% (6.7% with [fmgpt()]),
+#' while gene PIPs and the GReX matched [fmgpt()]. Use [fmgpt()] for SNP-level
+#' claims.
 #'
 #' **Number of factors.** With `m = NULL`, `m` is chosen by comparing the
 #' evidence ELBO \eqn{+\, m\log 2} (the \eqn{m\log 2} is for the sign symmetry of
@@ -62,9 +68,11 @@
 #'   standardized loadings reach `epsilon` in absolute value. It is applied to
 #'   the variational means.
 #' @param pi1_grid,pi2_grid Grid values of \eqn{\pi^{(\beta)}_1} and
-#'   \eqn{\pi^{(\beta)}_2}, in (0, 1]. The defaults are 9 and 5 values evenly spaced
-#'   on the logit scale. The grid is treated as evenly spaced on the logit
-#'   scale when weighting.
+#'   \eqn{\pi^{(\beta)}_2}, in (0, 1]. The defaults are 5 and 3 values evenly spaced
+#'   on the logit scale (\eqn{\pi^{(\beta)}_1} from 0.018 to 0.95,
+#'   \eqn{\pi^{(\beta)}_2} from 0.12 to 0.95). The grid is treated as evenly spaced
+#'   on the logit scale when weighting. In simulations, a 9 by 5 and a 17 by 9
+#'   grid gave the same calibration of the gene PIPs at several times the cost.
 #' @param two_pass If `TRUE` (default), the grid is fitted in two passes, as in
 #'   varbvs: first from the spectral start, then every grid point again from
 #'   the first-pass fit with the largest ELBO.
@@ -83,6 +91,14 @@
 #'   the factor model to rotations, with no effect on the ELBO or on
 #'   \eqn{E[B\Lambda^\top]}.
 #' @param max_iter Maximum number of CAVI sweeps per grid point and pass.
+#' @param n_starts Number of starting points. Start 1 is the spectral start (or
+#'   the fit reached while choosing `m`); the others are random rotations of the
+#'   factors of the spectral start (drawn from R's random number generator, so
+#'   use [set.seed()] for reproducible results). Each start is fitted over the
+#'   whole grid, and all fits are averaged with weights proportional to
+#'   exp(ELBO) times the grid prior. Mean-field fits from different starts can
+#'   reach different optima, which mostly moves intermediate PIPs (0.2 to 0.8);
+#'   `pip_starts` shows the spread.
 #' @param keep_fits If `TRUE`, keep the variational state of every grid point.
 #' @param cores Number of grid points fitted at the same time (forked processes
 #'   via [parallel::mclapply()]; on Windows they run one after the other).
@@ -100,6 +116,9 @@
 #'   column order of `Z_ref`), `pip_snp` (cis-SNP inclusion probabilities),
 #'   `X_hat` (GWAS GReX at the averaged weights) and `sigma2` (expression
 #'   residual variances).
+#'   `pip_starts` holds the gene PIPs of each start (grid-averaged within the
+#'   start) and `starts` each start's log evidence (log of the sum over its grid
+#'   points of exp(ELBO) times the grid prior).
 #'   `m` is the number of factors and `m_selection` the table of values tried
 #'   when it was chosen (`NULL` if `m` was given).
 #'   `grid` is a data frame with each grid point's ELBO, log weight, weight,
@@ -130,7 +149,7 @@ fmgptvb <- function(Y, response_types, X_hat = NULL,
                     m = NULL, m_select = c("forward", "overfit"), m_max = NULL, epsilon = 0.1, min_loadings = 2L,
                     priors = fmgpt_priors(),
                     pi1_grid = NULL, pi2_grid = NULL, two_pass = TRUE,
-                    pass1 = c("center", "subgrid", "full"),
+                    pass1 = c("center", "subgrid", "full"), n_starts = 1L,
                     tol = 1e-4, tol_elbo = 1e-7, max_iter = 2000L,
                     keep_fits = FALSE, cores = 1L, verbose = FALSE) {
   call <- match.call()
@@ -153,8 +172,9 @@ fmgptvb <- function(Y, response_types, X_hat = NULL,
     m <- check_count(m, "m")
     if (m > q) stop("`m` must be at most the number of phenotypes.", call. = FALSE)
   }
-  pi1_grid <- vb_check_grid(pi1_grid %||% stats::plogis(seq(-4, 3, length.out = 9)), "pi1_grid")
-  pi2_grid <- vb_check_grid(pi2_grid %||% stats::plogis(seq(-2, 3, length.out = 5)), "pi2_grid")
+  pi1_grid <- vb_check_grid(pi1_grid %||% stats::plogis(seq(-4, 3, length.out = 5)), "pi1_grid")
+  pi2_grid <- vb_check_grid(pi2_grid %||% stats::plogis(seq(-2, 3, length.out = 3)), "pi2_grid")
+  n_starts <- check_count(n_starts, "n_starts")
   ctrl <- list(tol = tol, tol_elbo = tol_elbo, max_iter = check_count(max_iter, "max_iter"))
   cores <- check_count(cores, "cores")
 
@@ -175,24 +195,36 @@ fmgptvb <- function(Y, response_types, X_hat = NULL,
     decreases0 <- sel$decreases
   }
   vd$pairs <- vb_pairs(m)
-  start <- if (choose_m && two_pass) sel$best else vb_init(vd, dat, priors, m)
-  run_pass <- function(from, pass, idx = seq_len(G)) {
+  run_pass <- function(from, pass, idx = seq_len(G), label = "") {
     vb_lapply(idx, cores, function(i) {
       f <- vb_fit_one(vb_set_pi(from, grid$pi1[i], grid$pi2[i]), vd, priors, ctrl)
-      if (verbose) message(sprintf("pass %d, grid point %d/%d: ELBO %.3f (%d sweeps)", pass, i, G,
-                                   f$elbo, f$iter))
+      if (verbose) message(sprintf("%spass %d, grid point %d/%d: ELBO %.3f (%d sweeps)", label,
+                                   pass, i, G, f$elbo, f$iter))
       f
     })
   }
-  if (choose_m && two_pass) {
-    fits <- run_pass(start, 2L)
-  } else if (two_pass && G > 1L) {
-    fits1 <- run_pass(start, 1L, idx1)
-    best <- fits1[[which.max(vapply(fits1, `[[`, 0, "elbo"))]]
-    fits <- run_pass(best, 2L)
-  } else {
-    fits <- run_pass(start, 1L)
+  # all grid points from one start; `warm` is a fit that already serves as the
+  # pass-2 start (the fit reached while choosing m)
+  fit_start <- function(start, warm, label) {
+    if (warm && two_pass) return(run_pass(start, 2L, label = label))
+    if (two_pass && G > 1L) {
+      fits1 <- run_pass(start, 1L, idx1, label)
+      return(run_pass(fits1[[which.max(vapply(fits1, `[[`, 0, "elbo"))]], 2L, label = label))
+    }
+    run_pass(start, 1L, label = label)
   }
+  spectral <- vb_init(vd, dat, priors, m)
+  fits <- list()
+  for (s in seq_len(n_starts)) {
+    label <- if (n_starts > 1L) sprintf("start %d, ", s) else ""
+    fits[[s]] <- if (s == 1L) {
+      if (choose_m && two_pass) fit_start(sel$best, TRUE, label) else fit_start(spectral, FALSE, label)
+    } else {
+      fit_start(vb_rotate_start(spectral, vd, vb_random_rotation(m)), FALSE, label)
+    }
+  }
+  grid <- do.call(rbind, lapply(seq_len(n_starts), function(s) cbind(start = s, grid)))
+  fits <- unlist(fits, recursive = FALSE)
   grid$elbo <- vapply(fits, `[[`, 0, "elbo")
   grid$logw <- grid$elbo + vb_log_grid_prior(grid$pi1, priors$pi1_beta) +
     vb_log_grid_prior(grid$pi2, priors$pi2_beta)
@@ -200,18 +232,33 @@ fmgptvb <- function(Y, response_types, X_hat = NULL,
   grid$w <- grid$w / sum(grid$w)
   grid$iter <- vapply(fits, `[[`, 0L, "iter")
   grid$converged <- vapply(fits, `[[`, TRUE, "converged")
+  if (n_starts == 1L) grid$start <- NULL
 
   fit <- vb_finish(fits, grid, dat, vd, call,
                    settings = list(m = m, m_select = if (choose_m) m_select,
                                    m_max = if (choose_m) m_max,
                                    epsilon = if (choose_m) epsilon,
-                                   min_loadings = if (choose_m) min_loadings, priors = priors, two_pass = two_pass, pass1 = pass1,
+                                   min_loadings = if (choose_m) min_loadings, priors = priors,
+                                   two_pass = two_pass, pass1 = pass1, n_starts = n_starts,
                                    tol = tol,
                                    covariate_level = if (dat$has_cov) covariate_level,
                                    tol_elbo = tol_elbo, max_iter = ctrl$max_iter,
                                    runtime = proc.time()[["elapsed"]] - t0))
   fit$m <- m
   fit$m_selection <- m_selection
+  st <- if (is.null(grid$start)) rep(1L, nrow(grid)) else grid$start
+  fit$starts <- data.frame(start = seq_len(n_starts),
+                           log_evidence = vapply(seq_len(n_starts), function(s) {
+                             lw <- grid$logw[st == s]
+                             max(lw) + log(sum(exp(lw - max(lw))))
+                           }, 0))
+  fit$pip_starts <- sapply(seq_len(n_starts), function(s) {
+    k <- which(st == s)
+    w <- grid$w[k] / sum(grid$w[k])
+    pmin(Reduce(`+`, Map(function(f, wi) wi * vb_gene_pip(f$gene), fits[k], w)), 1)
+  })
+  fit$pip_starts <- matrix(fit$pip_starts, ncol = n_starts,
+                           dimnames = list(names(fit$pip), paste0("start", seq_len(n_starts))))
   fit$elbo_decreases <- fit$elbo_decreases + decreases0
   if (isTRUE(keep_fits)) fit$fits <- fits
   if (!all(grid$converged)) {
@@ -368,6 +415,19 @@ vb_init <- function(vd, dat, pr, m) {
   vs
 }
 
+# Random rotation (Haar on the orthogonal group) and a start whose factors and
+# loadings are rotated by it: F Q and Lambda Q give the same E[theta].
+vb_random_rotation <- function(m) {
+  qrz <- qr(matrix(stats::rnorm(m * m), m))
+  qr.Q(qrz) %*% diag(sign(diag(qr.R(qrz))), m)
+}
+vb_rotate_start <- function(vs, vd, Q) {
+  lam <- vb_lam_idx(vs, vd)
+  vs$EF <- vs$EF %*% Q
+  vs$th_m[, lam] <- vs$th_m[, lam, drop = FALSE] %*% Q
+  vs
+}
+
 vb_set_pi <- function(vs, pi1, pi2) {
   vs$pi1 <- pi1
   vs$pi2 <- pi2
@@ -423,8 +483,9 @@ vb_finish <- function(fits, grid, dat, vd, call, settings) {
   pnames <- dat$phen_names %||% paste0("y", seq_len(dat$q))
   w <- grid$w
   avg <- function(f) Reduce(`+`, Map(function(x, wi) wi * f(x), fits, w))
-  pip <- avg(function(x) vb_gene_pip(x$gene))
-  pip_factor <- avg(function(x) vb_alpha(x$gene))
+  unit <- function(x) pmin(pmax(x, 0), 1)   # grid averages can leave [0, 1] by round-off
+  pip <- unit(avg(function(x) vb_gene_pip(x$gene)))
+  pip_factor <- unit(avg(function(x) vb_alpha(x$gene)))
   BLambda <- avg(function(x) vb_EB(x$gene) %*% t(vb_Lambda(x, vd)))
   best <- fits[[which.max(w)]]
   names(pip) <- gnames
@@ -479,6 +540,14 @@ print.fmgptvb <- function(x, digits = 3, ...) {
   top <- x$grid[which.max(x$grid$w), ]
   cat(sprintf("  largest grid weight %.2f at pi1 = %.3f, pi2 = %.3f\n", top$w, top$pi1, top$pi2))
   if (x$elbo_decreases > 0) cat("  WARNING: the ELBO decreased in", x$elbo_decreases, "sweeps\n")
+  if (identical(x$mode, "joint")) {
+    cat("  Note: SNP PIPs (pip_snp) of the variational fit are overconfident under LD;\n",
+        "       use fmgpt() for SNP-level claims.\n", sep = "")
+  }
+  if (ncol(x$pip_starts %||% matrix(0, 0, 1)) > 1L) {
+    cat(sprintf("  %d starts; largest spread of a gene PIP across starts: %.2f\n", ncol(x$pip_starts),
+                max(apply(x$pip_starts, 1, function(v) diff(range(v))))))
+  }
   cat("Gene PIPs:\n")
   print(round(x$pip, digits))
   invisible(x)

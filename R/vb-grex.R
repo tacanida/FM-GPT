@@ -176,7 +176,7 @@ vb_grex_elbo <- function(vs, vd, pr) {
 vb_grex_out <- function(fits, w, best, vd, gnames) {
   gx <- vd$gx
   Eg <- Reduce(`+`, Map(function(f, wi) wi * vb_grex_Eg(f$grex), fits, w))
-  nu <- Reduce(`+`, Map(function(f, wi) wi * f$grex$nu, fits, w))
+  nu <- pmin(pmax(Reduce(`+`, Map(function(f, wi) wi * f$grex$nu, fits, w)), 0), 1)
   gamma <- pip <- numeric(gx$G)
   gamma[gx$snp_order] <- Eg
   pip[gx$snp_order] <- nu

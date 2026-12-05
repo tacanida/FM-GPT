@@ -595,3 +595,42 @@ test_that("the r and ridge updates find the maximum that optimize() finds", {
     expect_gt(g(s_hat), g(s_hat + 1e-3))
   }
 })
+
+# ---- several starts ----------------------------------------------------------------
+
+test_that("a rotated start leaves E[theta] unchanged", {
+  cs <- vb_case(seed = 71, m = 3)
+  vs <- vb_converge(cs, 0.3, 0.5, n_sweeps = 5)
+  set.seed(1)
+  Q <- vb_random_rotation(3)
+  expect_equal(crossprod(Q), diag(3))
+  vr <- vb_rotate_start(vs, cs$vd, Q)
+  expect_equal(vb_theta_moments(vr, cs$vd)$Eth, vb_theta_moments(vs, cs$vd)$Eth)
+})
+
+test_that("n_starts pools the starts by their ELBO weights", {
+  cs <- vb_case(seed = 72, n2 = 400)
+  sim <- cs$sim
+  run <- function() {
+    set.seed(5)
+    fmgptvb(sim$Y, sim$response_types, X_hat = sim$grex_gwas, m = 2, n_starts = 3)
+  }
+  fit <- run()
+  G <- 15L   # default grid, 5 x 3
+  expect_equal(nrow(fit$grid), 3L * G)
+  expect_equal(sort(unique(fit$grid$start)), 1:3)
+  expect_equal(sum(fit$grid$w), 1)
+  expect_equal(dim(fit$pip_starts), c(ncol(sim$grex_gwas), 3L))
+  ws <- tapply(fit$grid$w, fit$grid$start, sum)
+  expect_equal(unname(fit$pip), unname(drop(fit$pip_starts %*% ws)), tolerance = 1e-12)
+  lw <- tapply(fit$grid$logw, fit$grid$start, function(x) max(x) + log(sum(exp(x - max(x)))))
+  expect_equal(fit$starts$log_evidence, unname(as.vector(lw)))
+  expect_equal(fit$elbo_decreases, 0L)
+  expect_identical(run()$pip, fit$pip)
+  # one start: same as before, no start column
+  f1 <- fmgptvb(sim$Y, sim$response_types, X_hat = sim$grex_gwas, m = 2)
+  expect_equal(nrow(f1$grid), G)
+  expect_null(f1$grid$start)
+  expect_equal(unname(f1$pip_starts[, 1]), unname(f1$pip))
+  expect_output(print(fit), "3 starts")
+})

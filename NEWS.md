@@ -22,6 +22,16 @@
 * `fmgptvb()` is about twice as fast: the main updates run in C++, and the
   first pass now starts from one grid point (`pass1 = "center"`, the new
   default; `"subgrid"` and `"full"` remain).
+* The default grid of `fmgptvb()` is now 5 by 3 values of the gene-level and
+  gene-by-factor inclusion probabilities (was 9 by 5): in a calibration study the
+  gene PIPs were calibrated as well as with the finer grids, and as well as
+  those of `fmgpt()` (Bayesian FDR control included), at a fraction of the cost.
+* New `n_starts` in `fmgptvb()`: fits from randomly rotated starts, averaged by
+  their ELBO weights; `pip_starts` shows how much intermediate PIPs depend on
+  the start.
+* In joint mode the SNP PIPs of `fmgptvb()` are overconfident under LD (SNP-level
+  Bayesian FDR 10% gave 13% false discoveries in simulations); the help page and
+  `print()` say so. Gene PIPs are not affected.
 * As with any mean-field spike-and-slab approximation, PIPs can be
   overconfident when GReX are strongly correlated; compare with `fmgpt()`.
 

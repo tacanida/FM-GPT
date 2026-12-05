@@ -24,6 +24,7 @@ fmgptvb(
   pi2_grid = NULL,
   two_pass = TRUE,
   pass1 = c("center", "subgrid", "full"),
+  n_starts = 1L,
   tol = 1e-04,
   tol_elbo = 1e-07,
   max_iter = 2000L,
@@ -75,9 +76,11 @@ the variational means.}
 \item{priors}{Hyperparameters, see \code{\link[=fmgpt_priors]{fmgpt_priors()}}.}
 
 \item{pi1_grid, pi2_grid}{Grid values of \eqn{\pi^{(\beta)}_1} and
-\eqn{\pi^{(\beta)}_2}, in (0, 1]. The defaults are 9 and 5 values evenly spaced
-on the logit scale. The grid is treated as evenly spaced on the logit
-scale when weighting.}
+\eqn{\pi^{(\beta)}_2}, in (0, 1]. The defaults are 5 and 3 values evenly spaced
+on the logit scale (\eqn{\pi^{(\beta)}_1} from 0.018 to 0.95,
+\eqn{\pi^{(\beta)}_2} from 0.12 to 0.95). The grid is treated as evenly spaced
+on the logit scale when weighting. In simulations, a 9 by 5 and a 17 by 9
+grid gave the same calibration of the gene PIPs at several times the cost.}
 
 \item{two_pass}{If \code{TRUE} (default), the grid is fitted in two passes, as in
 varbvs: first from the spectral start, then every grid point again from
@@ -90,6 +93,15 @@ every grid point as varbvs does. The first pass only chooses the common
 start of the second, and from the spectral start it needs many more sweeps
 than the second pass. In simulations \code{"center"} gave the same results as
 \code{"subgrid"} (gene PIPs within 0.012) in half the time.}
+
+\item{n_starts}{Number of starting points. Start 1 is the spectral start (or
+the fit reached while choosing \code{m}); the others are random rotations of the
+factors of the spectral start (drawn from R's random number generator, so
+use \code{\link[=set.seed]{set.seed()}} for reproducible results). Each start is fitted over the
+whole grid, and all fits are averaged with weights proportional to
+exp(ELBO) times the grid prior. Mean-field fits from different starts can
+reach different optima, which mostly moves intermediate PIPs (0.2 to 0.8);
+\code{pip_starts} shows the spread.}
 
 \item{tol, tol_elbo}{Convergence: between two sweeps, the largest change of
 any gene PIP and of any element of \eqn{E[B\Lambda^\top]} is below \code{tol}
@@ -123,6 +135,9 @@ In joint mode also \code{gamma} (cis-SNP weights, grid-averaged, in the
 column order of \code{Z_ref}), \code{pip_snp} (cis-SNP inclusion probabilities),
 \code{X_hat} (GWAS GReX at the averaged weights) and \code{sigma2} (expression
 residual variances).
+\code{pip_starts} holds the gene PIPs of each start (grid-averaged within the
+start) and \code{starts} each start's log evidence (log of the sum over its grid
+points of exp(ELBO) times the grid prior).
 \code{m} is the number of factors and \code{m_selection} the table of values tried
 when it was chosen (\code{NULL} if \code{m} was given).
 \code{grid} is a data frame with each grid point's ELBO, log weight, weight,
@@ -156,6 +171,12 @@ informed by the reference panel and by the GWAS factor model;
 \eqn{\pi^{(\gamma)}_j} gets a Beta variational posterior, and \eqn{\sigma^2_j}
 and \eqn{\upsilon^2_j} are point estimates. The GWAS GReX are
 \eqn{Z^G\Gamma}, not standardized, as in \code{\link[=fmgpt]{fmgpt()}}.
+\strong{SNP PIPs (\code{pip_snp}) are overconfident:} with linkage disequilibrium among
+a gene's cis-SNPs the mean-field fit tends to put the inclusion on one of the
+correlated SNPs. In simulations with sparse cis-SNP weights, selecting SNPs
+at a Bayesian FDR of 10\% gave a realized FDR of 13\% (6.7\% with \code{\link[=fmgpt]{fmgpt()}}),
+while gene PIPs and the GReX matched \code{\link[=fmgpt]{fmgpt()}}. Use \code{\link[=fmgpt]{fmgpt()}} for SNP-level
+claims.
 
 \strong{Number of factors.} With \code{m = NULL}, \code{m} is chosen by comparing the
 evidence ELBO \eqn{+\, m\log 2} (the \eqn{m\log 2} is for the sign symmetry of
