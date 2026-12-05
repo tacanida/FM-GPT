@@ -9,9 +9,11 @@
   inclusion probabilities are integrated over a grid weighted by the ELBO and
   their Beta priors. Binary and count phenotypes use the Polya-Gamma
   variational bound, with the negative binomial dispersion as a point
-  estimate; covariates enter at factor or trait level as in `fmgpt()`. So far
-  it needs plug-in GReX (`X_hat`) and does not support
-  `count_overdispersion`. Grid points can be fitted in parallel (`cores`).
+  estimate; covariates enter at factor or trait level as in `fmgpt()`. It
+  supports plug-in GReX (`X_hat`) and the joint mode (`Z_ref`, `X_ref`,
+  `Z_gwas`, `snp_gene`), in which the cis-SNP weights get the paired
+  spike-and-slab family and are informed by both the reference panel and the
+  phenotypes; it does not support `count_overdispersion`. Grid points can be fitted in parallel (`cores`).
 * With `m = NULL` (the default) `fmgptvb()` chooses the number of factors: it
   starts from `m_max` factors, drops those failing the standardized-loading
   rule of `fmgpt()` (`epsilon`, `min_loadings`), then removes or adds one factor

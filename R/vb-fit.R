@@ -14,10 +14,17 @@
 #' dispersion \eqn{r_k} is a point estimate (the maximizer of the bound under
 #' its gamma prior).
 #'
-#' **Still experimental.** Plug-in GReX (`X_hat`) only, and no
-#' `count_overdispersion`. Variational posteriors of spike-and-slab models are overconfident when
+#' **Still experimental.** No `count_overdispersion`. Variational posteriors of spike-and-slab models are overconfident when
 #' predictors are correlated: with correlated GReX the PIP tends to go to one
 #' of the correlated genes. Compare with [fmgpt()] before relying on the PIPs.
+#'
+#' **Joint mode.** With `Z_ref`, `X_ref`, `Z_gwas` and `snp_gene`, the cis-SNP
+#' weights \eqn{\gamma} are fitted jointly with the rest of the model, as in
+#' [fmgpt()]: each cis-SNP gets the paired spike-and-slab family of varbvs,
+#' informed by the reference panel and by the GWAS factor model;
+#' \eqn{\pi^{(\gamma)}_j} gets a Beta variational posterior, and \eqn{\sigma^2_j}
+#' and \eqn{\upsilon^2_j} are point estimates. The GWAS GReX are
+#' \eqn{Z^G\Gamma}, not standardized, as in [fmgpt()].
 #'
 #' **Number of factors.** With `m = NULL`, `m` is chosen by comparing the
 #' evidence ELBO \eqn{+\, m\log 2} (the \eqn{m\log 2} is for the sign symmetry of
@@ -87,6 +94,10 @@
 #'   the largest weight, `B`, `Lambda`, `F_mat`, `mu`, `tau2` (continuous
 #'   traits), `r` (count traits), `alpha` (covariate effects: \eqn{d \times m} at
 #'   factor level, \eqn{q \times d} at trait level), `s2`, `a1`, `a2`.
+#'   In joint mode also `gamma` (cis-SNP weights, grid-averaged, in the
+#'   column order of `Z_ref`), `pip_snp` (cis-SNP inclusion probabilities),
+#'   `X_hat` (GWAS GReX at the averaged weights) and `sigma2` (expression
+#'   residual variances).
 #'   `m` is the number of factors and `m_selection` the table of values tried
 #'   when it was chosen (`NULL` if `m` was given).
 #'   `grid` is a data frame with each grid point's ELBO, log weight, weight,
@@ -126,7 +137,6 @@ fmgptvb <- function(Y, response_types, X_hat = NULL,
   pass1 <- match.arg(pass1)
   dat <- prepare_data(Y, response_types, X_hat, Z_ref, X_ref, Z_gwas, snp_gene,
                       covariates, covariate_level, FALSE)
-  if (dat$mode != "plugin") stop("fmgptvb() supports only plug-in GReX (`X_hat`) so far.", call. = FALSE)
   q <- dat$q
   choose_m <- is.null(m)
   m_select <- match.arg(m_select)
@@ -254,7 +264,7 @@ vb_data <- function(dat, pr) {
   }
   Y <- strip(dat$Y)
   q <- dat$q
-  vd <- list(Y = Y, X = strip(dat$X_hat), XtX = dat$XtX, n = dat$n2, q = q, p = dat$p,
+  vd <- list(Y = Y, n = dat$n2, q = q, p = dat$p,
              idx_cont = dat$idx_cont, idx_bin = dat$idx_bin, idx_count = dat$idx_count,
              idx_disc = dat$idx_disc, xi_base = dat$xi_base, d_f = 0L, dt = 0L)
   vd$xi_base[, dat$idx_count] <- 0   # vb_xi() adds y + r for counts
@@ -280,6 +290,13 @@ vb_data <- function(dat, pr) {
   })
   vd$nu <- rep(pr$nu, q)
   if (!is.null(pr$nu_discrete)) vd$nu[dat$idx_disc] <- pr$nu_discrete
+  if (dat$mode == "joint") {
+    vd <- vb_grex_data(vd, dat)
+    vd$grex0 <- vb_grex_init(vd, pr)
+  } else {
+    vd$X <- strip(dat$X_hat)
+    vd$XtX <- dat$XtX
+  }
   vd
 }
 
@@ -326,6 +343,10 @@ vb_init <- function(vd, dat, pr, m) {
   if (vd$d_f > 0) {
     vs$al_m <- matrix(0, vd$d_f, m)
     vs$al_V <- diag(pr$alpha_var, vd$d_f)
+  }
+  if (isTRUE(vd$joint)) {
+    vs$grex <- vd$grex0
+    vs <- vb_grex_refresh(vs, vd)
   }
   vs
 }
@@ -374,7 +395,10 @@ vb_fit_one <- function(vs, vd, pr, ctrl) {
 # prior is isotropic; only the MGP prior on Lambda prefers one rotation), and
 # mean-field CAVI drifts very slowly along that direction while these
 # quantities and the ELBO stay put. Convergence is judged on them.
-vb_invariants <- function(vs, vd) c(vb_gene_pip(vs$gene), vb_EB(vs$gene) %*% t(vb_Lambda(vs, vd)))
+vb_invariants <- function(vs, vd) {
+  c(vb_gene_pip(vs$gene), vb_EB(vs$gene) %*% t(vb_Lambda(vs, vd)),
+    if (isTRUE(vd$joint)) c(vs$grex$nu, vb_grex_Eg(vs$grex)))
+}
 
 # Collect the grid fits into an fmgptvb object.
 vb_finish <- function(fits, grid, dat, vd, call, settings) {
@@ -393,7 +417,8 @@ vb_finish <- function(fits, grid, dat, vd, call, settings) {
   Lambda <- vb_Lambda(best, vd)
   dimnames(B) <- list(gnames, NULL)
   dimnames(Lambda) <- list(pnames, NULL)
-  structure(list(
+  gr <- if (isTRUE(vd$joint)) vb_grex_out(fits, w, best, vd, gnames)
+  out <- structure(list(
     pip = pip, pip_factor = pip_factor, BLambda = BLambda,
     B = B, Lambda = Lambda, F_mat = best$EF,
     mu = stats::setNames(best$th_m[, 1], pnames),
@@ -406,8 +431,17 @@ vb_finish <- function(fits, grid, dat, vd, call, settings) {
     call = call, settings = settings, response_types = dat$response_types,
     mode = dat$mode, y_center = dat$y_center, y_scale = dat$y_scale,
     gene_names = gnames, phenotype_names = pnames,
-    grex_cor = grex_correlation(dat$X_hat, gnames)
+    grex_cor = grex_correlation(if (is.null(gr)) dat$X_hat else gr$X_hat, gnames)
   ), class = "fmgptvb")
+  if (!is.null(gr)) {
+    out$gamma <- gr$gamma
+    out$pip_snp <- gr$pip_snp
+    out$X_hat <- gr$X_hat
+    out$sigma2 <- gr$sigma2
+    out$snp_order <- gr$snp_order
+    out$snp_gene_sorted <- gr$snp_gene_sorted
+  }
+  out
 }
 
 # Covariate effects of the best grid point, or NULL without covariates.

@@ -204,7 +204,7 @@ vb_update_s2 <- function(g, pr) {
 # q(alpha_.l) = N(V C'(E[F_.l] - X E[beta_.l]), V), V = (C'C + I / alpha_var)^-1.
 vb_update_alpha_f <- function(vs, vd, pr) {
   vs$al_V <- chol2inv(chol(vd$CtC + diag(1 / pr$alpha_var, vd$d_f)))
-  vs$al_m <- vs$al_V %*% crossprod(vd$C, vs$EF - vd$X %*% vb_EB(vs$gene))
+  vs$al_m <- vs$al_V %*% crossprod(vd$C, vs$EF - vb_X(vs, vd) %*% vb_EB(vs$gene))
   vs
 }
 
@@ -328,7 +328,7 @@ vb_shift_F_mu <- function(vs, vd, pr) {
   wt <- vb_weights(vs, vd)
   lam <- vb_lam_idx(vs, vd)
   ED <- cbind(vd$Dfix, vs$EF)
-  R <- vs$EF - vd$X %*% vb_EB(vs$gene) - vb_Calpha(vs, vd)
+  R <- vs$EF - vb_X(vs, vd) %*% vb_EB(vs$gene) - vb_Calpha(vs, vd)
   A <- diag(vd$n, m)
   b <- colSums(R)
   L <- vb_Lambda(vs, vd)
@@ -389,7 +389,7 @@ vb_update_F <- function(vs, vd) {
   lam <- vb_lam_idx(vs, vd)
   eta <- vb_eta_idx(vd)
   Lpack <- matrix(0, vd$q, nrow(vd$pairs))
-  H <- wt$WY %*% vb_Lambda(vs, vd) + vd$X %*% vb_EB(vs$gene)
+  H <- wt$WY %*% vb_Lambda(vs, vd) + vb_X(vs, vd) %*% vb_EB(vs$gene)
   if (vd$d_f > 0) H <- H + vd$C %*% vs$al_m
   for (k in seq_len(vd$q)) {
     tk <- vs$th_m[k, ]
@@ -406,9 +406,11 @@ vb_update_F <- function(vs, vd) {
 
 # One CAVI sweep over all blocks.
 vb_sweep <- function(vs, vd, pr) {
+  if (isTRUE(vd$joint)) vs <- vb_update_grex(vs, vd, pr)
   target <- vs$EF
   if (vd$d_f > 0) target <- target - vd$C %*% vs$al_m
-  vs$gene <- vb_gene_sweep(vs$gene, vd$XtX, crossprod(vd$X, target), vs$pi1, vs$pi2)
+  vs$gene <- vb_gene_sweep(vs$gene, vb_XtX(vs, vd), crossprod(vb_X(vs, vd), target),
+                           vs$pi1, vs$pi2)
   if (isTRUE(vs$update_s2)) vs$gene <- vb_update_s2(vs$gene, pr)
   if (vd$d_f > 0) vs <- vb_update_alpha_f(vs, vd, pr)
   vs <- vb_update_theta(vs, vd, pr)
@@ -490,9 +492,11 @@ vb_elbo <- function(vs, vd, pr) {
 
   # factors
   g <- vs$gene
-  R <- vs$EF - vd$X %*% vb_EB(g) - vb_Calpha(vs, vd)
+  R <- vs$EF - vb_X(vs, vd) %*% vb_EB(g) - vb_Calpha(vs, vd)
   diag_cols <- which(vd$pairs[, 1] == vd$pairs[, 2])
-  quad <- sum(R^2) + sum(vs$VFpack[, diag_cols]) + sum(diag(vd$XtX) * vb_VarB(g))
+  quad <- sum(R^2) + sum(vs$VFpack[, diag_cols]) + sum(diag(vb_XtX(vs, vd)) * vb_VarB(g))
+  # joint mode: variance of the GReX, E[X'X] - E[X]'E[X] = diag(D)
+  if (isTRUE(vd$joint)) quad <- quad + sum(vs$Dg * rowSums(vb_EB(g)^2))
   lp_al <- 0
   if (vd$d_f > 0) {
     quad <- quad + m * sum(vd$CtC * vs$al_V)
@@ -512,5 +516,6 @@ vb_elbo <- function(vs, vd, pr) {
   parts <- c(lik_y = lik_y, kl_psi = -kl_psi, lp_theta = lp_th, ent_theta = ent_th,
              kl_phi = -kl_phi, vartheta = lp_vt, prior_a = lp_a, factors = lik_f,
              alpha_f = lp_al, kl_gene = -kl_gene, prior_s2 = lp_s2)
+  if (isTRUE(vd$joint)) parts <- c(parts, vb_grex_elbo(vs, vd, pr))
   structure(sum(parts), parts = parts)
 }

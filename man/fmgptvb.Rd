@@ -117,6 +117,10 @@ gene-by-factor inclusion probabilities), \code{BLambda} (\eqn{p \times q},
 the largest weight, \code{B}, \code{Lambda}, \code{F_mat}, \code{mu}, \code{tau2} (continuous
 traits), \code{r} (count traits), \code{alpha} (covariate effects: \eqn{d \times m} at
 factor level, \eqn{q \times d} at trait level), \code{s2}, \code{a1}, \code{a2}.
+In joint mode also \code{gamma} (cis-SNP weights, grid-averaged, in the
+column order of \code{Z_ref}), \code{pip_snp} (cis-SNP inclusion probabilities),
+\code{X_hat} (GWAS GReX at the averaged weights) and \code{sigma2} (expression
+residual variances).
 \code{m} is the number of factors and \code{m_selection} the table of values tried
 when it was chosen (\code{NULL} if \code{m} was given).
 \code{grid} is a data frame with each grid point's ELBO, log weight, weight,
@@ -139,10 +143,17 @@ traits equals the bound of Jaakkola and Jordan (2000); the negative binomial
 dispersion \eqn{r_k} is a point estimate (the maximizer of the bound under
 its gamma prior).
 
-\strong{Still experimental.} Plug-in GReX (\code{X_hat}) only, and no
-\code{count_overdispersion}. Variational posteriors of spike-and-slab models are overconfident when
+\strong{Still experimental.} No \code{count_overdispersion}. Variational posteriors of spike-and-slab models are overconfident when
 predictors are correlated: with correlated GReX the PIP tends to go to one
 of the correlated genes. Compare with \code{\link[=fmgpt]{fmgpt()}} before relying on the PIPs.
+
+\strong{Joint mode.} With \code{Z_ref}, \code{X_ref}, \code{Z_gwas} and \code{snp_gene}, the cis-SNP
+weights \eqn{\gamma} are fitted jointly with the rest of the model, as in
+\code{\link[=fmgpt]{fmgpt()}}: each cis-SNP gets the paired spike-and-slab family of varbvs,
+informed by the reference panel and by the GWAS factor model;
+\eqn{\pi^{(\gamma)}_j} gets a Beta variational posterior, and \eqn{\sigma^2_j}
+and \eqn{\upsilon^2_j} are point estimates. The GWAS GReX are
+\eqn{Z^G\Gamma}, not standardized, as in \code{\link[=fmgpt]{fmgpt()}}.
 
 \strong{Number of factors.} With \code{m = NULL}, \code{m} is chosen by comparing the
 evidence ELBO \eqn{+\, m\log 2} (the \eqn{m\log 2} is for the sign symmetry of

@@ -4,14 +4,20 @@
 mixed_types <- c("continuous", "continuous", "binary", "binary", "count", "count")
 
 vb_case <- function(seed = 7, n2 = 300, q = 6, m = 2, genes = 5,
-                    types = rep("continuous", q), n_cov = 0, cov_level = "factor") {
+                    types = rep("continuous", q), n_cov = 0, cov_level = "factor",
+                    joint = FALSE, n1 = 60) {
   set.seed(seed)
-  sim <- simulate_fmgpt(n1 = 60, n2 = n2, n_regions = 1, genes_per_region = genes,
+  sim <- simulate_fmgpt(n1 = n1, n2 = n2, n_regions = 1, genes_per_region = genes,
                         snps_per_gene = 4, q = q, m = m, h2_factor = 0.2,
                         response_types = types, n_covariates = n_cov,
                         covariate_level = cov_level)
-  dat <- prepare_data(sim$Y, sim$response_types, sim$grex_gwas, NULL, NULL, NULL, NULL,
-                      sim$covariates, cov_level, FALSE)
+  dat <- if (joint) {
+    prepare_data(sim$Y, sim$response_types, NULL, sim$Z_ref, sim$X_ref, sim$Z_gwas,
+                 sim$snp_gene, sim$covariates, cov_level, FALSE)
+  } else {
+    prepare_data(sim$Y, sim$response_types, sim$grex_gwas, NULL, NULL, NULL, NULL,
+                 sim$covariates, cov_level, FALSE)
+  }
   pr <- fmgpt_priors()
   vd <- vb_data(dat, pr)
   vd$pairs <- vb_pairs(m)
@@ -51,6 +57,16 @@ vb_perturbations <- function(vd) {
   if (vd$d_f > 0) {
     out$alpha_f <- function(v) { v$al_m <- v$al_m + 1e-2; v }
     out$alpha_V <- function(v) { v$al_V <- v$al_V * 1.05; v }
+  }
+  if (isTRUE(vd$joint)) {
+    gx <- function(f) function(v) vb_grex_refresh(f(v), vd)
+    out$gamma_nu <- gx(function(v) { v$grex$nu <- pmin(pmax(v$grex$nu + 0.01, 1e-6), 1 - 1e-6); v })
+    out$gamma_nu_down <- gx(function(v) { v$grex$nu <- pmin(pmax(v$grex$nu - 0.01, 1e-6), 1 - 1e-6); v })
+    out$gamma_m <- gx(function(v) { v$grex$mg <- v$grex$mg + 1e-3; v })
+    out$gamma_v <- gx(function(v) { v$grex$vg <- v$grex$vg * 1.05; v })
+    out$sigma2 <- function(v) { v$grex$sigma2 <- v$grex$sigma2 * 1.02; v }
+    out$upsilon2 <- function(v) { v$grex$ups2 <- v$grex$ups2 * 1.05; v }
+    out$pi_gamma <- function(v) { v$grex$pa <- v$grex$pa * 1.05; v }
   }
   out
 }
@@ -159,7 +175,9 @@ test_that("each block is at a maximum of the objective after convergence", {
   cases <- list(
     continuous = vb_case(seed = 3),
     mixed_factor_cov = vb_case(seed = 4, types = mixed_types, n_cov = 2),
-    mixed_trait_cov = vb_case(seed = 5, types = mixed_types, n_cov = 2, cov_level = "trait")
+    mixed_trait_cov = vb_case(seed = 5, types = mixed_types, n_cov = 2, cov_level = "trait"),
+    joint = vb_case(seed = 6, joint = TRUE),
+    joint_mixed_cov = vb_case(seed = 8, types = mixed_types, n_cov = 2, joint = TRUE)
   )
   for (nm in names(cases)) {
     cs <- cases[[nm]]
@@ -267,8 +285,7 @@ test_that("fmgptvb rejects inputs it does not support yet", {
                         snps_per_gene = 3, q = 4, m = 1)
   y <- sim$Y
   rt <- sim$response_types
-  expect_error(fmgptvb(y, rt, Z_ref = sim$Z_ref, X_ref = sim$X_ref, Z_gwas = sim$Z_gwas,
-                       snp_gene = sim$snp_gene), "plug-in")
+  expect_error(fmgptvb(y, rt, Z_ref = sim$Z_ref, X_ref = sim$X_ref, Z_gwas = sim$Z_gwas), "Supply")
   expect_error(fmgptvb(y, rt, X_hat = sim$grex_gwas, m = 5), "at most")
   expect_error(fmgptvb(y, rt, X_hat = sim$grex_gwas, pi1_grid = c(0, 0.5)), "pi1_grid")
   expect_error(fmgptvb(y, rt, X_hat = sim$grex_gwas, m_max = 5), "at most")
@@ -387,4 +404,102 @@ test_that("a given m skips the selection", {
                  pi1_grid = c(0.1, 0.5), pi2_grid = c(0.3, 0.8))
   expect_null(fit$m_selection)
   expect_equal(fit$m, 2L)
+})
+
+# ---- joint GReX mode -------------------------------------------------------------
+
+test_that("the reference-only cis-SNP fit reproduces varbvs for each gene", {
+  skip_if_not_installed("varbvs")
+  cs <- vb_case(seed = 51, joint = TRUE, n1 = 150)
+  vd <- cs$vd
+  gx <- vd$gx
+  gr <- vd$grex0
+  # fixed hyperparameters; pa = pb gives prior log-odds 0
+  gr$pa[] <- 3
+  gr$pb[] <- 3
+  set.seed(2)
+  gr$nu <- runif(gx$G)
+  gr$mg <- rnorm(gx$G, 0, 0.1)
+  gr0 <- gr
+  for (it in 1:5000) {
+    old <- gr$nu
+    gr <- vb_grex_sweep(gr, vd, cs$pr, matrix(0, gx$p, 1), numeric(gx$p),
+                        matrix(0, gx$G, 1), update_hyper = FALSE)
+    if (max(abs(gr$nu - old)) < 1e-13) break
+  }
+  Zr <- cs$dat$gx$Z_ref
+  Xr <- cs$dat$gx$X_ref
+  for (j in seq_len(gx$p)) {
+    S <- vd$genes[[j]]
+    Zj <- Zr[, S]
+    attributes(Zj) <- list(dim = dim(Zj))
+    ref <- varbvs::varbvs(Zj, NULL, as.vector(Xr[, j]), family = "gaussian",
+                          sigma = gr$sigma2[j], sa = gr$ups2[j], logodds = 0,
+                          update.sigma = FALSE, update.sa = FALSE, alpha = gr0$nu[S],
+                          mu = gr0$mg[S], tol = 1e-13, maxiter = 1e5, verbose = FALSE)
+    expect_equal(gr$nu[S], unname(drop(ref$alpha)), tolerance = 1e-7)
+    expect_equal(gr$mg[S], unname(drop(ref$mu)), tolerance = 1e-7)
+    expect_equal(gr$vg[S], unname(drop(ref$s)), tolerance = 1e-10)
+  }
+})
+
+test_that("the factor term of the objective is the expectation over q(Gamma) and q(B)", {
+  cs <- vb_case(seed = 52, joint = TRUE, genes = 3, n2 = 120)
+  vd <- cs$vd
+  vd$pairs <- vb_pairs(cs$m)
+  vs <- vb_converge(cs, 0.5, 0.7, n_sweeps = 30)
+  # spread q(gamma) out so its variance matters
+  vs$grex$nu <- pmin(pmax(vs$grex$nu, 0.3), 0.8)
+  vs$grex$vg <- vs$grex$vg * 50
+  vs <- vb_grex_refresh(vs, vd)
+  g <- vs$gene
+  gx <- vd$gx
+  set.seed(3)
+  S <- 4000
+  acc <- 0
+  for (s in seq_len(S)) {
+    gam <- rbinom(gx$G, 1, vs$grex$nu) * rnorm(gx$G, vs$grex$mg, sqrt(vs$grex$vg))
+    I <- rbinom(vd$p, 1, g$omega)
+    U <- matrix(rbinom(length(g$u), 1, g$u), vd$p)
+    B <- I * U * matrix(rnorm(length(g$mb), g$mb, sqrt(g$vb)), vd$p)
+    Xs <- vd$ZG %*% gamma_matrix(gam, gx$snp_gene, vd$p)
+    acc <- acc + sum((vs$EF - Xs %*% B)^2)
+  }
+  mc <- acc / S
+  R <- vs$EF - vb_X(vs, vd) %*% vb_EB(g)
+  exact <- sum(R^2) + sum(diag(vb_XtX(vs, vd)) * vb_VarB(g)) + sum(vs$Dg * rowSums(vb_EB(g)^2))
+  expect_equal(mc, exact, tolerance = 0.01)
+})
+
+test_that("joint-mode fits never decrease the objective and find the causal gene", {
+  for (cs in list(vb_case(seed = 53, joint = TRUE, n2 = 600, n1 = 150),
+                  vb_case(seed = 54, joint = TRUE, n2 = 600, n1 = 150, types = mixed_types,
+                          n_cov = 2, cov_level = "trait"))) {
+    sim <- cs$sim
+    fit <- fmgptvb(sim$Y, sim$response_types, Z_ref = sim$Z_ref, X_ref = sim$X_ref,
+                   Z_gwas = sim$Z_gwas, snp_gene = sim$snp_gene, covariates = sim$covariates,
+                   covariate_level = cs$dat$cov_level, m = 2, keep_fits = TRUE,
+                   pi1_grid = c(0.1, 0.5), pi2_grid = c(0.3, 0.8))
+    expect_equal(fit$elbo_decreases, 0L)
+    expect_true(all(fit$grid$converged))
+    for (f in fit$fits) expect_true(all(diff(f$elbo_trace) > -1e-8 * abs(f$elbo)))
+    expect_gt(min(fit$pip[sim$causal]), 0.9)
+    expect_equal(fit$mode, "joint")
+    expect_length(fit$gamma, ncol(sim$Z_ref))
+    expect_length(fit$pip_snp, ncol(sim$Z_ref))
+    expect_true(all(fit$pip_snp >= 0 & fit$pip_snp <= 1))
+    expect_equal(dim(fit$X_hat), dim(sim$grex_gwas))
+    expect_gt(min(diag(cor(fit$X_hat, sim$grex_gwas))), 0.6)
+  }
+})
+
+test_that("choosing m works in joint mode", {
+  skip_on_cran()
+  cs <- vb_case(seed = 55, joint = TRUE, n2 = 600, n1 = 150, q = 8)
+  sim <- cs$sim
+  fit <- fmgptvb(sim$Y, sim$response_types, Z_ref = sim$Z_ref, X_ref = sim$X_ref,
+                 Z_gwas = sim$Z_gwas, snp_gene = sim$snp_gene, cores = 2,
+                 pi1_grid = c(0.1, 0.5), pi2_grid = c(0.3, 0.8))
+  expect_equal(fit$m, 2L)
+  expect_equal(fit$elbo_decreases, 0L)
 })
