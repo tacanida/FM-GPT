@@ -14,16 +14,46 @@
 #' dispersion \eqn{r_k} is a point estimate (the maximizer of the bound under
 #' its gamma prior).
 #'
-#' **Still experimental.** Plug-in GReX (`X_hat`) only, a fixed number of
-#' factors, and no `count_overdispersion`. Variational posteriors of spike-and-slab models are overconfident when
+#' **Still experimental.** Plug-in GReX (`X_hat`) only, and no
+#' `count_overdispersion`. Variational posteriors of spike-and-slab models are overconfident when
 #' predictors are correlated: with correlated GReX the PIP tends to go to one
 #' of the correlated genes. Compare with [fmgpt()] before relying on the PIPs.
+#'
+#' **Number of factors.** With `m = NULL`, `m` is chosen by comparing the
+#' evidence ELBO \eqn{+\, m\log 2} (the \eqn{m\log 2} is for the sign symmetry of
+#' the factors: the posterior has \eqn{2^m} mirror modes of which the
+#' variational fit finds one). A factor is effective when at least
+#' `min_loadings` of its standardized loadings reach `epsilon` in absolute
+#' value, the rule of [fmgpt()]. With `m_select = "forward"` (default), a
+#' one-factor model is fitted at the first-pass grid points (see `pass1`); at
+#' the one with the largest ELBO, factors are added one at a time while the
+#' evidence goes up and the new factor is effective. Each added factor is fitted
+#' from two starts, the current fit plus a factor started from the leading
+#' singular vector of the residual, and a fresh spectral start, keeping the one
+#' with the larger ELBO. With `m_select = "overfit"`, the model is
+#' first fitted with `m_max` factors at the first-pass grid points, the factors
+#' that are not effective are dropped, and from there one factor at a time is
+#' removed or added while the evidence (summed over the first-pass grid points
+#' with the grid prior) goes up. Both gave the same accuracy in simulations;
+#' `"overfit"` is several times slower because the unneeded factors of the
+#' overfitted fit shrink slowly. The table of values tried is returned as
+#' `m_selection`.
 #'
 #' @inheritParams fmgpt
 #' @param covariates Optional \eqn{n_2 \times d} matrix of covariates,
 #'   standardized internally and never selected. They enter at the level set by
 #'   `covariate_level`, as in [fmgpt()].
-#' @param m Number of factors (default \eqn{\lfloor 3\log q \rfloor}, at most `q`).
+#' @param m Number of factors. If `NULL` (default), it is chosen from the data
+#'   (see Details).
+#' @param m_select How `m` is chosen when `m = NULL`: `"forward"` (default) or
+#'   `"overfit"` (see Details).
+#' @param m_max Largest number of factors considered when `m` is chosen, and the
+#'   number of factors of the overfitted start of `m_select = "overfit"`
+#'   (default \eqn{\min(q, 10)}).
+#' @param epsilon,min_loadings Rule for dropping factors when `m` is chosen, as
+#'   in [fmgpt()]: a factor is dropped when fewer than `min_loadings` of its
+#'   standardized loadings reach `epsilon` in absolute value. It is applied to
+#'   the variational means.
 #' @param pi1_grid,pi2_grid Grid values of \eqn{\pi^{(\beta)}_1} and
 #'   \eqn{\pi^{(\beta)}_2}, in (0, 1]. The defaults are 9 and 5 values evenly spaced
 #'   on the logit scale. The grid is treated as evenly spaced on the logit
@@ -57,6 +87,8 @@
 #'   the largest weight, `B`, `Lambda`, `F_mat`, `mu`, `tau2` (continuous
 #'   traits), `r` (count traits), `alpha` (covariate effects: \eqn{d \times m} at
 #'   factor level, \eqn{q \times d} at trait level), `s2`, `a1`, `a2`.
+#'   `m` is the number of factors and `m_selection` the table of values tried
+#'   when it was chosen (`NULL` if `m` was given).
 #'   `grid` is a data frame with each grid point's ELBO, log weight, weight,
 #'   number of sweeps and convergence flag. `elbo_decreases` counts sweeps in
 #'   which the objective went down by more than round-off (it should be 0).
@@ -73,11 +105,17 @@
 #'                       snps_per_gene = 5, q = 6, m = 1)
 #' fit <- fmgptvb(sim$Y, sim$response_types, X_hat = sim$grex_gwas, m = 1)
 #' fit$pip
+#' \donttest{
+#' # number of factors chosen from the data
+#' fit2 <- fmgptvb(sim$Y, sim$response_types, X_hat = sim$grex_gwas)
+#' fit2$m_selection
+#' }
 #' @export
 fmgptvb <- function(Y, response_types, X_hat = NULL,
                     Z_ref = NULL, X_ref = NULL, Z_gwas = NULL, snp_gene = NULL,
                     covariates = NULL, covariate_level = c("factor", "trait"),
-                    m = NULL, priors = fmgpt_priors(),
+                    m = NULL, m_select = c("forward", "overfit"), m_max = NULL, epsilon = 0.1, min_loadings = 2L,
+                    priors = fmgpt_priors(),
                     pi1_grid = NULL, pi2_grid = NULL, two_pass = TRUE,
                     pass1 = c("subgrid", "full"),
                     tol = 1e-4, tol_elbo = 1e-7, max_iter = 2000L,
@@ -90,9 +128,19 @@ fmgptvb <- function(Y, response_types, X_hat = NULL,
                       covariates, covariate_level, FALSE)
   if (dat$mode != "plugin") stop("fmgptvb() supports only plug-in GReX (`X_hat`) so far.", call. = FALSE)
   q <- dat$q
-  if (is.null(m)) m <- max(1L, min(q, floor(3 * log(q))))
-  m <- check_count(m, "m")
-  if (m > q) stop("`m` must be at most the number of phenotypes.", call. = FALSE)
+  choose_m <- is.null(m)
+  m_select <- match.arg(m_select)
+  if (choose_m) {
+    m_max <- check_count(m_max %||% min(q, 10L), "m_max")
+    if (m_max > q) stop("`m_max` must be at most the number of phenotypes.", call. = FALSE)
+    if (!is.numeric(epsilon) || length(epsilon) != 1L || !(epsilon > 0 && epsilon < 1)) {
+      stop("`epsilon` must be a single number in (0, 1).", call. = FALSE)
+    }
+    min_loadings <- check_count(min_loadings, "min_loadings")
+  } else {
+    m <- check_count(m, "m")
+    if (m > q) stop("`m` must be at most the number of phenotypes.", call. = FALSE)
+  }
   pi1_grid <- vb_check_grid(pi1_grid %||% stats::plogis(seq(-4, 3, length.out = 9)), "pi1_grid")
   pi2_grid <- vb_check_grid(pi2_grid %||% stats::plogis(seq(-2, 3, length.out = 5)), "pi2_grid")
   ctrl <- list(tol = tol, tol_elbo = tol_elbo, max_iter = check_count(max_iter, "max_iter"))
@@ -100,10 +148,21 @@ fmgptvb <- function(Y, response_types, X_hat = NULL,
 
   t0 <- proc.time()[["elapsed"]]
   vd <- vb_data(dat, priors)
-  vd$pairs <- vb_pairs(m)
   grid <- expand.grid(pi1 = pi1_grid, pi2 = pi2_grid)
   G <- nrow(grid)
-  start <- vb_init(vd, dat, priors, m)
+  idx1 <- if (pass1 == "full") seq_len(G) else vb_subgrid(grid, pi1_grid, pi2_grid)
+  m_selection <- NULL
+  decreases0 <- 0L
+  if (choose_m) {
+    select_fun <- if (m_select == "forward") vb_select_forward else vb_select_overfit
+    sel <- select_fun(vd, dat, priors, ctrl, grid[idx1, , drop = FALSE], m_max, epsilon,
+                       min_loadings, cores, verbose)
+    m <- sel$m
+    m_selection <- sel$tried
+    decreases0 <- sel$decreases
+  }
+  vd$pairs <- vb_pairs(m)
+  start <- if (choose_m && two_pass) sel$best else vb_init(vd, dat, priors, m)
   run_pass <- function(from, pass, idx = seq_len(G)) {
     vb_lapply(idx, cores, function(i) {
       f <- vb_fit_one(vb_set_pi(from, grid$pi1[i], grid$pi2[i]), vd, priors, ctrl)
@@ -112,8 +171,9 @@ fmgptvb <- function(Y, response_types, X_hat = NULL,
       f
     })
   }
-  if (two_pass && G > 1L) {
-    idx1 <- if (pass1 == "full") seq_len(G) else vb_subgrid(grid, pi1_grid, pi2_grid)
+  if (choose_m && two_pass) {
+    fits <- run_pass(start, 2L)
+  } else if (two_pass && G > 1L) {
     fits1 <- run_pass(start, 1L, idx1)
     best <- fits1[[which.max(vapply(fits1, `[[`, 0, "elbo"))]]
     fits <- run_pass(best, 2L)
@@ -129,11 +189,17 @@ fmgptvb <- function(Y, response_types, X_hat = NULL,
   grid$converged <- vapply(fits, `[[`, TRUE, "converged")
 
   fit <- vb_finish(fits, grid, dat, vd, call,
-                   settings = list(m = m, priors = priors, two_pass = two_pass, pass1 = pass1,
+                   settings = list(m = m, m_select = if (choose_m) m_select,
+                                   m_max = if (choose_m) m_max,
+                                   epsilon = if (choose_m) epsilon,
+                                   min_loadings = if (choose_m) min_loadings, priors = priors, two_pass = two_pass, pass1 = pass1,
                                    tol = tol,
                                    covariate_level = if (dat$has_cov) covariate_level,
                                    tol_elbo = tol_elbo, max_iter = ctrl$max_iter,
                                    runtime = proc.time()[["elapsed"]] - t0))
+  fit$m <- m
+  fit$m_selection <- m_selection
+  fit$elbo_decreases <- fit$elbo_decreases + decreases0
   if (isTRUE(keep_fits)) fit$fits <- fits
   if (!all(grid$converged)) {
     warning(sum(!grid$converged), " grid point(s) did not converge in ", ctrl$max_iter,
@@ -273,8 +339,10 @@ vb_set_pi <- function(vs, pi1, pi2) {
 
 # CAVI to convergence at one grid point. Counts sweeps where the objective
 # decreased by more than round-off (each update maximizes the objective in its
-# block, so this should never happen).
+# block, so this should never happen). The factor pairs follow the state's m,
+# which changes while m is chosen.
 vb_fit_one <- function(vs, vd, pr, ctrl) {
+  vd$pairs <- vb_pairs(vs$m)
   trace <- numeric(ctrl$max_iter)
   prev <- -Inf
   decreases <- 0L
@@ -353,8 +421,9 @@ vb_alpha_out <- function(vs, vd, dat, pnames) {
 #' @export
 print.fmgptvb <- function(x, digits = 3, ...) {
   cat("FM-GPT variational fit (fmgptvb, experimental)\n")
-  cat(sprintf("  %d phenotypes, %d genes, %d factors, %d grid points (%.1f s)\n",
-              length(x$phenotype_names), length(x$gene_names), x$settings$m, nrow(x$grid),
+  cat(sprintf("  %d phenotypes, %d genes, %d factors%s, %d grid points (%.1f s)\n",
+              length(x$phenotype_names), length(x$gene_names), x$settings$m,
+              if (is.null(x$m_selection)) "" else " (chosen)", nrow(x$grid),
               x$settings$runtime))
   top <- x$grid[which.max(x$grid$w), ]
   cat(sprintf("  largest grid weight %.2f at pi1 = %.3f, pi2 = %.3f\n", top$w, top$pi1, top$pi2))

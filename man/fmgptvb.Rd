@@ -15,6 +15,10 @@ fmgptvb(
   covariates = NULL,
   covariate_level = c("factor", "trait"),
   m = NULL,
+  m_select = c("forward", "overfit"),
+  m_max = NULL,
+  epsilon = 0.1,
+  min_loadings = 2L,
   priors = fmgpt_priors(),
   pi1_grid = NULL,
   pi2_grid = NULL,
@@ -53,7 +57,20 @@ standardized internally and never selected. They enter at the level set by
 so gene effects are covariate-adjusted effects on the factors) or \code{"trait"}
 (each phenotype gets its own covariate effects in Equation 3).}
 
-\item{m}{Number of factors (default \eqn{\lfloor 3\log q \rfloor}, at most \code{q}).}
+\item{m}{Number of factors. If \code{NULL} (default), it is chosen from the data
+(see Details).}
+
+\item{m_select}{How \code{m} is chosen when \code{m = NULL}: \code{"forward"} (default) or
+\code{"overfit"} (see Details).}
+
+\item{m_max}{Largest number of factors considered when \code{m} is chosen, and the
+number of factors of the overfitted start of \code{m_select = "overfit"}
+(default \eqn{\min(q, 10)}).}
+
+\item{epsilon, min_loadings}{Rule for dropping factors when \code{m} is chosen, as
+in \code{\link[=fmgpt]{fmgpt()}}: a factor is dropped when fewer than \code{min_loadings} of its
+standardized loadings reach \code{epsilon} in absolute value. It is applied to
+the variational means.}
 
 \item{priors}{Hyperparameters, see \code{\link[=fmgpt_priors]{fmgpt_priors()}}.}
 
@@ -100,6 +117,8 @@ gene-by-factor inclusion probabilities), \code{BLambda} (\eqn{p \times q},
 the largest weight, \code{B}, \code{Lambda}, \code{F_mat}, \code{mu}, \code{tau2} (continuous
 traits), \code{r} (count traits), \code{alpha} (covariate effects: \eqn{d \times m} at
 factor level, \eqn{q \times d} at trait level), \code{s2}, \code{a1}, \code{a2}.
+\code{m} is the number of factors and \code{m_selection} the table of values tried
+when it was chosen (\code{NULL} if \code{m} was given).
 \code{grid} is a data frame with each grid point's ELBO, log weight, weight,
 number of sweeps and convergence flag. \code{elbo_decreases} counts sweeps in
 which the objective went down by more than round-off (it should be 0).
@@ -120,10 +139,30 @@ traits equals the bound of Jaakkola and Jordan (2000); the negative binomial
 dispersion \eqn{r_k} is a point estimate (the maximizer of the bound under
 its gamma prior).
 
-\strong{Still experimental.} Plug-in GReX (\code{X_hat}) only, a fixed number of
-factors, and no \code{count_overdispersion}. Variational posteriors of spike-and-slab models are overconfident when
+\strong{Still experimental.} Plug-in GReX (\code{X_hat}) only, and no
+\code{count_overdispersion}. Variational posteriors of spike-and-slab models are overconfident when
 predictors are correlated: with correlated GReX the PIP tends to go to one
 of the correlated genes. Compare with \code{\link[=fmgpt]{fmgpt()}} before relying on the PIPs.
+
+\strong{Number of factors.} With \code{m = NULL}, \code{m} is chosen by comparing the
+evidence ELBO \eqn{+\, m\log 2} (the \eqn{m\log 2} is for the sign symmetry of
+the factors: the posterior has \eqn{2^m} mirror modes of which the
+variational fit finds one). A factor is effective when at least
+\code{min_loadings} of its standardized loadings reach \code{epsilon} in absolute
+value, the rule of \code{\link[=fmgpt]{fmgpt()}}. With \code{m_select = "forward"} (default), a
+one-factor model is fitted at the first-pass grid points (see \code{pass1}); at
+the one with the largest ELBO, factors are added one at a time while the
+evidence goes up and the new factor is effective. Each added factor is fitted
+from two starts, the current fit plus a factor started from the leading
+singular vector of the residual, and a fresh spectral start, keeping the one
+with the larger ELBO. With \code{m_select = "overfit"}, the model is
+first fitted with \code{m_max} factors at the first-pass grid points, the factors
+that are not effective are dropped, and from there one factor at a time is
+removed or added while the evidence (summed over the first-pass grid points
+with the grid prior) goes up. Both gave the same accuracy in simulations;
+\code{"overfit"} is several times slower because the unneeded factors of the
+overfitted fit shrink slowly. The table of values tried is returned as
+\code{m_selection}.
 }
 \examples{
 set.seed(1)
@@ -131,6 +170,11 @@ sim <- simulate_fmgpt(n1 = 100, n2 = 300, n_regions = 1, genes_per_region = 4,
                       snps_per_gene = 5, q = 6, m = 1)
 fit <- fmgptvb(sim$Y, sim$response_types, X_hat = sim$grex_gwas, m = 1)
 fit$pip
+\donttest{
+# number of factors chosen from the data
+fit2 <- fmgptvb(sim$Y, sim$response_types, X_hat = sim$grex_gwas)
+fit2$m_selection
+}
 }
 \references{
 Durante D, Rigon T (2019). Conditionally conjugate mean-field

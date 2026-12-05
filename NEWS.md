@@ -1,6 +1,6 @@
 # FMGPT (development version)
 
-## Variational Bayes fit (experimental, Phase 0)
+## Variational Bayes fit (experimental)
 
 * New `fmgptvb()` fits the FM-GPT model by coordinate-ascent variational
   inference. It is a separate code path; `fmgpt()` is unchanged. The loadings
@@ -10,9 +10,13 @@
   their Beta priors. Binary and count phenotypes use the Polya-Gamma
   variational bound, with the negative binomial dispersion as a point
   estimate; covariates enter at factor or trait level as in `fmgpt()`. So far
-  it needs plug-in GReX (`X_hat`) and a fixed number of factors (`m`), and
-  does not support `count_overdispersion`. Grid points can be fitted in
-  parallel (`cores`).
+  it needs plug-in GReX (`X_hat`) and does not support
+  `count_overdispersion`. Grid points can be fitted in parallel (`cores`).
+* With `m = NULL` (the default) `fmgptvb()` chooses the number of factors: it
+  starts from `m_max` factors, drops those failing the standardized-loading
+  rule of `fmgpt()` (`epsilon`, `min_loadings`), then removes or adds one factor
+  at a time while the ELBO-based evidence goes up. The values tried are
+  returned as `m_selection`.
 * As with any mean-field spike-and-slab approximation, PIPs can be
   overconfident when GReX are strongly correlated; compare with `fmgpt()`.
 

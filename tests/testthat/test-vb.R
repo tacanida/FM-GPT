@@ -271,6 +271,8 @@ test_that("fmgptvb rejects inputs it does not support yet", {
                        snp_gene = sim$snp_gene), "plug-in")
   expect_error(fmgptvb(y, rt, X_hat = sim$grex_gwas, m = 5), "at most")
   expect_error(fmgptvb(y, rt, X_hat = sim$grex_gwas, pi1_grid = c(0, 0.5)), "pi1_grid")
+  expect_error(fmgptvb(y, rt, X_hat = sim$grex_gwas, m_max = 5), "at most")
+  expect_error(fmgptvb(y, rt, X_hat = sim$grex_gwas, epsilon = 1), "epsilon")
 })
 
 test_that("fmgptvb recovers the mixed-type example with covariates", {
@@ -288,4 +290,101 @@ test_that("fmgptvb recovers the mixed-type example with covariates", {
   k <- which(d$response_types == "count")
   expect_equal(unname(log(fit$r[k]) + fit$mu[k]), unname(log(ex$truth$r) + ex$truth$mu[k]),
                tolerance = 0.15)
+})
+
+# ---- choice of the number of factors -------------------------------------------
+
+# Covariance of the factors of person i, unpacked from VFpack.
+vb_VF_i <- function(vs, i) vb_unpack(vs$VFpack[i, ], vb_pairs(vs$m), vs$m)
+
+test_that("keeping columns subsets every factor-indexed block", {
+  for (cs in list(vb_case(seed = 31, m = 3),
+                  vb_case(seed = 32, m = 3, types = mixed_types, n_cov = 2))) {
+    vs <- vb_converge(cs, 0.3, 0.5, n_sweeps = 30)
+    keep <- c(1L, 3L)
+    vk <- vb_keep_columns(vs, cs$vd, keep)
+    expect_equal(vk$m, 2L)
+    expect_equal(vb_Lambda(vk, cs$vd), vb_Lambda(vs, cs$vd)[, keep])
+    expect_equal(vk$EF, vs$EF[, keep])
+    for (i in c(1L, 17L)) expect_equal(vb_VF_i(vk, i), vb_VF_i(vs, i)[keep, keep])
+    lam <- cs$vd$ne + keep
+    expect_equal(vk$th_V[, , 4], vs$th_V[c(vb_eta_idx(cs$vd), lam), c(vb_eta_idx(cs$vd), lam), 4])
+    expect_equal(vb_EB(vk$gene), vb_EB(vs$gene)[, keep])
+    if (cs$vd$d_f > 0) expect_equal(vk$al_m, vs$al_m[, keep])
+    # identity when all columns are kept
+    expect_equal(vb_keep_columns(vs, cs$vd, 1:3)[c("EF", "VFpack", "th_m", "th_V", "gene")],
+                 vs[c("EF", "VFpack", "th_m", "th_V", "gene")])
+    # CAVI runs from the reduced state without the objective going down
+    vd2 <- cs$vd
+    vd2$pairs <- vb_pairs(2)
+    f <- vb_fit_one(vk, vd2, cs$pr, list(tol = 1e-4, tol_elbo = 1e-7, max_iter = 50L))
+    expect_equal(f$elbo_decreases, 0L)
+  }
+})
+
+test_that("an added column starts from the residual and recovers a missing factor", {
+  cs <- vb_case(seed = 33, n2 = 600, q = 8, m = 2)
+  cs1 <- cs
+  cs1$m <- 1L
+  cs1$vd$pairs <- vb_pairs(1)
+  vs1 <- vb_converge(cs1, 0.3, 0.5, n_sweeps = 200)
+  va <- vb_add_column(vs1, cs1$vd)
+  expect_equal(va$m, 2L)
+  expect_equal(va$EF[, 1], vs1$EF[, 1])
+  expect_equal(dim(va$th_V), c(cs$vd$ne + 2L, cs$vd$ne + 2L, 8L))
+  expect_equal(vb_VF_i(va, 5)[1, 1], vb_VF_i(vs1, 5)[1, 1])
+  expect_equal(vb_VF_i(va, 5)[1, 2], 0)
+  # the new factor is nearly uncorrelated with the old one
+  expect_lt(abs(cor(va$EF[, 1], va$EF[, 2])), 0.2)
+  ctrl <- list(tol = 1e-4, tol_elbo = 1e-7, max_iter = 500L)
+  f1 <- vb_fit_one(vs1, cs1$vd, cs$pr, ctrl)
+  f2 <- vb_fit_one(va, cs$vd, cs$pr, ctrl)
+  expect_equal(f2$elbo_decreases, 0L)
+  expect_gt(f2$elbo, f1$elbo + 10)
+  # the two-factor fit spans the true loadings
+  L <- vb_Lambda(f2, cs$vd)
+  fit_true <- lm.fit(L, cs$sim$Lambda)
+  expect_gt(1 - sum(fit_true$residuals^2) / sum(scale(cs$sim$Lambda, scale = FALSE)^2), 0.8)
+})
+
+test_that("the loading rule flags an empty column", {
+  cs <- vb_case(seed = 34, m = 2)
+  vs <- vb_converge(cs, 0.3, 0.5, n_sweeps = 50)
+  vs <- vb_add_column(vs, cs$vd)
+  vs$th_m[, cs$vd$ne + 3L] <- 1e-4
+  eff <- vb_effective_columns(vs, cs$vd, cs$dat, 0.1, 2L)
+  expect_equal(eff, c(TRUE, TRUE, FALSE))
+})
+
+test_that("fmgptvb chooses the true number of factors", {
+  skip_on_cran()
+  for (true_m in 1:3) {
+    set.seed(40 + true_m)
+    sim <- simulate_fmgpt(n1 = 100, n2 = 600, n_regions = 1, genes_per_region = 5,
+                          snps_per_gene = 4, q = 8, m = true_m, h2_factor = 0.2)
+    for (how in c("forward", "overfit")) {
+      fit <- fmgptvb(sim$Y, sim$response_types, X_hat = sim$grex_gwas, m_select = how,
+                     m_max = 6, cores = 2, pi1_grid = c(0.1, 0.3, 0.6), pi2_grid = c(0.3, 0.8))
+      expect_equal(fit$m, true_m)
+      expect_equal(fit$settings$m, true_m)
+      expect_equal(ncol(fit$Lambda), true_m)
+      expect_equal(fit$elbo_decreases, 0L)
+      tab <- fit$m_selection
+      expect_equal(sum(tab$chosen), 1L)
+      expect_equal(tab$m[tab$chosen], true_m)
+      expect_equal(tab$evidence[tab$chosen], max(tab$evidence[tab$accepted]))
+      # a rejected candidate never had higher evidence than the choice
+      expect_true(all(tab$evidence[!tab$accepted] <= tab$evidence[tab$chosen] |
+                        tab$m_effective[!tab$accepted] < tab$m[!tab$accepted]))
+    }
+  }
+})
+
+test_that("a given m skips the selection", {
+  cs <- vb_case(seed = 35)
+  sim <- cs$sim
+  fit <- fmgptvb(sim$Y, sim$response_types, X_hat = sim$grex_gwas, m = 2,
+                 pi1_grid = c(0.1, 0.5), pi2_grid = c(0.3, 0.8))
+  expect_null(fit$m_selection)
+  expect_equal(fit$m, 2L)
 })
