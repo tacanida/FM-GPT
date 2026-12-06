@@ -122,10 +122,20 @@ is written out in vignette 1. In the order of the code
 10. **Gene effects and indicators**, one gene at a time. With
     $c_j = \hat x_j^\top \hat x_j$ and the residual cross-product
     $\rho_j = \hat x_j^\top \big(G - \sum_{h \ne j} \hat x_h \beta_h^\top\big)$, $G = F - C\alpha$,
-    the sampler draws $b_j$ given the indicators, then $I_j$, then each
-    $U_{jl}$, from their exact conditionals. The log-odds of $I_j = 1$ is
-    $$\text{logit}(\pi_1) + \ell(\beta_j) - \ell(0), \qquad
-    \ell(\beta) = -\tfrac12 c_j \beta^\top \beta + \beta^\top \rho_j^\top .$$
+    the sampler draws gene $j$'s effects and indicators jointly from their
+    exact conditional. Because the factor residuals are independent, each
+    factor contributes a Bayes factor for a nonzero effect with $b_{jl}$
+    integrated out,
+    $$BF_{jl} = (1 + c_j s^2)^{-1/2}
+    \exp\!\Big(\frac{s^2 \rho_{jl}^2}{2(1 + c_j s^2)}\Big),$$
+    and $I_j$ is drawn with log-odds
+    $\text{logit}(\pi_1) + \sum_l \log(1 - \pi_2 + \pi_2 BF_{jl})$
+    ($U_j$ and $b_j$ integrated out). Then each $U_{jl}$ (probability
+    $\pi_2 BF_{jl}/(1 - \pi_2 + \pi_2 BF_{jl})$ when $I_j = 1$) and $b_j$
+    are drawn from their conditionals. Integrating $b_j$ out lets a gene
+    re-enter the model on the strength of its data alone; the update of
+    version 0.6.0, which drew $I_j$ given a current $b_j$, is
+    `gene_update = "conditional"`.
     Because $\rho_j$ subtracts the other genes' current contributions, a gene
     whose signal is already explained by a correlated neighbour gains little
     likelihood from entering: this is how the model handles LD (vignette 3).

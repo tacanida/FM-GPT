@@ -18,6 +18,50 @@ test_that("B block matches the dense-Kronecker reference (W = I and a general W)
   }
 })
 
+test_that("collapsed B block matches an R reference and exact enumeration", {
+  set.seed(3)
+  n <- 40; p <- 4; m <- 3
+  X <- matrix(rnorm(n * p), n, p) + 0.5 * rnorm(n)
+  G <- matrix(rnorm(n * m), n, m) + X[, 1] %o% c(0.4, 0, -0.3)
+  b <- matrix(rnorm(p * m, 0, 0.3), p, m)
+  I <- c(1, 0, 1, 1)
+  U <- matrix(rbinom(p * m, 1, 0.6), p, m)
+  s2 <- 0.2; pi1 <- 0.4; pi2 <- 0.6
+  Sxx <- crossprod(X); Sxg <- crossprod(X, G)
+  set.seed(42)
+  cpp <- FMGPT:::update_B_collapsed_cpp(Sxx, Sxg, b, I, U, s2, pi1, pi2)
+  # R reference with the same random-number calls, and the PIP by enumerating
+  # (I_j, U_j.) with the marginal likelihood of r_jl ~ N(0, c + c^2 s2 U_jl I_j)
+  set.seed(42)
+  B <- b * U * I
+  pip <- numeric(p)
+  for (j in seq_len(p)) {
+    cj <- Sxx[j, j]
+    r <- Sxg[j, ] - Sxx[j, ] %*% B + cj * B[j, ]
+    cfg <- as.matrix(expand.grid(rep(list(0:1), m)))
+    lw <- c(log(1 - pi1) + sum(dnorm(r, 0, sqrt(cj), log = TRUE)),
+            apply(cfg, 1, function(u) log(pi1) + sum(u * log(pi2) + (1 - u) * log(1 - pi2)) +
+                    sum(dnorm(r, 0, sqrt(cj + cj^2 * s2 * u), log = TRUE))))
+    w <- exp(lw - max(lw)); w <- w / sum(w)
+    pip[j] <- sum(w[-1][rowSums(cfg) > 0])
+    pI <- sum(w[-1])
+    I[j] <- as.numeric(runif(1) < pI)
+    for (l in seq_len(m)) {
+      bf <- exp(-0.5 * log1p(cj * s2) + 0.5 * r[l]^2 * s2 / (1 + cj * s2))
+      pu <- if (I[j] == 1) pi2 * bf / (1 - pi2 + pi2 * bf) else pi2
+      U[j, l] <- as.numeric(runif(1) < pu)
+      v <- s2 / (1 + cj * s2)
+      b[j, l] <- if (I[j] == 1 && U[j, l] == 1) v * r[l] + sqrt(v) * rnorm(1) else sqrt(s2) * rnorm(1)
+    }
+    B[j, ] <- I[j] * U[j, ] * b[j, ]
+  }
+  expect_equal(as.numeric(cpp$pip_rb), pip, tolerance = 1e-10)
+  expect_equal(as.numeric(cpp$I_beta), I)
+  expect_equal(cpp$U_beta, U)
+  expect_equal(cpp$b, b, tolerance = 1e-10)
+  expect_equal(cpp$B, B, tolerance = 1e-10)
+})
+
 test_that("gamma block (joint Eq. 1) matches the n-level reference", {
   set.seed(2)
   n1 <- 30; n2 <- 50; p <- 3; m <- 2

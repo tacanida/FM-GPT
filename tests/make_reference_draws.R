@@ -7,3 +7,8 @@ library(FMGPT, lib.loc = lib)
 stopifnot(packageVersion("FMGPT", lib.loc = lib) == "0.4.0")
 source("tests/testthat/helper-cases.R")
 saveRDS(run_ref_cases(), "tests/testthat/ref-draws-0.4.0.rds", version = 2)
+
+# The collapsed-gene-update reference (default fits since the development
+# version after 0.6.0) is made with the current build:
+#   Rscript -e 'library(FMGPT); source("tests/testthat/helper-cases.R");
+#               saveRDS(run_ref_cases(), "tests/testthat/ref-draws-collapsed.rds", version = 2)'

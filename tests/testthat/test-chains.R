@@ -9,7 +9,7 @@ test_that("n_chains = 1 is unchanged and leaves no chain bookkeeping", {
   sim <- ref_case_data()
   set.seed(2024)
   a <- suppressWarnings(ref_cases$plugin(sim, n_chains = 1))
-  ref <- readRDS(test_path("ref-draws-0.4.0.rds"))$plugin
+  ref <- readRDS(test_path("ref-draws-collapsed.rds"))$plugin
   skip_on_cran()
   for (el in names(ref)) expect_identical(a$draws[[el]], ref[[el]], label = el)
   expect_null(a$draws$chain)

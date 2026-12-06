@@ -141,3 +141,41 @@ test_that("pg_sampler is validated, stored and both samplers run on counts", {
     expect_true(all(is.finite(fit$draws$mu)))
   }
 })
+
+test_that("gene_update is validated, stored, kept by fmgpt_extend and stores RB PIPs", {
+  sim <- (function() {
+    set.seed(12)
+    simulate_fmgpt(n1 = 60, n2 = 150, n_regions = 1, genes_per_region = 4, snps_per_gene = 4,
+                   q = 5, m = 1)
+  })()
+  expect_error(fmgpt(sim$Y, sim$response_types, X_hat = sim$grex_gwas, gene_update = "exact"))
+  set.seed(1)
+  fit0 <- fmgpt(sim$Y, sim$response_types, X_hat = sim$grex_gwas, n_iter = 40, burnin = 10)
+  expect_identical(fit0$settings$gene_update, "collapsed")
+  set.seed(1)
+  fitc <- fmgpt(sim$Y, sim$response_types, X_hat = sim$grex_gwas, n_iter = 40, burnin = 10,
+                gene_update = "conditional")
+  expect_identical(fitc$settings$gene_update, "conditional")
+  expect_null(fitc$draws$pip_rb)
+  extc <- fmgpt_extend(fitc, 5, Y = sim$Y, X_hat = sim$grex_gwas)
+  expect_null(extc$draws$pip_rb)
+  # fits made before gene_update existed continue with the conditional update
+  old <- fitc
+  old$settings$gene_update <- NULL
+  set.seed(3); a <- fmgpt_extend(old, 5, Y = sim$Y, X_hat = sim$grex_gwas)
+  set.seed(3); b <- fmgpt_extend(fitc, 5, Y = sim$Y, X_hat = sim$grex_gwas)
+  expect_identical(a$draws$B, b$draws$B)
+  set.seed(1)
+  fit <- fmgpt(sim$Y, sim$response_types, X_hat = sim$grex_gwas, n_iter = 40, burnin = 10)
+  expect_identical(fit$settings$gene_update, "collapsed")
+  expect_equal(dim(fit$draws$pip_rb), c(30L, 4L))
+  expect_identical(colnames(fit$draws$pip_rb), fit$gene_names)
+  expect_true(all(fit$draws$pip_rb >= 0 & fit$draws$pip_rb <= 1))
+  ext <- fmgpt_extend(fit, 20, Y = sim$Y, X_hat = sim$grex_gwas)
+  expect_equal(nrow(ext$draws$pip_rb), 50L)
+  expect_true(all(is.finite(ext$draws$pip_rb)))
+  # extend(30 -> 50) continues the collapsed chain exactly
+  set.seed(1)
+  full <- fmgpt(sim$Y, sim$response_types, X_hat = sim$grex_gwas, n_iter = 60, burnin = 10)
+  expect_equal(ext$draws$pip_rb, full$draws$pip_rb)
+})

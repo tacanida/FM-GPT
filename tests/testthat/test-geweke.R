@@ -163,13 +163,14 @@ test_functions <- function(st, dat) {
 # effective sample size: the loadings mix slowly (autocorrelation time ~60), so
 # naive or short-batch standard errors would understate it.
 run_geweke <- function(mode, M = 8000, Tsc = 30000, spike_slab = FALSE, rho_hier = FALSE,
-                       cusp = FALSE, m = 2, rho_common = FALSE) {
+                       cusp = FALSE, m = 2, rho_common = FALSE, gene_update = "collapsed") {
   pr <- geweke_priors()
   dat0 <- geweke_setup(mode, m = m)
   dat0$spike_slab <- spike_slab
   dat0$rho_hier <- rho_hier
   dat0$cusp <- cusp
   dat0$rho_common <- rho_common
+  dat0$gene_update <- gene_update
   mc <- t(replicate(M, test_functions(prior_state(dat0, pr), dat0)))
   st <- prior_state(dat0, pr)
   dat <- draw_data(st, dat0)
@@ -189,6 +190,14 @@ test_that("Geweke test: plug-in GReX", {
   skip_if_not_installed("coda")
   set.seed(2024)
   z <- run_geweke("plugin")
+  expect_true(all(abs(z) < 4.5), info = paste(names(z), round(z, 2), collapse = " "))
+})
+
+test_that("Geweke test: conditional gene update (0.6.0)", {
+  skip_on_cran()
+  skip_if_not_installed("coda")
+  set.seed(2027)
+  z <- run_geweke("plugin", gene_update = "conditional")
   expect_true(all(abs(z) < 4.5), info = paste(names(z), round(z, 2), collapse = " "))
 })
 

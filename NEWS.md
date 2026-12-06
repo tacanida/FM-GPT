@@ -1,5 +1,26 @@
 # FMGPT (development version)
 
+## Collapsed gene update (new default; changes default fits)
+
+* New `gene_update` argument of `fmgpt()`, default `"collapsed"`: each gene's
+  `(b_j, I_j, U_j)` is drawn jointly from its full conditional, with `b_j` and
+  `U_j` integrated out of the gene indicator draw (closed form, same cost per
+  iteration). The previous update (`b_j`, then the indicator given `b_j`, so a
+  gene out of the model re-entered only when a prior draw of `b_j` happened to
+  fit) is `gene_update = "conditional"`.
+* **Default fits change.** With the same seed and data, `fmgpt()` no longer
+  gives the draws of 0.6.0; use `gene_update = "conditional"` to reproduce
+  them. `fmgpt_extend()` continues a fit with the update it was made with.
+* Both updates are exact Gibbs samplers of the same posterior (Geweke tests,
+  exact enumeration, and long runs with fixed `m`). In simulations (24 data
+  sets: continuous, binary and mixed traits, moderate and high GReX
+  correlation, 6 chains each) the collapsed update had 1.6 times the effective
+  sample size of the gene indicators and of `pi1` at the same run time, and
+  the between-chain spread of the PIPs was 0.83 times as large.
+* Collapsed fits store Rao-Blackwellized gene inclusion probabilities per
+  draw in `draws$pip_rb` (their mean estimates the PIP with slightly less
+  Monte Carlo error; `pip()` still uses the indicators).
+
 ## Variational Bayes fit (experimental)
 
 * New `fmgptvb()` fits the FM-GPT model by coordinate-ascent variational
