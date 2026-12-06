@@ -95,6 +95,7 @@ Covariates such as age, sex and genetic PCs can be passed through `covariates`. 
 | `vignette("fmgpt-3-selection")` | Step 3: from univariate TWAS hits to PIPs and Bayesian FDR gene selection; borderline genes. |
 | `vignette("fmgpt-4-interpretation")` | Step 4: naming the disease axes, gene → factor → phenotype paths, effects as odds or rate ratios. |
 | `vignette("fmgpt-5-accuracy")` | Step 5: recovery of the true loadings Λ and gene effects B, GReX modes, and a replicate study. |
+| [`docs/vb_gibbs_comparison.pdf`](docs/vb_gibbs_comparison.pdf) | The variational Bayes fit `fmgptvb()` (experimental) against the Gibbs sampler `fmgpt()`: two simulated studies, continuous and mixed phenotypes, analysed from start to end with both, with run times, where the results differ and what each does better. |
 
 The five step vignettes share one simulated EHR + TWAS study. Their models are fitted in advance and stored in `inst/extdata/vignettes/`, so they build in seconds; `inst/extdata/vignettes/make_vignette_data.R` refits them.
 | [`NEWS.md`](NEWS.md) | Changes since version 0.1.0. |

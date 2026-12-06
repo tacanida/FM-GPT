@@ -143,3 +143,27 @@ rpg_series_cpp <- function(h, z, K = 4L) {
     .Call(`_FMGPT_rpg_series_cpp`, h, z, K)
 }
 
+vb_F_kernel <- function(M, H) {
+    .Call(`_FMGPT_vb_F_kernel`, M, H)
+}
+
+vb_theta_moments_cpp <- function(ED, th_m, th_V, VFpack, ne) {
+    .Call(`_FMGPT_vb_theta_moments_cpp`, ED, th_m, th_V, VFpack, ne)
+}
+
+vb_theta_update_cpp <- function(ED, W, WY, VFpack, ne, prior_prec) {
+    .Call(`_FMGPT_vb_theta_update_cpp`, ED, W, WY, VFpack, ne, prior_prec)
+}
+
+vb_count_sum_cpp <- function(ct, r) {
+    .Call(`_FMGPT_vb_count_sum_cpp`, ct, r)
+}
+
+vb_r_update_cpp <- function(ct, lin, a, b, r0, lo, hi) {
+    .Call(`_FMGPT_vb_r_update_cpp`, ct, lin, a, b, r0, lo, hi)
+}
+
+vb_ridge_cpp <- function(ct, r0, m0, n, sy, s_yl2c, s_l2c, s_ye1, s_e1, q_y, q_1, a, b, mu_var, lo, hi) {
+    .Call(`_FMGPT_vb_ridge_cpp`, ct, r0, m0, n, sy, s_yl2c, s_l2c, s_ye1, s_e1, q_y, q_1, a, b, mu_var, lo, hi)
+}
+

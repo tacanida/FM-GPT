@@ -1,1 +1,1 @@
-This directory contains additional documents (e.g. images) for the FM-GPT repository.
+This directory contains additional documents for the FM-GPT repository: images used in the README, and `vb_gibbs_comparison.pdf`, a start-to-end comparison of the variational Bayes fit (`fmgptvb()`) with the Gibbs sampler (`fmgpt()`) on two simulated studies.

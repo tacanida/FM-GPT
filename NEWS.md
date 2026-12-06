@@ -1,3 +1,65 @@
+# FMGPT (development version)
+
+## Variational Bayes fit (experimental)
+
+* New `fmgptvb()` fits the FM-GPT model by coordinate-ascent variational
+  inference. It is a separate code path; `fmgpt()` is unchanged. The loadings
+  keep the MGP prior. Gene effects use the paired spike-and-slab family of
+  varbvs, extended to the gene-level and gene-by-factor indicators, and the
+  inclusion probabilities get Beta variational posteriors (see `pi_method`). Binary and count phenotypes use the Polya-Gamma
+  variational bound, with the negative binomial dispersion as a point
+  estimate; covariates enter at factor or trait level as in `fmgpt()`. It
+  supports plug-in GReX (`X_hat`) and the joint mode (`Z_ref`, `X_ref`,
+  `Z_gwas`, `snp_gene`), in which the cis-SNP weights get the paired
+  spike-and-slab family and are informed by both the reference panel and the
+  phenotypes; it does not support `count_overdispersion`. Grid points can be fitted in parallel (`cores`).
+* With `m = NULL` (the default) `fmgptvb()` chooses the number of factors: it
+  starts from `m_max` factors, drops those failing the standardized-loading
+  rule of `fmgpt()` (`epsilon`, `min_loadings`), then removes or adds one factor
+  at a time while the ELBO-based evidence goes up. The values tried are
+  returned as `m_selection`.
+* `fmgptvb()` is about twice as fast: the main updates run in C++, and the
+  first pass now starts from one grid point (`pass1 = "center"`, the new
+  default; `"subgrid"` and `"full"` remain).
+* When `fmgptvb()` chooses `m`, the fit has `q_m`, a variational posterior over
+  the number of effective factors from the evidence of the fits made during
+  the choice (no extra cost), printed with the fit. It is nearly always close
+  to 1 at the chosen `m`, also when that choice is wrong (simulations), so a
+  low value marks a close choice but a high one does not confirm it.
+* `fmgptvb()` has a new `pi_method`. The default `"mean_field"` gives the
+  gene-level and gene-by-factor inclusion probabilities Beta variational
+  posteriors updated in each sweep (conjugate), so one fit replaces the grid.
+  `"adaptive"` refits at a 3 by 3 Gauss-Hermite grid placed by the mean-field
+  fit, and `"grid"` is the previous varbvs-style grid. In simulations the
+  mean-field fit gave nearly the same gene PIPs as the grid (null-gene PIPs
+  slightly smaller) and was a median 7.5 times faster at fixed `m`, 1.4 times
+  with `m` chosen (the choice of `m` dominates the run time).
+* The choice of `m` in `fmgptvb()` is about 3 times faster. A candidate number
+  of factors whose forecast evidence shows it cannot be chosen is stopped
+  early (new `early_reject = TRUE`; `FALSE` fits every candidate to
+  convergence), and the ELBO is computed only once the cheaper convergence
+  criterion holds. In simulations (204 data sets) the same `m` was chosen in
+  203 (in the other the true `m`, which the full search missed), with gene
+  PIPs within 0.05. `m_selection` has a new column `stopped_early`.
+* The default grid of `pi_method = "grid"` is now 5 by 3 values of the gene-level and
+  gene-by-factor inclusion probabilities (was 9 by 5): in a calibration study the
+  gene PIPs were calibrated as well as with the finer grids, and as well as
+  those of `fmgpt()` (Bayesian FDR control included), at a fraction of the cost.
+* New `n_starts` in `fmgptvb()`: fits from randomly rotated starts, averaged by
+  their ELBO weights; `pip_starts` shows how much intermediate PIPs depend on
+  the start.
+* In joint mode the SNP PIPs of `fmgptvb()` are overconfident under LD (SNP-level
+  Bayesian FDR 10% gave 13% false discoveries in simulations); the help page and
+  `print()` say so. Gene PIPs are not affected.
+* `fmgptvb()` stores `n_draws` (default 1000) pseudo-draws from the variational
+  posterior in `fit$draws`, in the format of `fmgpt()`, and the fit then also has
+  class `fmgpt`: `summary()`, `gene_trait_effects()`, `trait_claims()`,
+  `credible_sets()`, `predict()` and the plots work on it, while `pip()` returns
+  the exact variational PIPs. `convergence()`, `fmgpt_extend()`, `plot_trace()`
+  and `plot_running_pip()` refuse a variational fit.
+* As with any mean-field spike-and-slab approximation, PIPs can be
+  overconfident when GReX are strongly correlated; compare with `fmgpt()`.
+
 # FMGPT 0.6.0
 
 Default fits are unchanged: with the same seed and data, `fmgpt()` gives

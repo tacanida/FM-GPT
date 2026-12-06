@@ -557,6 +557,7 @@ fmgpt_extend <- function(fit, n_iter, Y = NULL, X_hat = NULL, Z_ref = NULL, X_re
                          thin = fit$settings$thin, rng = c("continue", "current"),
                          discard_old = FALSE, cores = 1L, verbose = FALSE) {
   stopifnot(inherits(fit, "fmgpt"))
+  vb_refuse(fit, "fmgpt_extend()")
   rng <- match.arg(rng)
   if (!is.numeric(n_iter) || length(n_iter) != 1L || n_iter < 1 || n_iter != round(n_iter)) {
     stop("`n_iter` must be a positive integer.", call. = FALSE)

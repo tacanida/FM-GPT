@@ -174,6 +174,104 @@ BEGIN_RCPP
     return rcpp_result_gen;
 END_RCPP
 }
+// vb_F_kernel
+List vb_F_kernel(const arma::mat& M, const arma::mat& H);
+RcppExport SEXP _FMGPT_vb_F_kernel(SEXP MSEXP, SEXP HSEXP) {
+BEGIN_RCPP
+    Rcpp::RObject rcpp_result_gen;
+    Rcpp::RNGScope rcpp_rngScope_gen;
+    Rcpp::traits::input_parameter< const arma::mat& >::type M(MSEXP);
+    Rcpp::traits::input_parameter< const arma::mat& >::type H(HSEXP);
+    rcpp_result_gen = Rcpp::wrap(vb_F_kernel(M, H));
+    return rcpp_result_gen;
+END_RCPP
+}
+// vb_theta_moments_cpp
+List vb_theta_moments_cpp(const arma::mat& ED, const arma::mat& th_m, const arma::cube& th_V, const arma::mat& VFpack, int ne);
+RcppExport SEXP _FMGPT_vb_theta_moments_cpp(SEXP EDSEXP, SEXP th_mSEXP, SEXP th_VSEXP, SEXP VFpackSEXP, SEXP neSEXP) {
+BEGIN_RCPP
+    Rcpp::RObject rcpp_result_gen;
+    Rcpp::RNGScope rcpp_rngScope_gen;
+    Rcpp::traits::input_parameter< const arma::mat& >::type ED(EDSEXP);
+    Rcpp::traits::input_parameter< const arma::mat& >::type th_m(th_mSEXP);
+    Rcpp::traits::input_parameter< const arma::cube& >::type th_V(th_VSEXP);
+    Rcpp::traits::input_parameter< const arma::mat& >::type VFpack(VFpackSEXP);
+    Rcpp::traits::input_parameter< int >::type ne(neSEXP);
+    rcpp_result_gen = Rcpp::wrap(vb_theta_moments_cpp(ED, th_m, th_V, VFpack, ne));
+    return rcpp_result_gen;
+END_RCPP
+}
+// vb_theta_update_cpp
+List vb_theta_update_cpp(const arma::mat& ED, const arma::mat& W, const arma::mat& WY, const arma::mat& VFpack, int ne, const arma::mat& prior_prec);
+RcppExport SEXP _FMGPT_vb_theta_update_cpp(SEXP EDSEXP, SEXP WSEXP, SEXP WYSEXP, SEXP VFpackSEXP, SEXP neSEXP, SEXP prior_precSEXP) {
+BEGIN_RCPP
+    Rcpp::RObject rcpp_result_gen;
+    Rcpp::RNGScope rcpp_rngScope_gen;
+    Rcpp::traits::input_parameter< const arma::mat& >::type ED(EDSEXP);
+    Rcpp::traits::input_parameter< const arma::mat& >::type W(WSEXP);
+    Rcpp::traits::input_parameter< const arma::mat& >::type WY(WYSEXP);
+    Rcpp::traits::input_parameter< const arma::mat& >::type VFpack(VFpackSEXP);
+    Rcpp::traits::input_parameter< int >::type ne(neSEXP);
+    Rcpp::traits::input_parameter< const arma::mat& >::type prior_prec(prior_precSEXP);
+    rcpp_result_gen = Rcpp::wrap(vb_theta_update_cpp(ED, W, WY, VFpack, ne, prior_prec));
+    return rcpp_result_gen;
+END_RCPP
+}
+// vb_count_sum_cpp
+double vb_count_sum_cpp(const List& ct, double r);
+RcppExport SEXP _FMGPT_vb_count_sum_cpp(SEXP ctSEXP, SEXP rSEXP) {
+BEGIN_RCPP
+    Rcpp::RObject rcpp_result_gen;
+    Rcpp::RNGScope rcpp_rngScope_gen;
+    Rcpp::traits::input_parameter< const List& >::type ct(ctSEXP);
+    Rcpp::traits::input_parameter< double >::type r(rSEXP);
+    rcpp_result_gen = Rcpp::wrap(vb_count_sum_cpp(ct, r));
+    return rcpp_result_gen;
+END_RCPP
+}
+// vb_r_update_cpp
+double vb_r_update_cpp(const List& ct, double lin, double a, double b, double r0, double lo, double hi);
+RcppExport SEXP _FMGPT_vb_r_update_cpp(SEXP ctSEXP, SEXP linSEXP, SEXP aSEXP, SEXP bSEXP, SEXP r0SEXP, SEXP loSEXP, SEXP hiSEXP) {
+BEGIN_RCPP
+    Rcpp::RObject rcpp_result_gen;
+    Rcpp::RNGScope rcpp_rngScope_gen;
+    Rcpp::traits::input_parameter< const List& >::type ct(ctSEXP);
+    Rcpp::traits::input_parameter< double >::type lin(linSEXP);
+    Rcpp::traits::input_parameter< double >::type a(aSEXP);
+    Rcpp::traits::input_parameter< double >::type b(bSEXP);
+    Rcpp::traits::input_parameter< double >::type r0(r0SEXP);
+    Rcpp::traits::input_parameter< double >::type lo(loSEXP);
+    Rcpp::traits::input_parameter< double >::type hi(hiSEXP);
+    rcpp_result_gen = Rcpp::wrap(vb_r_update_cpp(ct, lin, a, b, r0, lo, hi));
+    return rcpp_result_gen;
+END_RCPP
+}
+// vb_ridge_cpp
+arma::vec vb_ridge_cpp(const List& ct, double r0, double m0, double n, double sy, double s_yl2c, double s_l2c, double s_ye1, double s_e1, const arma::vec& q_y, const arma::vec& q_1, double a, double b, double mu_var, double lo, double hi);
+RcppExport SEXP _FMGPT_vb_ridge_cpp(SEXP ctSEXP, SEXP r0SEXP, SEXP m0SEXP, SEXP nSEXP, SEXP sySEXP, SEXP s_yl2cSEXP, SEXP s_l2cSEXP, SEXP s_ye1SEXP, SEXP s_e1SEXP, SEXP q_ySEXP, SEXP q_1SEXP, SEXP aSEXP, SEXP bSEXP, SEXP mu_varSEXP, SEXP loSEXP, SEXP hiSEXP) {
+BEGIN_RCPP
+    Rcpp::RObject rcpp_result_gen;
+    Rcpp::RNGScope rcpp_rngScope_gen;
+    Rcpp::traits::input_parameter< const List& >::type ct(ctSEXP);
+    Rcpp::traits::input_parameter< double >::type r0(r0SEXP);
+    Rcpp::traits::input_parameter< double >::type m0(m0SEXP);
+    Rcpp::traits::input_parameter< double >::type n(nSEXP);
+    Rcpp::traits::input_parameter< double >::type sy(sySEXP);
+    Rcpp::traits::input_parameter< double >::type s_yl2c(s_yl2cSEXP);
+    Rcpp::traits::input_parameter< double >::type s_l2c(s_l2cSEXP);
+    Rcpp::traits::input_parameter< double >::type s_ye1(s_ye1SEXP);
+    Rcpp::traits::input_parameter< double >::type s_e1(s_e1SEXP);
+    Rcpp::traits::input_parameter< const arma::vec& >::type q_y(q_ySEXP);
+    Rcpp::traits::input_parameter< const arma::vec& >::type q_1(q_1SEXP);
+    Rcpp::traits::input_parameter< double >::type a(aSEXP);
+    Rcpp::traits::input_parameter< double >::type b(bSEXP);
+    Rcpp::traits::input_parameter< double >::type mu_var(mu_varSEXP);
+    Rcpp::traits::input_parameter< double >::type lo(loSEXP);
+    Rcpp::traits::input_parameter< double >::type hi(hiSEXP);
+    rcpp_result_gen = Rcpp::wrap(vb_ridge_cpp(ct, r0, m0, n, sy, s_yl2c, s_l2c, s_ye1, s_e1, q_y, q_1, a, b, mu_var, lo, hi));
+    return rcpp_result_gen;
+END_RCPP
+}
 
 static const R_CallMethodDef CallEntries[] = {
     {"_FMGPT_update_F_cpp", (DL_FUNC) &_FMGPT_update_F_cpp, 7},
@@ -185,6 +283,12 @@ static const R_CallMethodDef CallEntries[] = {
     {"_FMGPT_update_gamma_block_cpp", (DL_FUNC) &_FMGPT_update_gamma_block_cpp, 22},
     {"_FMGPT_rpg_frac_cpp", (DL_FUNC) &_FMGPT_rpg_frac_cpp, 3},
     {"_FMGPT_rpg_series_cpp", (DL_FUNC) &_FMGPT_rpg_series_cpp, 3},
+    {"_FMGPT_vb_F_kernel", (DL_FUNC) &_FMGPT_vb_F_kernel, 2},
+    {"_FMGPT_vb_theta_moments_cpp", (DL_FUNC) &_FMGPT_vb_theta_moments_cpp, 5},
+    {"_FMGPT_vb_theta_update_cpp", (DL_FUNC) &_FMGPT_vb_theta_update_cpp, 6},
+    {"_FMGPT_vb_count_sum_cpp", (DL_FUNC) &_FMGPT_vb_count_sum_cpp, 2},
+    {"_FMGPT_vb_r_update_cpp", (DL_FUNC) &_FMGPT_vb_r_update_cpp, 7},
+    {"_FMGPT_vb_ridge_cpp", (DL_FUNC) &_FMGPT_vb_ridge_cpp, 16},
     {NULL, NULL, 0}
 };
 
