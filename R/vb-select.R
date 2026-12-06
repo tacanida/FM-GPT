@@ -135,7 +135,7 @@ vb_select_overfit <- function(vd, dat, pr, ctrl, sub, m_max, epsilon, min_loadin
                                  step, res$m, res$m_eff, res$evidence))
     rows[[length(rows) + 1L]] <<- data.frame(step = step, m = res$m, m_effective = res$m_eff,
                                              evidence = res$evidence, sweeps = res$sweeps,
-                                             accepted = TRUE)
+                                             accepted = TRUE, stopped_early = FALSE)
     decreases <<- decreases + res$decreases
     res
   }
@@ -181,8 +181,9 @@ vb_select_forward <- function(vd, dat, pr, ctrl, sub, m_max, epsilon, min_loadin
                                  step, f$m, sum(eff), evidence))
     rows[[length(rows) + 1L]] <<- data.frame(step = step, m = f$m, m_effective = sum(eff),
                                              evidence = evidence, sweeps = sweeps,
-                                             accepted = TRUE)
+                                             accepted = TRUE, stopped_early = early)
   }
+  early <- FALSE
   res <- vb_fit_subgrid(vb_init(vd, dat, pr, 1L), sub, vd, dat, pr, ctrl, cores, epsilon,
                         min_loadings)
   cur <- res$best
@@ -192,7 +193,23 @@ vb_select_forward <- function(vd, dat, pr, ctrl, sub, m_max, epsilon, min_loadin
   while (cur$m < m_max) {
     starts <- list(vb_add_column(cur, vd),
                    vb_set_pi(vb_init(vd, dat, pr, cur$m + 1L), cur$pi1, cur$pi2))
-    two <- vb_lapply(1:2, min(cores, 2L), function(i) vb_fit_one(starts[[i]], vd, pr, ctrl))
+    # a candidate whose forecast evidence stays 2 below the current one is stopped
+    below <- if (isTRUE(ctrl$early_reject)) {
+      cur_ev - (cur$m + 1) * log(2) - 2
+    } else -Inf
+    two <- vb_lapply(1:2, min(cores, 2L), function(i) vb_fit_one(starts[[i]], vd, pr, ctrl, below))
+    # The step is rejected early only if both starts were stopped; otherwise a
+    # stopped start may still climb above the other (a plateau, then a rise),
+    # so it is resumed to convergence.
+    stopped <- vapply(two, function(f) isTRUE(f$stopped_early), NA)
+    early <- all(stopped)
+    if (any(stopped) && !early) {
+      for (i in which(stopped)) {
+        it0 <- two[[i]]$iter
+        two[[i]] <- vb_fit_one(two[[i]], vd, pr, ctrl)
+        two[[i]]$iter <- two[[i]]$iter + it0
+      }
+    }
     cand <- two[[which.max(vapply(two, `[[`, 0, "elbo"))]]
     eff <- vb_effective_columns(cand, vd, dat, epsilon, min_loadings)
     ev <- cand$elbo + sum(eff) * log(2)

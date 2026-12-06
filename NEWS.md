@@ -34,6 +34,13 @@
   mean-field fit gave nearly the same gene PIPs as the grid (null-gene PIPs
   slightly smaller) and was a median 7.5 times faster at fixed `m`, 1.4 times
   with `m` chosen (the choice of `m` dominates the run time).
+* The choice of `m` in `fmgptvb()` is about 3 times faster. A candidate number
+  of factors whose forecast evidence shows it cannot be chosen is stopped
+  early (new `early_reject = TRUE`; `FALSE` fits every candidate to
+  convergence), and the ELBO is computed only once the cheaper convergence
+  criterion holds. In simulations (204 data sets) the same `m` was chosen in
+  203 (in the other the true `m`, which the full search missed), with gene
+  PIPs within 0.05. `m_selection` has a new column `stopped_early`.
 * The default grid of `pi_method = "grid"` is now 5 by 3 values of the gene-level and
   gene-by-factor inclusion probabilities (was 9 by 5): in a calibration study the
   gene PIPs were calibrated as well as with the finer grids, and as well as

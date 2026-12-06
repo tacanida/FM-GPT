@@ -397,8 +397,64 @@ test_that("fmgptvb chooses the true number of factors", {
       expect_equal(sum(fit$q_m), 1)
       expect_setequal(as.integer(names(fit$q_m)), unique(tab$m_effective[tab$m_effective >= 1]))
       expect_equal(names(which.max(fit$q_m)), as.character(true_m))
+      # only a rejected step can have been stopped early
+      expect_type(tab$stopped_early, "logical")
+      expect_false(any(tab$accepted & tab$stopped_early))
     }
   }
+})
+
+test_that("the ELBO is computed lazily; forecast rejection stops only below the bar", {
+  ctrl <- list(tol = 1e-4, tol_elbo = 1e-7, max_iter = 2000L)
+  for (cs in list(vb_case(seed = 21), vb_case(seed = 12, types = mixed_types))) {
+    vs <- vb_set_pi(vb_init(cs$vd, cs$dat, cs$pr, cs$m), 0.3, 0.5)
+    full <- vb_fit_one(vs, cs$vd, cs$pr, ctrl)
+    expect_true(full$converged)
+    expect_false(full$stopped_early)
+    # the trace holds the sweeps where the ELBO was computed; convergence is
+    # judged on two consecutive ones, and the reported ELBO is the state's
+    sw <- attr(full$elbo_trace, "sweep")
+    expect_equal(length(sw), length(full$elbo_trace))
+    expect_equal(tail(sw, 2), full$iter - 1:0)
+    expect_lt(length(sw), full$iter)
+    expect_equal(full$elbo, as.numeric(vb_elbo(full, cs$vd, cs$pr)))
+    expect_true(all(diff(full$elbo_trace) > -1e-8 * abs(full$elbo)))
+    # a bar far below the optimum never stops the fit and changes nothing
+    low <- vb_fit_one(vs, cs$vd, cs$pr, ctrl, reject_below = full$elbo - 1e6)
+    expect_false(low$stopped_early)
+    expect_equal(low$elbo, full$elbo)
+    expect_equal(low$gene$omega, full$gene$omega)
+    # a bar above the optimum stops it at the first forecast
+    high <- vb_fit_one(vs, cs$vd, cs$pr, ctrl, reject_below = full$elbo + 1)
+    expect_true(high$stopped_early)
+    expect_false(high$converged)
+    expect_equal(high$iter, 20L)
+  }
+})
+
+test_that("early_reject makes the choice of m cheaper, not different", {
+  set.seed(201)
+  sim <- simulate_fmgpt(n1 = 100, n2 = 600, n_regions = 1, genes_per_region = 5,
+                        snps_per_gene = 4, q = 8, m = 2, h2_factor = 0.2)
+  on <- fmgptvb(sim$Y, sim$response_types, X_hat = sim$grex_gwas, m_max = 6, n_draws = 0)
+  off <- fmgptvb(sim$Y, sim$response_types, X_hat = sim$grex_gwas, m_max = 6, n_draws = 0,
+                 early_reject = FALSE)
+  expect_equal(on$m, 2L)
+  expect_equal(off$m, 2L)
+  expect_true(on$settings$early_reject)
+  expect_false(off$settings$early_reject)
+  ton <- on$m_selection
+  toff <- off$m_selection
+  expect_equal(sum(ton$stopped_early), 1L)
+  expect_false(ton$accepted[ton$stopped_early])
+  expect_false(any(toff$stopped_early))
+  expect_lt(sum(ton$sweeps), sum(toff$sweeps))
+  # the accepted steps are the same fits
+  expect_equal(ton$evidence[ton$accepted], toff$evidence[toff$accepted])
+  expect_equal(on$pip, off$pip, tolerance = 1e-4)
+  expect_equal(names(which.max(on$q_m)), "2")
+  expect_error(fmgptvb(sim$Y, sim$response_types, X_hat = sim$grex_gwas, early_reject = NA),
+               "early_reject")
 })
 
 test_that("a given m skips the selection", {

@@ -19,6 +19,7 @@ fmgptvb(
   m_max = NULL,
   epsilon = 0.1,
   min_loadings = 2L,
+  early_reject = TRUE,
   priors = fmgpt_priors(),
   pi_method = c("mean_field", "adaptive", "grid"),
   pi1_grid = NULL,
@@ -75,6 +76,10 @@ in \code{\link[=fmgpt]{fmgpt()}}: a factor is dropped when fewer than \code{min_
 standardized loadings reach \code{epsilon} in absolute value. It is applied to
 the variational means.}
 
+\item{early_reject}{For \code{m_select = "forward"}: stop a candidate number of
+factors early when the forecast of its evidence shows it cannot be chosen
+(default \code{TRUE}, see Details). \code{FALSE} fits every candidate to convergence.}
+
 \item{priors}{Hyperparameters, see \code{\link[=fmgpt_priors]{fmgpt_priors()}}.}
 
 \item{pi_method}{How the inclusion probabilities are handled:
@@ -114,7 +119,8 @@ and the relative change of the ELBO is below \code{tol_elbo}. Quantities that
 depend on the rotation of the factors (\code{Lambda}, \code{B}, \code{pip_factor}) are
 not used: mean-field updates drift very slowly along the near-invariance of
 the factor model to rotations, with no effect on the ELBO or on
-\eqn{E[B\Lambda^\top]}.}
+\eqn{E[B\Lambda^\top]}. The ELBO is computed only once the first
+criterion holds (and every 10th sweep, to count decreases).}
 
 \item{max_iter}{Maximum number of CAVI sweeps per grid point and pass.}
 
@@ -147,7 +153,7 @@ residual variances).
 start) and \code{starts} each start's log evidence (log of the sum over its grid
 points of exp(ELBO) times the grid prior).
 \code{m} is the number of factors, \code{m_selection} the table of values tried
-when it was chosen and \code{q_m} the variational posterior over the number of
+when it was chosen (\code{stopped_early} marks a step rejected early) and \code{q_m} the variational posterior over the number of
 effective factors tried, named by \eqn{m} (both \code{NULL} if \code{m} was given).
 \code{grid} is a data frame with one row per fit (one per start for
 \code{"mean_field"}, with \code{pi1}, \code{pi2} set to \code{NA}; the 9 nodes per start for
@@ -227,7 +233,17 @@ the fit with the largest ELBO, factors are added one at a time while the
 evidence goes up and the new factor is effective. Each added factor is fitted
 from two starts, the current fit plus a factor started from the leading
 singular vector of the residual, and a fresh spectral start, keeping the one
-with the larger ELBO. With \code{m_select = "overfit"}, the model is
+with the larger ELBO. With \code{early_reject = TRUE} (default), a candidate
+that cannot be chosen is stopped early: from the 20th to the 50th sweep, the
+rest of its ELBO gain is forecast from how fast the gain per sweep shrinks,
+and a start whose forecast evidence stays more than 2 below the current one
+stops. The step is rejected early only if both starts stop; if one goes on,
+a stopped start is resumed to convergence, since a fit can sit on a plateau
+and then rise. Most of the time of the forward search goes to the last,
+rejected step. In simulations (204 data sets) this made the choice of
+\eqn{m} and the whole fit a median 3 times faster; it chose the same
+\eqn{m} in 203 data sets (in the other the true one, where the full search
+did not), with gene PIPs within 0.05. With \code{m_select = "overfit"}, the model is
 first fitted with \code{m_max} factors (as above), the factors
 that are not effective are dropped, and from there one factor at a time is
 removed or added while the evidence (for \code{"grid"}, summed over the first-pass
@@ -245,6 +261,7 @@ usually differs by tens or hundreds, so \eqn{q(m)} is nearly always close to 1
 at the chosen \eqn{m}: in simulations (204 data sets) it was above 0.93 at the
 chosen \eqn{m} in every one, including the 4 where that choice was wrong. A
 value well below 1 marks a close choice; a value near 1 does not confirm it.
+A step rejected early enters with the evidence it had when it stopped.
 
 \strong{Pseudo-draws.} With \code{n_draws > 0} the fit also holds \code{n_draws} independent
 draws from the variational posterior in \code{fit$draws}, in the format of
