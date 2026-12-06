@@ -146,8 +146,9 @@ residual variances).
 \code{pip_starts} holds the gene PIPs of each start (grid-averaged within the
 start) and \code{starts} each start's log evidence (log of the sum over its grid
 points of exp(ELBO) times the grid prior).
-\code{m} is the number of factors and \code{m_selection} the table of values tried
-when it was chosen (\code{NULL} if \code{m} was given).
+\code{m} is the number of factors, \code{m_selection} the table of values tried
+when it was chosen and \code{q_m} the variational posterior over the number of
+effective factors tried, named by \eqn{m} (both \code{NULL} if \code{m} was given).
 \code{grid} is a data frame with one row per fit (one per start for
 \code{"mean_field"}, with \code{pi1}, \code{pi2} set to \code{NA}; the 9 nodes per start for
 \code{"adaptive"}; the grid points for \code{"grid"}): ELBO, log weight, weight,
@@ -233,7 +234,17 @@ removed or added while the evidence (for \code{"grid"}, summed over the first-pa
 grid points with the grid prior) goes up. Both gave the same accuracy in simulations;
 \code{"overfit"} is several times slower because the unneeded factors of the
 overfitted fit shrink slowly. The table of values tried is returned as
-\code{m_selection}.
+\code{m_selection}, and \code{q_m} turns the evidence of those fits into a variational
+posterior over the number of effective factors, \eqn{q(m) \propto
+\exp(\mathrm{evidence}_m)} (flat prior; the largest evidence per value of
+\eqn{m}). It costs nothing. Each evidence is a lower bound on
+\eqn{\log p(y \mid m)}, and the gap can differ between values of \eqn{m}; it
+covers only the values of \eqn{m} that were fitted (with \code{"forward"}, up to one
+more than the chosen \eqn{m}). The evidence of neighbouring values of \eqn{m}
+usually differs by tens or hundreds, so \eqn{q(m)} is nearly always close to 1
+at the chosen \eqn{m}: in simulations (204 data sets) it was above 0.93 at the
+chosen \eqn{m} in every one, including the 4 where that choice was wrong. A
+value well below 1 marks a close choice; a value near 1 does not confirm it.
 
 \strong{Pseudo-draws.} With \code{n_draws > 0} the fit also holds \code{n_draws} independent
 draws from the variational posterior in \code{fit$draws}, in the format of
@@ -261,6 +272,8 @@ fit$pip
 # number of factors chosen from the data
 fit2 <- fmgptvb(sim$Y, sim$response_types, X_hat = sim$grex_gwas)
 fit2$m_selection
+# posterior over the number of factors tried (also printed with the fit)
+fit2$q_m
 }
 }
 \references{

@@ -21,6 +21,11 @@
 * `fmgptvb()` is about twice as fast: the main updates run in C++, and the
   first pass now starts from one grid point (`pass1 = "center"`, the new
   default; `"subgrid"` and `"full"` remain).
+* When `fmgptvb()` chooses `m`, the fit has `q_m`, a variational posterior over
+  the number of effective factors from the evidence of the fits made during
+  the choice (no extra cost), printed with the fit. It is nearly always close
+  to 1 at the chosen `m`, also when that choice is wrong (simulations), so a
+  low value marks a close choice but a high one does not confirm it.
 * `fmgptvb()` has a new `pi_method`. The default `"mean_field"` gives the
   gene-level and gene-by-factor inclusion probabilities Beta variational
   posteriors updated in each sweep (conjugate), so one fit replaces the grid.

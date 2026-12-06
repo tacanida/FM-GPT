@@ -393,6 +393,10 @@ test_that("fmgptvb chooses the true number of factors", {
       # a rejected candidate never had higher evidence than the choice
       expect_true(all(tab$evidence[!tab$accepted] <= tab$evidence[tab$chosen] |
                         tab$m_effective[!tab$accepted] < tab$m[!tab$accepted]))
+      # q(m) over the effective factors tried, its mode at the choice
+      expect_equal(sum(fit$q_m), 1)
+      expect_setequal(as.integer(names(fit$q_m)), unique(tab$m_effective[tab$m_effective >= 1]))
+      expect_equal(names(which.max(fit$q_m)), as.character(true_m))
     }
   }
 })
@@ -403,7 +407,19 @@ test_that("a given m skips the selection", {
   fit <- fmgptvb(sim$Y, sim$response_types, X_hat = sim$grex_gwas, m = 2,
                  pi_method = "grid", pi1_grid = c(0.1, 0.5), pi2_grid = c(0.3, 0.8))
   expect_null(fit$m_selection)
+  expect_null(fit$q_m)
+  expect_false(any(grepl("q(m)", capture.output(print(fit)), fixed = TRUE)))
   expect_equal(fit$m, 2L)
+})
+
+test_that("q(m) is the normalized exp(evidence), the largest per number of effective factors", {
+  tried <- data.frame(m = c(1L, 2L, 3L, 3L, 4L), m_effective = c(1L, 2L, 3L, 2L, 0L),
+                      evidence = c(-120, -100, -101, -99, -50))
+  q <- vb_q_m(tried)
+  ev <- c(-120, -99, -101)  # m_eff 2 keeps -99 (the m = 3 fit with an empty column); m_eff 0 dropped
+  expect_equal(names(q), c("1", "2", "3"))
+  expect_equal(unname(q), exp(ev - max(ev)) / sum(exp(ev - max(ev))))
+  expect_null(vb_q_m(tried[5, ]))
 })
 
 # ---- joint GReX mode -------------------------------------------------------------
@@ -819,4 +835,6 @@ test_that("pi_method: mean-field default, adaptive nodes and weights, grid uncha
   # m chosen with mean-field fits
   fm <- fmgptvb(sim$Y, sim$response_types, X_hat = sim$grex_gwas, n_draws = 0)
   expect_equal(fm$m, 2L)
+  expect_equal(names(which.max(fm$q_m)), "2")
+  expect_true(any(grepl("q(m): m = 1", capture.output(print(fm)), fixed = TRUE)))
 })

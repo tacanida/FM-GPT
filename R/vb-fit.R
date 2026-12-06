@@ -74,7 +74,17 @@
 #' grid points with the grid prior) goes up. Both gave the same accuracy in simulations;
 #' `"overfit"` is several times slower because the unneeded factors of the
 #' overfitted fit shrink slowly. The table of values tried is returned as
-#' `m_selection`.
+#' `m_selection`, and `q_m` turns the evidence of those fits into a variational
+#' posterior over the number of effective factors, \eqn{q(m) \propto
+#' \exp(\mathrm{evidence}_m)} (flat prior; the largest evidence per value of
+#' \eqn{m}). It costs nothing. Each evidence is a lower bound on
+#' \eqn{\log p(y \mid m)}, and the gap can differ between values of \eqn{m}; it
+#' covers only the values of \eqn{m} that were fitted (with `"forward"`, up to one
+#' more than the chosen \eqn{m}). The evidence of neighbouring values of \eqn{m}
+#' usually differs by tens or hundreds, so \eqn{q(m)} is nearly always close to 1
+#' at the chosen \eqn{m}: in simulations (204 data sets) it was above 0.93 at the
+#' chosen \eqn{m} in every one, including the 4 where that choice was wrong. A
+#' value well below 1 marks a close choice; a value near 1 does not confirm it.
 #'
 #' **Pseudo-draws.** With `n_draws > 0` the fit also holds `n_draws` independent
 #' draws from the variational posterior in `fit$draws`, in the format of
@@ -163,8 +173,9 @@
 #'   `pip_starts` holds the gene PIPs of each start (grid-averaged within the
 #'   start) and `starts` each start's log evidence (log of the sum over its grid
 #'   points of exp(ELBO) times the grid prior).
-#'   `m` is the number of factors and `m_selection` the table of values tried
-#'   when it was chosen (`NULL` if `m` was given).
+#'   `m` is the number of factors, `m_selection` the table of values tried
+#'   when it was chosen and `q_m` the variational posterior over the number of
+#'   effective factors tried, named by \eqn{m} (both `NULL` if `m` was given).
 #'   `grid` is a data frame with one row per fit (one per start for
 #'   `"mean_field"`, with `pi1`, `pi2` set to `NA`; the 9 nodes per start for
 #'   `"adaptive"`; the grid points for `"grid"`): ELBO, log weight, weight,
@@ -190,6 +201,8 @@
 #' # number of factors chosen from the data
 #' fit2 <- fmgptvb(sim$Y, sim$response_types, X_hat = sim$grex_gwas)
 #' fit2$m_selection
+#' # posterior over the number of factors tried (also printed with the fit)
+#' fit2$q_m
 #' }
 #' @export
 fmgptvb <- function(Y, response_types, X_hat = NULL,
@@ -327,6 +340,7 @@ fmgptvb <- function(Y, response_types, X_hat = NULL,
                                    runtime = proc.time()[["elapsed"]] - t0))
   fit$m <- m
   fit$m_selection <- m_selection
+  fit$q_m <- if (!is.null(m_selection)) vb_q_m(m_selection)
   fit$pi_method <- pi_method
   qf <- if (pi_method == "mean_field") fits else mf_fits
   if (pi_method != "grid") {
@@ -681,6 +695,10 @@ print.fmgptvb <- function(x, digits = 3, ...) {
     ci <- function(a, bb) sprintf("%.3f (95%% interval %.3f-%.3f)", a / (a + bb),
                                   stats::qbeta(0.025, a, bb), stats::qbeta(0.975, a, bb))
     cat("  q(pi1): mean", ci(b[["a1"]], b[["b1"]]), "\n  q(pi2): mean", ci(b[["a2"]], b[["b2"]]), "\n")
+  }
+  if (!is.null(x$q_m)) {
+    qs <- ifelse(x$q_m < 0.001, "<0.001", sprintf("%.3f", x$q_m))
+    cat("  q(m):", paste0("m = ", names(x$q_m), ": ", qs, collapse = ", "), "\n")
   }
   if (x$elbo_decreases > 0) cat("  WARNING: the ELBO decreased in", x$elbo_decreases, "sweeps\n")
   if (identical(x$mode, "joint")) {

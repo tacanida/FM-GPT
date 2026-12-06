@@ -211,3 +211,19 @@ vb_select_forward <- function(vd, dat, pr, ctrl, sub, m_max, epsilon, min_loadin
   tried$chosen[max(which(tried$accepted))] <- TRUE
   list(m = cur$m, best = cur, tried = tried, decreases = decreases)
 }
+
+# Variational posterior over the number of factors, from the fits made while
+# choosing m: q(m) proportional to exp(evidence) over the numbers of effective
+# factors tried (flat prior). A fit's evidence (ELBO + m_eff log 2, for "grid"
+# the first-pass grid evidence) is a lower bound on log p(y | m) + m log 2, so
+# the largest one per m is kept. A fit with columns failing the loading rule
+# counts for its effective factors: an empty column adds almost nothing to the
+# ELBO, and fmgpt() counts effective factors too. Fits with no effective factor
+# are left out. No cost: only the evidence already computed is used.
+vb_q_m <- function(tried) {
+  tab <- tried[tried$m_effective >= 1L, , drop = FALSE]
+  if (!nrow(tab)) return(NULL)
+  ev <- tapply(tab$evidence, tab$m_effective, max)
+  w <- exp(ev - max(ev))
+  stats::setNames(as.numeric(w / sum(w)), names(ev))
+}
