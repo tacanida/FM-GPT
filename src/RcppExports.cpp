@@ -82,6 +82,24 @@ BEGIN_RCPP
     return rcpp_result_gen;
 END_RCPP
 }
+// update_B_collapsed_cpp
+List update_B_collapsed_cpp(const arma::mat& S_xx, const arma::mat& S_xg, arma::mat b, arma::vec I_beta, arma::mat U_beta, double s2, double pi1, double pi2);
+RcppExport SEXP _FMGPT_update_B_collapsed_cpp(SEXP S_xxSEXP, SEXP S_xgSEXP, SEXP bSEXP, SEXP I_betaSEXP, SEXP U_betaSEXP, SEXP s2SEXP, SEXP pi1SEXP, SEXP pi2SEXP) {
+BEGIN_RCPP
+    Rcpp::RObject rcpp_result_gen;
+    Rcpp::RNGScope rcpp_rngScope_gen;
+    Rcpp::traits::input_parameter< const arma::mat& >::type S_xx(S_xxSEXP);
+    Rcpp::traits::input_parameter< const arma::mat& >::type S_xg(S_xgSEXP);
+    Rcpp::traits::input_parameter< arma::mat >::type b(bSEXP);
+    Rcpp::traits::input_parameter< arma::vec >::type I_beta(I_betaSEXP);
+    Rcpp::traits::input_parameter< arma::mat >::type U_beta(U_betaSEXP);
+    Rcpp::traits::input_parameter< double >::type s2(s2SEXP);
+    Rcpp::traits::input_parameter< double >::type pi1(pi1SEXP);
+    Rcpp::traits::input_parameter< double >::type pi2(pi2SEXP);
+    rcpp_result_gen = Rcpp::wrap(update_B_collapsed_cpp(S_xx, S_xg, b, I_beta, U_beta, s2, pi1, pi2));
+    return rcpp_result_gen;
+END_RCPP
+}
 // update_r_cpp
 double update_r_cpp(const arma::vec& y, const arma::vec& theta, double r, double c1, double c2);
 RcppExport SEXP _FMGPT_update_r_cpp(SEXP ySEXP, SEXP thetaSEXP, SEXP rSEXP, SEXP c1SEXP, SEXP c2SEXP) {
@@ -278,6 +296,7 @@ static const R_CallMethodDef CallEntries[] = {
     {"_FMGPT_update_Lambda_cpp", (DL_FUNC) &_FMGPT_update_Lambda_cpp, 6},
     {"_FMGPT_update_Lambda_ss_cpp", (DL_FUNC) &_FMGPT_update_Lambda_ss_cpp, 9},
     {"_FMGPT_update_B_block_cpp", (DL_FUNC) &_FMGPT_update_B_block_cpp, 9},
+    {"_FMGPT_update_B_collapsed_cpp", (DL_FUNC) &_FMGPT_update_B_collapsed_cpp, 8},
     {"_FMGPT_update_r_cpp", (DL_FUNC) &_FMGPT_update_r_cpp, 5},
     {"_FMGPT_update_r_ridge_cpp", (DL_FUNC) &_FMGPT_update_r_ridge_cpp, 9},
     {"_FMGPT_update_gamma_block_cpp", (DL_FUNC) &_FMGPT_update_gamma_block_cpp, 22},

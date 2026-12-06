@@ -313,6 +313,75 @@ List update_B_block_cpp(const arma::mat& S_xx, const arma::mat& S_xg,
   return List::create(_["b"] = b, _["I_beta"] = I_beta, _["U_beta"] = U_beta, _["B"] = B);
 }
 
+namespace {
+// log(exp(a) + exp(b)), safe when either is -Inf
+inline double log_add_exp(double a, double b) {
+  if (a == R_NegInf) return b;
+  if (b == R_NegInf) return a;
+  return a > b ? a + std::log1p(std::exp(b - a)) : b + std::log1p(std::exp(a - b));
+}
+}  // namespace
+
+//' Collapsed block update of (b_j, I_j, U_j.) for every gene (Eq. 2, W = I_m)
+//'
+//' Draws gene j's block jointly from its full conditional, with b_j and U_j
+//' integrated out of the draw of I_j and b_j integrated out of the draw of
+//' U_j. With W = I the factors are independent given the rest, so for factor l,
+//' r_jl = X_hat_j'(G_l - X_hat_{-j} B_{-j,l}) and c_j = X_hat_j' X_hat_j:
+//'   BF_jl = (1 + c_j s2)^{-1/2} exp(r_jl^2 s2 / (2 (1 + c_j s2)))
+//'   P(I_j = 1 | rest) = pi1 A_j / (pi1 A_j + 1 - pi1),  A_j = prod_l (1 - pi2 + pi2 BF_jl)
+//'   U_jl | I_j = 1 ~ Bern(pi2 BF_jl / (1 - pi2 + pi2 BF_jl)), independent over l
+//'   b_jl | I_j U_jl = 1 ~ N(s2 r_jl / (1 + c_j s2), s2 / (1 + c_j s2)), else N(0, s2)
+//'   (U_j. and b_j are prior draws when I_j = 0).
+//' Also returns the Rao-Blackwellized inclusion probability of each gene,
+//' P(I_j = 1 and some U_jl = 1 | rest) =
+//'   pi1 (A_j - (1 - pi2)^m) / (pi1 A_j + 1 - pi1),
+//' evaluated at the state just before gene j's update (a stationary state of
+//' the systematic scan), whose average over draws estimates the PIP.
+//' @noRd
+// [[Rcpp::export]]
+List update_B_collapsed_cpp(const arma::mat& S_xx, const arma::mat& S_xg,
+                            arma::mat b, arma::vec I_beta, arma::mat U_beta,
+                            double s2, double pi1, double pi2) {
+  const arma::uword p = b.n_rows, m = b.n_cols;
+  arma::mat B = b % U_beta;
+  B.each_col() %= I_beta;
+  arma::vec pip_rb(p);
+  const double lpi1 = std::log(pi1), l1mpi1 = std::log1p(-pi1);
+  const double lpi2 = std::log(pi2), l1mpi2 = std::log1p(-pi2);
+  const double sd_prior = std::sqrt(s2);
+  arma::vec lbf(m), lA(m);
+  for (arma::uword j = 0; j < p; ++j) {
+    const double c = S_xx(j, j);
+    const double v = s2 / (1.0 + c * s2);   // posterior variance of an included b_jl
+    arma::rowvec r = S_xg.row(j) - S_xx.row(j) * B + c * B.row(j);
+    double LA = 0.0;
+    for (arma::uword l = 0; l < m; ++l) {
+      lbf(l) = -0.5 * std::log1p(c * s2) + 0.5 * r(l) * r(l) * v;
+      lA(l) = log_add_exp(l1mpi2, lpi2 + lbf(l));
+      LA += lA(l);
+    }
+    // P(I_j = 1 | rest)
+    const double log_on = lpi1 + LA, log_den = log_add_exp(log_on, l1mpi1);
+    const double L0 = m * l1mpi2;           // log P(all U = 0 | I = 1, data) * A_j
+    const double gap = L0 - LA;             // <= 0
+    pip_rb(j) = gap >= 0.0 ? 0.0 : std::exp(log_on - log_den + std::log1p(-std::exp(gap)));
+    I_beta(j) = R::unif_rand() < std::exp(log_on - log_den) ? 1.0 : 0.0;
+    for (arma::uword l = 0; l < m; ++l) {
+      const double pu = I_beta(j) == 1.0 ? std::exp(lpi2 + lbf(l) - lA(l)) : pi2;
+      U_beta(j, l) = R::unif_rand() < pu ? 1.0 : 0.0;
+      if (I_beta(j) == 1.0 && U_beta(j, l) == 1.0) {
+        b(j, l) = v * r(l) + std::sqrt(v) * R::norm_rand();
+      } else {
+        b(j, l) = sd_prior * R::norm_rand();
+      }
+    }
+    B.row(j) = I_beta(j) * (U_beta.row(j) % b.row(j));
+  }
+  return List::create(_["b"] = b, _["I_beta"] = I_beta, _["U_beta"] = U_beta, _["B"] = B,
+                      _["pip_rb"] = pip_rb);
+}
+
 //' Negative-binomial dispersion r_k via the Chinese restaurant table augmentation
 //'
 //' L = sum_i sum_{t=1}^{y_i} Bern(r / (r + t - 1)),

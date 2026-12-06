@@ -376,6 +376,11 @@ update_alpha_factor <- function(st, dat, pr) {
 }
 
 # Step 10: gene effects, indicators and their hyperparameters.
+# gene_update = "conditional" (0.6.0 and earlier) draws b_j, then I_j | b_j, then each
+# U_jl | b_j, U_j(-l) (update_B_block_cpp). "collapsed" (default) draws gene j's block
+# (b_j, I_j, U_j.) jointly, integrating b_j and U_j out of the draw of I_j
+# (update_B_collapsed_cpp), and stores the Rao-Blackwellized inclusion
+# probabilities in st$pip_rb.
 update_gene_block <- function(st, dat, pr) {
   G <- st$F_mat
   if (dat$has_cov && dat$cov_level == "factor") G <- G - dat$C %*% st$alpha
@@ -386,8 +391,13 @@ update_gene_block <- function(st, dat, pr) {
     S_xx <- st$S_xx
     S_xg <- crossprod(st$Gamma, crossprod(dat$Z_gwas, G))
   }
-  res <- update_B_block_cpp(S_xx, S_xg, st$b, st$I_beta, st$U_beta, diag(ncol(st$b)),
-                            st$s2, st$pi1, st$pi2)
+  if (identical(dat$gene_update, "collapsed")) {
+    res <- update_B_collapsed_cpp(S_xx, S_xg, st$b, st$I_beta, st$U_beta, st$s2, st$pi1, st$pi2)
+    st$pip_rb <- as.numeric(res$pip_rb)
+  } else {
+    res <- update_B_block_cpp(S_xx, S_xg, st$b, st$I_beta, st$U_beta, diag(ncol(st$b)),
+                              st$s2, st$pi1, st$pi2)
+  }
   st$b <- res$b
   st$I_beta <- as.numeric(res$I_beta)
   st$U_beta <- res$U_beta

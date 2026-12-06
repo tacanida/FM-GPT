@@ -66,6 +66,27 @@ update_B_block_cpp <- function(S_xx, S_xg, b, I_beta, U_beta, W, s2, pi1, pi2) {
     .Call(`_FMGPT_update_B_block_cpp`, S_xx, S_xg, b, I_beta, U_beta, W, s2, pi1, pi2)
 }
 
+#' Collapsed block update of (b_j, I_j, U_j.) for every gene (Eq. 2, W = I_m)
+#'
+#' Draws gene j's block jointly from its full conditional, with b_j and U_j
+#' integrated out of the draw of I_j and b_j integrated out of the draw of
+#' U_j. With W = I the factors are independent given the rest, so for factor l,
+#' r_jl = X_hat_j'(G_l - X_hat_{-j} B_{-j,l}) and c_j = X_hat_j' X_hat_j:
+#'   BF_jl = (1 + c_j s2)^{-1/2} exp(r_jl^2 s2 / (2 (1 + c_j s2)))
+#'   P(I_j = 1 | rest) = pi1 A_j / (pi1 A_j + 1 - pi1),  A_j = prod_l (1 - pi2 + pi2 BF_jl)
+#'   U_jl | I_j = 1 ~ Bern(pi2 BF_jl / (1 - pi2 + pi2 BF_jl)), independent over l
+#'   b_jl | I_j U_jl = 1 ~ N(s2 r_jl / (1 + c_j s2), s2 / (1 + c_j s2)), else N(0, s2)
+#'   (U_j. and b_j are prior draws when I_j = 0).
+#' Also returns the Rao-Blackwellized inclusion probability of each gene,
+#' P(I_j = 1 and some U_jl = 1 | rest) =
+#'   pi1 (A_j - (1 - pi2)^m) / (pi1 A_j + 1 - pi1),
+#' evaluated at the state just before gene j's update (a stationary state of
+#' the systematic scan), whose average over draws estimates the PIP.
+#' @noRd
+update_B_collapsed_cpp <- function(S_xx, S_xg, b, I_beta, U_beta, s2, pi1, pi2) {
+    .Call(`_FMGPT_update_B_collapsed_cpp`, S_xx, S_xg, b, I_beta, U_beta, s2, pi1, pi2)
+}
+
 #' Negative-binomial dispersion r_k via the Chinese restaurant table augmentation
 #'
 #' L = sum_i sum_{t=1}^{y_i} Bern(r / (r + t - 1)),

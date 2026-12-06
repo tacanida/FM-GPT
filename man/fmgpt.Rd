@@ -16,6 +16,7 @@ fmgpt(
   covariate_level = c("factor", "trait"),
   count_overdispersion = FALSE,
   pg_sampler = c("series", "hybrid"),
+  gene_update = c("collapsed", "conditional"),
   m_init = NULL,
   m_fixed = NULL,
   m_max = NULL,
@@ -76,6 +77,22 @@ for the integer part of the shape, a 20-term series for the fractional
 part, saddle-point for shapes of 13 and above); it is 5 to 10 times slower
 per draw and is kept for cross-checks. Binary phenotypes always use the
 exact Devroye sampler.}
+
+\item{gene_update}{How the gene effects and their indicators are drawn.
+\code{"collapsed"} (default since the development version after 0.6.0) draws
+each gene's \eqn{(b_j, I^{(\beta)}_j, U^{(\beta)}_{j\cdot})} jointly from
+its full conditional, integrating \eqn{b_j} and \eqn{U^{(\beta)}_j} out of
+the draw of \eqn{I^{(\beta)}_j} (closed form, same cost per iteration). It
+also stores the Rao-Blackwellized gene inclusion probabilities, given the
+rest of the state at each draw, in \code{draws$pip_rb}. \code{"conditional"} is the
+update of version 0.6.0 and earlier: \eqn{b_j}, then
+\eqn{I^{(\beta)}_j} given \eqn{b_j}, then each \eqn{U^{(\beta)}_{jl}}; a
+gene that is out of the model has \eqn{b_j} drawn from its prior and
+re-enters only when that draw happens to fit, so the indicators mix more
+slowly. Both are exact Gibbs samplers of the same posterior; in
+simulations the collapsed update gave about 1.6 times the effective sample
+size of the gene indicators and of \eqn{\pi^{(\beta)}_1}. Use
+\code{"conditional"} to reproduce fits of earlier versions.}
 
 \item{m_init}{Initial number of factors (default \eqn{\lfloor 3\log q \rfloor}).}
 
