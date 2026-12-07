@@ -159,10 +159,25 @@
 #'   so it is the default for spike-and-slab fits
 #'   (`loading_prior = "spike_slab"`), for which it also reports inclusion
 #'   probabilities; rotating would mix zero and nonzero loadings.
+#'   `"varimax_match"` rotates each draw on its own: its leading `k` principal
+#'   directions are varimax-rotated and then matched to the (varimax)
+#'   reference by permutation and sign, as in MatchAlign (Poworoznek, Ferrari
+#'   and Dunson, 2021). Unlike Procrustes, which pulls every draw onto the
+#'   reference, this keeps the posterior uncertainty about where the varimax
+#'   factors lie, so per-factor intervals are wider (experimental).
 #' @param probs Quantiles for the credible intervals.
+#' @param reference Optional \eqn{q \times k} matrix of reference loadings
+#'   (rows in the order of the phenotypes). The draws are then aligned to it
+#'   as given (no varimax, reordering, sign change or update), and `k` and
+#'   `threshold` are ignored. Aligning several fits of the same phenotypes
+#'   (e.g. one per region) to one reference makes their factors comparable;
+#'   [factor_genetic()] does this for a list of fits.
 #' @return An object of class `fmgpt_factors`: lists `Lambda`, `B` and (when
 #'   available) `alpha`, each with posterior `mean`, `lower`, `upper` and
-#'   `significant` (credible interval excludes 0) matrices; the aligned `draws`;
+#'   `significant` (credible interval excludes 0) matrices; the aligned `draws`
+#'   (with `resid_var`, \eqn{S \times k}: the residual variance of each aligned
+#'   factor, \eqn{diag(R_s^\top R_s)}, 1 unless the draw has fewer factors than
+#'   the reference or, with `"match"`, no column matched to it);
 #'   the `reference` loadings; `k`; `share`, the share of loading variance of
 #'   each aligned factor; `rotation`; and `probs`. With `rotation = "match"`,
 #'   `inclusion` holds the posterior probabilities that each loading
@@ -179,10 +194,10 @@
 #' round(af$Lambda$mean, 2)
 #' @export
 align_factors <- function(fit, k = NULL, threshold = 0.05, rotation = NULL,
-                          probs = c(0.025, 0.975)) {
+                          probs = c(0.025, 0.975), reference = NULL) {
   stopifnot(inherits(fit, "fmgpt"))
   rotation <- rotation %||% (if (is_spike_slab_fit(fit)) "match" else "varimax")
-  rotation <- match.arg(rotation, c("varimax", "none", "match"))
+  rotation <- match.arg(rotation, c("varimax", "none", "match", "varimax_match"))
   # CUSP fits: only active factors are aligned (inactive columns set to zero)
   L <- active_lambda_draws(fit)
   B <- active_lambda_draws(fit, fit$draws$B)
@@ -192,37 +207,30 @@ align_factors <- function(fit, k = NULL, threshold = 0.05, rotation = NULL,
   mvec <- fit$draws$m
   LL <- matrix(0, q, q)
   for (s in seq_len(S)) LL <- LL + tcrossprod(matrix(L[s, , seq_len(mvec[s])], q))
-  e <- eigen(LL / S, symmetric = TRUE)
-  ev <- pmax(e$values, 0)
-  share_all <- ev / sum(ev)
-  if (is.null(k)) k <- max(1L, sum(share_all >= threshold))
-  k <- as.integer(min(k, q, max(mvec)))
-  ref <- e$vectors[, seq_len(k), drop = FALSE] %*% diag(sqrt(ev[seq_len(k)]), k)
-  if (rotation %in% c("varimax", "match") && k > 1) ref <- ref %*% stats::varimax(ref)$rotmat
-  ref <- ref[, order(-colSums(ref^2)), drop = FALSE]
-  # Sign convention: loadings of each factor sum to a positive number (the
-  # usual EFA convention); the largest loading decides near-balanced columns.
-  orient <- function(ref) {
-    sgn <- sign(colSums(ref))
-    tie <- abs(colSums(ref)) < 1e-8 * sqrt(colSums(ref^2))
-    sgn[tie] <- sign(ref[cbind(apply(abs(ref), 2, which.max), seq_len(ncol(ref)))])[tie]
-    sgn[sgn == 0] <- 1
-    sweep(ref, 2, sgn, `*`)
+  ev <- pmax(eigen(LL / S, symmetric = TRUE, only.values = TRUE)$values, 0)
+  fixed_ref <- !is.null(reference)
+  if (fixed_ref) {
+    ref <- check_reference(reference, fit$phenotype_names)
+    k <- ncol(ref)
+    fac <- colnames(ref)
+  } else {
+    ref <- reference_loadings(LL / S, k, threshold, rotation, max(mvec))
+    k <- ncol(ref)
+    fac <- paste0("F", seq_len(k))
+    dimnames(ref) <- list(fit$phenotype_names, fac)
   }
-  ref <- orient(ref)
-  fac <- paste0("F", seq_len(k))
-  dimnames(ref) <- list(fit$phenotype_names, fac)
 
   has_alpha <- !is.null(fit$draws$alpha) && identical(fit$covariate_level, "factor")
   La <- array(NA_real_, c(S, q, k))
   Ba <- array(NA_real_, c(S, p, k))
+  Ra <- matrix(NA_real_, S, k)
   if (has_alpha) {
     d <- dim(fit$draws$alpha)[2]
     Aa <- array(NA_real_, c(S, d, k))
   }
   if (rotation == "match") {
     # match every draw to the reference, then to the mean of the matched draws
-    for (pass in 1:2) {
+    for (pass in if (fixed_ref) 2L else 1:2) {
       maps <- lapply(seq_len(S), function(s) match_columns(matrix(L[s, , seq_len(mvec[s])], q), ref))
       Lm <- array(0, c(S, q, k))
       for (s in seq_len(S)) Lm[s, , ] <- apply_match(matrix(L[s, , seq_len(mvec[s])], q), maps[[s]], k)
@@ -232,7 +240,7 @@ align_factors <- function(fit, k = NULL, threshold = 0.05, rotation = NULL,
         ok <- colSums(new_ref^2) > 0
         ref[, ok] <- new_ref[, ok]
         o <- order(-colSums(ref^2))
-        ref <- orient(ref[, o, drop = FALSE])
+        ref <- orient_reference(ref[, o, drop = FALSE])
         dimnames(ref) <- list(fit$phenotype_names, fac)
       }
     }
@@ -240,7 +248,22 @@ align_factors <- function(fit, k = NULL, threshold = 0.05, rotation = NULL,
       ms <- seq_len(mvec[s])
       La[s, , ] <- Lm[s, , ]
       Ba[s, , ] <- apply_match(matrix(B[s, , ms], p), maps[[s]], k)
+      Ra[s, ] <- as.numeric(maps[[s]]$col > 0)
       if (has_alpha) Aa[s, , ] <- apply_match(matrix(fit$draws$alpha[s, , ms], d), maps[[s]], k)
+    }
+  } else if (rotation == "varimax_match") {
+    # each draw's own leading k directions, varimax-rotated, then matched to the
+    # reference by permutation and sign: the draw's uncertainty about where the
+    # varimax factors lie is kept (instead of pulling every draw onto the
+    # reference as Procrustes does)
+    for (s in seq_len(S)) {
+      ms <- seq_len(mvec[s])
+      Ls <- matrix(L[s, , ms], q)
+      R <- varimax_match_rotation(Ls, ref)
+      Ra[s, ] <- colSums(R^2)
+      La[s, , ] <- Ls %*% R
+      Ba[s, , ] <- matrix(B[s, , ms], p) %*% R
+      if (has_alpha) Aa[s, , ] <- matrix(fit$draws$alpha[s, , ms], d) %*% R
     }
   } else {
     for (s in seq_len(S)) {
@@ -248,6 +271,7 @@ align_factors <- function(fit, k = NULL, threshold = 0.05, rotation = NULL,
       Ls <- matrix(L[s, , ms], q)
       sv <- svd(crossprod(Ls, ref))
       R <- sv$u %*% t(sv$v)
+      Ra[s, ] <- colSums(R^2)
       La[s, , ] <- Ls %*% R
       Ba[s, , ] <- matrix(B[s, , ms], p) %*% R
       if (has_alpha) Aa[s, , ] <- matrix(fit$draws$alpha[s, , ms], d) %*% R
@@ -268,7 +292,7 @@ align_factors <- function(fit, k = NULL, threshold = 0.05, rotation = NULL,
   dimnames(La) <- list(NULL, fit$phenotype_names, fac)
   dimnames(Ba) <- list(NULL, fit$gene_names, fac)
   out <- list(Lambda = summarise(La, fit$phenotype_names), B = summarise(Ba, fit$gene_names),
-              draws = list(Lambda = La, B = Ba), reference = ref, k = k,
+              draws = list(Lambda = La, B = Ba, resid_var = Ra), reference = ref, k = k,
               share = stats::setNames(colSums(ref^2) / sum(ev), fac), rotation = rotation,
               probs = probs)
   if (rotation == "match") {
@@ -313,6 +337,67 @@ print.fmgpt_factors <- function(x, digits = 2, ...) {
 # algorithm on the padded square problem), with the sign of each assigned
 # column's cross-product. Returns, per reference factor, the draw column (0 =
 # none) and the sign.
+# Reference loadings for align_factors(): the leading k eigen-directions of a
+# rotation-invariant q x q matrix LL (the posterior mean of Lambda Lambda'),
+# scaled by the square roots of their eigenvalues, varimax-rotated (unless
+# rotation = "none"), ordered by size and oriented so that each column sums to
+# a positive number. k = NULL: directions with at least `threshold` of the
+# loading variance.
+reference_loadings <- function(LL, k, threshold, rotation, max_m) {
+  q <- nrow(LL)
+  e <- eigen(LL, symmetric = TRUE)
+  ev <- pmax(e$values, 0)
+  share_all <- ev / sum(ev)
+  if (is.null(k)) k <- max(1L, sum(share_all >= threshold))
+  k <- as.integer(min(k, q, max_m))
+  ref <- e$vectors[, seq_len(k), drop = FALSE] %*% diag(sqrt(ev[seq_len(k)]), k)
+  if (rotation %in% c("varimax", "match", "varimax_match") && k > 1) {
+    ref <- ref %*% stats::varimax(ref)$rotmat
+  }
+  ref <- ref[, order(-colSums(ref^2)), drop = FALSE]
+  orient_reference(ref)
+}
+
+# Sign convention: loadings of each factor sum to a positive number (the
+# usual EFA convention); the largest loading decides near-balanced columns.
+orient_reference <- function(ref) {
+  sgn <- sign(colSums(ref))
+  tie <- abs(colSums(ref)) < 1e-8 * sqrt(colSums(ref^2))
+  sgn[tie] <- sign(ref[cbind(apply(abs(ref), 2, which.max), seq_len(ncol(ref)))])[tie]
+  sgn[sgn == 0] <- 1
+  sweep(ref, 2, sgn, `*`)
+}
+
+check_reference <- function(reference, traits) {
+  ref <- as.matrix(reference)
+  if (!is.numeric(ref) || nrow(ref) != length(traits) || ncol(ref) < 1L || anyNA(ref)) {
+    stop("`reference` must be a numeric matrix with one row per phenotype and no missing values.",
+         call. = FALSE)
+  }
+  if (!is.null(rownames(ref)) && !is.null(traits) && !identical(rownames(ref), traits)) {
+    stop("The rows of `reference` must be the phenotypes, in the order of the fit.", call. = FALSE)
+  }
+  dimnames(ref) <- list(traits, colnames(ref) %||% paste0("F", seq_len(ncol(ref))))
+  ref
+}
+
+# Rotation (m x k, orthonormal columns or zero columns) taking a draw's
+# loadings Ls (q x m) to its own leading min(m, k) principal directions,
+# varimax-rotated, with the columns then permuted and sign-flipped to match
+# the reference (q x k). Reference factors left without a column get zeros.
+varimax_match_rotation <- function(Ls, ref) {
+  m <- ncol(Ls)
+  k <- ncol(ref)
+  kk <- min(m, k)
+  V <- svd(Ls, nu = 0, nv = kk)$v                 # m x kk
+  if (kk > 1) V <- V %*% stats::varimax(Ls %*% V)$rotmat
+  map <- match_columns(Ls %*% V, ref)
+  R <- matrix(0, m, k)
+  on <- map$col > 0
+  if (any(on)) R[, on] <- sweep(V[, map$col[on], drop = FALSE], 2, map$sign[on], `*`)
+  R
+}
+
 match_columns <- function(Ls, ref) {
   m <- ncol(Ls)
   k <- ncol(ref)

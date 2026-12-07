@@ -1,5 +1,81 @@
 # FMGPT (development version)
 
+## Genetic variance and genetic correlation of the factors (experimental)
+
+* New `factor_genetic()`: the factor-level counterpart of `genetic_cor()`.
+  Every gene effect on the traits passes through the factors, so the trait
+  genetic covariance is $G = \Lambda K \Lambda^\top$ with
+  $K = B^\top \Sigma_x B$, the genetic covariance of the factors; with many
+  phenotypes $K$ summarises the $q \times q$ matrix of `genetic_cor()` in a
+  few numbers. On aligned factors (by default each draw varimax-rotated on
+  its own and matched to a varimax reference, see below) it returns each factor's
+  `h2` through GReX ($K_{ll}/(K_{ll}+1)$), the genetic correlation `rg` of the
+  factors, each gene's share of each factor's variance, and the share of the
+  genetic variance kept by the alignment (`captured`). It also returns the
+  **genetic axes**, which need no alignment: the spectrum of the standardized
+  trait genetic covariance, with its effective number `n_eff` (how many
+  independent directions the genes move the phenome in) and the traits
+  loading on each axis. Gene effects on factors without signal are left out
+  by default (`factors = "active"`, as in `pip()`).
+* A list of fits (one per region) is aligned to one reference built from all
+  regions, so a factor is the same in every region. The regions' $K$ are put
+  on the scale of their own factor variance before they are added, because
+  each regional fit scales its factors by the genetic variance the other
+  regions leave in its residual; the regions' factor `h2` then add up.
+  This is exact when the regions' factors are genetically uncorrelated and
+  approximate otherwise (see the simulations below).
+* New `plot_factor_genetic()` (and `print()`/`plot()` methods): factor `h2`
+  with intervals, factor `rg`, gene shares and the genetic axes.
+* `align_factors()` gains `reference`, a $q \times k$ matrix of loadings to
+  align to as given (e.g. the `reference` of another fit or result, or a
+  target pattern), and returns `draws$resid_var`, the residual variance of
+  each aligned factor. New `rotation = "varimax_match"`: each draw's own
+  leading `k` directions are varimax-rotated and then matched to the
+  reference by permutation and sign (as in MatchAlign), instead of being
+  rotated onto the reference by Procrustes. Procrustes pulls every draw onto
+  the reference, which hides the posterior uncertainty about where the
+  varimax factors lie; `"varimax_match"` keeps it. It is the default of
+  `factor_genetic()` under the MGP prior; the default of `align_factors()`
+  is unchanged.
+* Simulations (40 traits, 3 factors, 3000 GWAS samples, 10 data sets per
+  design, 2 chains), with the default per-draw varimax alignment:
+  * With sparse true loadings varimax recovered all true factors
+    (|correlation of loadings| at least 0.9: 120 of 120 in four single-region
+    designs: mixed or continuous traits, one to three causal genes, factor
+    `h2` 0.03 or 0.1). Factor `h2` was within 0.006-0.011 of the truth on
+    average, with 96-100% coverage of 95% intervals. Factor `rg` correlated
+    0.99-1.00 with the truth, covered it in 84-100% of pairs, and never had
+    the wrong sign when its interval excluded 0. With several causal genes,
+    gene shares correlated 0.85-0.97 with the truth; non-causal genes had
+    shares of at most 0.003. Factors without genetic signal were flagged
+    negligible in 25 of 26 cases.
+  * Procrustes alignment onto the reference (`rotation = "varimax"`) gave the
+    same estimates but intervals 7-14% narrower that covered factor `h2` in
+    only 81-89% of cases, against 91-95% for the trait `h2` of
+    `genetic_cor()` on the same fits: the shortfall came from the alignment.
+  * The effective number of genetic axes and the leading axis's share
+    matched the truth in every design (correlation 0.95-1.00 over data sets
+    where it varied; 90-100% coverage).
+  * With dense loadings (each factor on 60% of the traits) varimax recovered
+    only 16 of 30 true factors. Against the truth expressed in the estimated
+    (varimax) factors, coverage was 93% for `h2` and 96% for `rg`: the
+    estimates are right for the factors returned, which may not be the
+    generating ones.
+  * Four regions with independent signal (one causal gene each, factor `h2`
+    0.15 in all): 29 of 30 factors recovered, pooled factor `h2` bias
+    -0.002 with 93% coverage, `rg` coverage 100%. Without the rescaling of
+    each region's $K$ the pooled `h2` was biased upward (+0.009).
+  * Four regions with strong signal on several factors at once (factor `h2`
+    0.3): pooled `h2` bias -0.002 with 93% coverage (67% with Procrustes),
+    but `rg` intervals covered the truth in only 80% of pairs (60% with
+    Procrustes), because each region's factors mix differently. Projecting
+    each region's trait genetic covariance on the reference loadings instead
+    was more biased (-0.033, and -0.008 with independent signal), so it was
+    not kept.
+  * Interpretation shrinks from about 110-620 trait pairs with signal to 3
+    factor pairs. `factor_genetic()` took about 2 s per fit of 4000 draws
+    (`genetic_cor()` 2.4 s) and under 10 s for four regions.
+
 ## PIPs count only factors that carry signal (changes reported PIPs)
 
 * `pip()` has a new argument `factors`, default `"active"`: a gene counts as

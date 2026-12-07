@@ -9,7 +9,8 @@ align_factors(
   k = NULL,
   threshold = 0.05,
   rotation = NULL,
-  probs = c(0.025, 0.975)
+  probs = c(0.025, 0.975),
+  reference = NULL
 )
 }
 \arguments{
@@ -31,14 +32,30 @@ column get zeros; the reference is then replaced by the mean of the
 matched draws and the matching repeated once. Matching keeps exact zeros,
 so it is the default for spike-and-slab fits
 (\code{loading_prior = "spike_slab"}), for which it also reports inclusion
-probabilities; rotating would mix zero and nonzero loadings.}
+probabilities; rotating would mix zero and nonzero loadings.
+\code{"varimax_match"} rotates each draw on its own: its leading \code{k} principal
+directions are varimax-rotated and then matched to the (varimax)
+reference by permutation and sign, as in MatchAlign (Poworoznek, Ferrari
+and Dunson, 2021). Unlike Procrustes, which pulls every draw onto the
+reference, this keeps the posterior uncertainty about where the varimax
+factors lie, so per-factor intervals are wider (experimental).}
 
 \item{probs}{Quantiles for the credible intervals.}
+
+\item{reference}{Optional \eqn{q \times k} matrix of reference loadings
+(rows in the order of the phenotypes). The draws are then aligned to it
+as given (no varimax, reordering, sign change or update), and \code{k} and
+\code{threshold} are ignored. Aligning several fits of the same phenotypes
+(e.g. one per region) to one reference makes their factors comparable;
+\code{\link[=factor_genetic]{factor_genetic()}} does this for a list of fits.}
 }
 \value{
 An object of class \code{fmgpt_factors}: lists \code{Lambda}, \code{B} and (when
 available) \code{alpha}, each with posterior \code{mean}, \code{lower}, \code{upper} and
-\code{significant} (credible interval excludes 0) matrices; the aligned \code{draws};
+\code{significant} (credible interval excludes 0) matrices; the aligned \code{draws}
+(with \code{resid_var}, \eqn{S \times k}: the residual variance of each aligned
+factor, \eqn{diag(R_s^\top R_s)}, 1 unless the draw has fewer factors than
+the reference or, with \code{"match"}, no column matched to it);
 the \code{reference} loadings; \code{k}; \code{share}, the share of loading variance of
 each aligned factor; \code{rotation}; and \code{probs}. With \code{rotation = "match"},
 \code{inclusion} holds the posterior probabilities that each loading
