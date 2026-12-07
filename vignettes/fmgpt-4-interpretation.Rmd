@@ -579,6 +579,64 @@ previous section to within
 scale. `pr$lower` and `pr$upper` hold 95% credible intervals for each
 prediction.
 
+# Genetic correlation through GReX
+
+The gene → phenotype effects above are one gene at a time. `genetic_cor()`
+summarizes what all the genes of a region do to the phenome together. With
+$\beta = B\Lambda^\top$ and $\Sigma_x$ the correlation of the GReX, each
+posterior draw gives the genetic covariance of the traits through GReX,
+$$G = \beta^\top \Sigma_x \beta ,$$
+and from it
+
+* $h^2_k = G_{kk} / V_k$, the share of trait $k$'s latent variance $V_k$
+  explained by the region's GReX (on the liability scale for binary and
+  count traits);
+* $r_{g,kk'} = G_{kk'} / \sqrt{G_{kk} G_{k'k'}}$, the **genetic correlation**
+  through GReX: do the genes that raise one trait also raise the other?
+* the overall latent correlation of the traits, for comparison.
+
+All three are invariant to rotations of the factors, so no alignment is
+needed. Given a list of fits, one per region, `genetic_cor()` adds the
+regions' $G$ draw by draw, which assumes the regions' GReX are independent.
+With a single causal gene, $r_g$ is $\pm 1$ by construction, so pool regions
+before reading $r_g$ as more than a sign.
+
+```{r genetic-cor, fig.width = 7, fig.height = 4.5}
+gc <- genetic_cor(unname(fits))   # the four loci pooled
+plot_genetic_cor(gc, which = "rg")
+```
+
+```{r genetic-cor-h2, fig.width = 7, fig.height = 3.5}
+plot_genetic_cor(gc, which = "h2")
+```
+
+```{r genetic-cor-truth, include = FALSE}
+GB <- with(ehr$truth, crossprod(B, cov(grex_gwas) %*% B))   # true B' Sigma_x B
+rg_axes <- GB[1, 2] / sqrt(GB[1, 1] * GB[2, 2])
+cardio <- c("afib", "mi", "ulcerative_colitis", "crp", "cardiology_visits")
+metab <- c("bmi", "hba1c", "hypothyroidism", "gallstones", "prescriptions")
+cross <- gc$rg$mean[cardio, metab]
+```
+
+The pooled $r_g$ shows the two disease axes: the cardio-inflammatory traits
+have $r_g$ near 1 with each other, as do the metabolic traits, and the two
+groups are negatively correlated ($r_g$ `r rng(cross)`), because A3 raises
+one axis and lowers the other. The pairs with ulcerative colitis, the
+cardio-inflammatory trait with the least genetic variance, are the weakest
+and their credible intervals include 0. In the simulation the genetic correlation of
+the two axes is `r r2(rg_axes)`. Hypertension loads on both axes and sits in
+between. `r tools::toTitleCase(lst(pheno_label[gc$h2$trait[gc$h2$negligible]]))` has almost no genetic
+variance through these loci ($h^2$ below 5% of the largest, set by
+`h2_rel_min`), so its $r_g$ is greyed out: it is a ratio of tiny covariances,
+with credible intervals that include 0. `gc$h2`, `gc$rg` and `gc$latent_cor`
+hold the means and 95% credible intervals, and `gc$draws` the draws.
+
+<div class="calloutwarn">
+In joint mode, $\Sigma_x$ is computed from the posterior-mean SNP weights, so
+the uncertainty in the weights is not carried into $G$. In plug-in mode
+$\Sigma_x$ is the GReX correlation the fit was given.
+</div>
+
 # A checklist for a real EHR study
 
 | Question | Where to look | What a good answer looks like |
@@ -589,6 +647,7 @@ prediction.
 | Which genes are causal? | `pip()` pooled over loci, then `bfdr()` (vignette 3) | a few genes per locus, not the whole LD block |
 | Which conditions does a gene affect? | `trait_claims()`, `summary(fit)`, `plot_effects()`, `plot_paths()` | selected claims consistent with the axes the gene acts on; none on negative controls |
 | Is a gene pleiotropic? | `pleiotropy()`, `plot_paths()` | a high joint probability of effects on several groups of traits |
+| Which traits share genetics through GReX? | `genetic_cor()` on all loci pooled, `plot_genetic_cor()` | $r_g$ consistent with the axes; traits with negligible $h^2$ greyed out |
 | Any binary trait unstable? | warnings; `fit$draws$communality` | binary communalities well below 0.9 |
 | Does the model fit the data? | `fmgpt(ppc = TRUE)`, `ppc()`, `plot_ppc()` (vignette 2) | no extreme p-values; replicated distributions and trait correlations cover the observed ones |
 

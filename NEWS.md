@@ -1,5 +1,28 @@
 # FMGPT (development version)
 
+## Genetic variance and genetic correlation through GReX (experimental)
+
+* New `genetic_cor()`: for each posterior draw, the genetic covariance of the
+  latent traits carried by the region's GReX, $G = \beta^\top\Sigma_x\beta$
+  with $\beta = B\Lambda^\top$. It returns each trait's regional
+  expression-mediated heritability `h2` (share of its covariate-adjusted
+  latent variance), the genetic correlation `rg` between traits, the latent
+  correlation of the traits for comparison, and per-gene shares `h2_gene`.
+  All are rotation invariant (no factor alignment needed). A list of fits (one
+  per region) pools regions by adding their genetic covariances draw by draw.
+  Traits with negligible `h2` (below `h2_rel_min = 0.05` of the largest) are
+  flagged, since their `rg` is noise.
+* New `plot_genetic_cor()` (and `plot()` on the result): heatmaps of `rg` and
+  of the latent correlation, and `h2` with credible intervals.
+* In simulations (40 data sets, continuous and mixed traits) the posterior
+  means tracked the truth (correlation 0.90-0.93 for `h2`, 0.97-0.99 for
+  `rg`); coverage of 95% intervals was 0.93-0.96 for `h2` and 0.90-0.91 for
+  `rg`; an `rg` whose interval excluded 0 had the wrong sign in 0-0.7% of
+  pairs, and a pair involving a trait without genetic signal had an interval
+  excluding 0 in 0-0.4%. With one causal gene `rg` is $\pm 1$ by
+  construction; pool regions for genome-wide patterns. In joint mode
+  $\Sigma_x$ is taken at the posterior-mean weights.
+
 ## Collapsed gene update (new default; changes default fits)
 
 * New `gene_update` argument of `fmgpt()`, default `"collapsed"`: each gene's
