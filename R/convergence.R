@@ -99,12 +99,52 @@ chain_labels <- function(fit) {
 
 # Indicator matrix Z[s, j] = 1 when gene j has a nonzero effect on some factor
 # at draw s (the event whose frequency is the PIP).
-inclusion_draws <- function(fit) {
+# Gene inclusion per draw (S x p logical): B_jl != 0 for some factor l that
+# carries signal (factors = "active", the definition of pip()), or for any
+# factor (factors = "all"). Variational fits always use "all", to agree with
+# their exact PIPs.
+inclusion_draws <- function(fit, factors = c("active", "all")) {
+  factors <- match.arg(factors)
   B <- fit$draws$B
-  Z <- apply(!is.na(B) & B != 0, c(1, 2), any)
+  nz <- !is.na(B) & B != 0
+  if (factors == "active" && !inherits(fit, "fmgptvb")) nz <- nz & active_mask(fit)
+  Z <- apply(nz, c(1, 2), any)
   Z <- matrix(Z, dim(B)[1], dim(B)[2])
   colnames(Z) <- fit$gene_names
   Z
+}
+
+# Factor columns of each draw that carry signal (S x m_max logical, FALSE for
+# columns that do not exist): those the adaptation step would keep. Under the
+# MGP prior, at least min(min_loadings, q) loadings with |lambda*_kl| >=
+# epsilon (standardized loadings; raw loadings with truncation = "raw").
+# Spike-and-slab: at least that many nonzero loadings. CUSP: the active
+# columns (draws$active). The adaptation keeps a spare column whose loadings
+# are near zero; a gene that acts only on it affects no phenotype.
+active_factor_draws <- function(fit) {
+  dr <- fit$draws
+  set <- fit$settings
+  q <- dim(dr$Lambda)[2]
+  k <- min(set$min_loadings %||% 2L, q)
+  if (is_cusp_fit(fit) && !is.null(dr$active)) return(!is.na(dr$active) & dr$active)
+  if (is_spike_slab_fit(fit)) {
+    big <- !is.na(dr$Lambda) & dr$Lambda != 0
+  } else {
+    L <- if (identical(set$truncation %||% "standardized", "raw")) dr$Lambda else dr$Lambda_std
+    if (is.null(L)) {
+      warning("This fit stores no standardized loadings: inclusion is counted on all factors. ",
+              "Refit with the current version for PIPs on active factors.", call. = FALSE)
+      return(apply(!is.na(dr$Lambda), c(1, 3), any))
+    }
+    big <- !is.na(L) & abs(L) >= (set$epsilon %||% 0.1)
+  }
+  apply(big, c(1, 3), sum) >= k
+}
+
+# active_factor_draws() expanded to the S x p x m_max shape of draws$B.
+active_mask <- function(fit) {
+  a <- active_factor_draws(fit)
+  aperm(array(a, c(dim(a), dim(fit$draws$B)[2])), c(1, 3, 2))
 }
 
 gene_convergence <- function(fit, alpha, ch = chain_labels(fit)) {

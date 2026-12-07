@@ -4,7 +4,9 @@
 #' \eqn{H_a: \bigcup_l \{\beta_{jl} \neq 0\}}, i.e. that gene \eqn{j} affects at
 #' least one latent factor (Canida et al., 2026, Methods section 4). It is the
 #' proportion of retained draws in which \eqn{I^{(\beta)}_j = 1} and
-#' \eqn{U^{(\beta)}_{jl} = 1} for some active factor \eqn{l}.
+#' \eqn{U^{(\beta)}_{jl} = 1} for some active factor \eqn{l}: a factor that
+#' carries signal, as defined by `factors`. The same definition is used by
+#' [convergence()], [coinclusion()], [credible_sets()] and [plot_running_pip()].
 #'
 #' @param fit An `fmgpt` object, or a list of `fmgpt` objects (one per region),
 #'   in which case the PIPs are concatenated. A list always means regions, never
@@ -20,17 +22,30 @@
 #'   For a variational fit ([fmgptvb()]) the exact PIPs under the variational
 #'   posterior are returned (`fit$pip`, `fit$pip_factor`), not their
 #'   Monte Carlo estimates from the pseudo-draws.
+#' @param factors Which factors count. `"active"` (default): only factors
+#'   that carry signal, i.e. that the adaptation step would keep (at least
+#'   `min_loadings` standardized loadings of at least `epsilon` under the MGP
+#'   prior; that many nonzero loadings under spike-and-slab; the active columns
+#'   under CUSP). With an adaptive number of factors the sampler usually
+#'   carries a spare factor with negligible loadings, and a gene that acts only
+#'   on it affects no phenotype; such draws are not counted. `"all"`: any
+#'   factor in the draw (the definition of FMGPT 0.6.0 and earlier). Variational fits
+#'   ([fmgptvb()]) always return their exact PIPs over all factors.
 #' @return A named numeric vector (or matrix when `by_factor = TRUE`).
 #' @export
-pip <- function(fit, by_factor = FALSE) {
+pip <- function(fit, by_factor = FALSE, factors = c("active", "all")) {
+  factors <- match.arg(factors)
   if (is.list(fit) && !inherits(fit, "fmgpt")) {
-    return(unlist(lapply(fit, pip, by_factor = FALSE)))
+    return(unlist(lapply(fit, pip, by_factor = FALSE, factors = factors)))
   }
   stopifnot(inherits(fit, "fmgpt"))
-  if (inherits(fit, "fmgptvb")) return(if (by_factor) fit$pip_factor else fit$pip)  # exact under q
+  if (inherits(fit, "fmgptvb")) {
+    return(if (by_factor) fit$pip_factor else fit$pip)  # exact under q, all factors
+  }
   if (by_factor) {
     B <- fit$draws$B
     nz <- !is.na(B) & B != 0
+    if (factors == "active") nz <- nz & active_mask(fit)
     if (n_chains_of(fit) > 1L) {
       warning("Factor labels are not comparable across chains; pip(by_factor = TRUE) pools them ",
               "by label. Use align_factors() for per-factor summaries.", call. = FALSE)
@@ -40,7 +55,7 @@ pip <- function(fit, by_factor = FALSE) {
     out[present == 0] <- NA
     return(out)
   }
-  stats::setNames(colMeans(inclusion_draws(fit)), fit$gene_names)
+  stats::setNames(colMeans(inclusion_draws(fit, factors)), fit$gene_names)
 }
 
 #' Bayesian false discovery rate threshold

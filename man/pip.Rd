@@ -4,7 +4,7 @@
 \alias{pip}
 \title{Posterior inclusion probabilities of genes}
 \usage{
-pip(fit, by_factor = FALSE)
+pip(fit, by_factor = FALSE, factors = c("active", "all"))
 }
 \arguments{
 \item{fit}{An \code{fmgpt} object, or a list of \code{fmgpt} objects (one per region),
@@ -22,6 +22,16 @@ pools by label; use \code{\link[=align_factors]{align_factors()}} instead.
 For a variational fit (\code{\link[=fmgptvb]{fmgptvb()}}) the exact PIPs under the variational
 posterior are returned (\code{fit$pip}, \code{fit$pip_factor}), not their
 Monte Carlo estimates from the pseudo-draws.}
+
+\item{factors}{Which factors count. \code{"active"} (default): only factors
+that carry signal, i.e. that the adaptation step would keep (at least
+\code{min_loadings} standardized loadings of at least \code{epsilon} under the MGP
+prior; that many nonzero loadings under spike-and-slab; the active columns
+under CUSP). With an adaptive number of factors the sampler usually
+carries a spare factor with negligible loadings, and a gene that acts only
+on it affects no phenotype; such draws are not counted. \code{"all"}: any
+factor in the draw (the definition of FMGPT 0.6.0 and earlier). Variational fits
+(\code{\link[=fmgptvb]{fmgptvb()}}) always return their exact PIPs over all factors.}
 }
 \value{
 A named numeric vector (or matrix when \code{by_factor = TRUE}).
@@ -31,5 +41,7 @@ The gene-level PIP is the posterior probability of the omnibus alternative
 \eqn{H_a: \bigcup_l \{\beta_{jl} \neq 0\}}, i.e. that gene \eqn{j} affects at
 least one latent factor (Canida et al., 2026, Methods section 4). It is the
 proportion of retained draws in which \eqn{I^{(\beta)}_j = 1} and
-\eqn{U^{(\beta)}_{jl} = 1} for some active factor \eqn{l}.
+\eqn{U^{(\beta)}_{jl} = 1} for some active factor \eqn{l}: a factor that
+carries signal, as defined by \code{factors}. The same definition is used by
+\code{\link[=convergence]{convergence()}}, \code{\link[=coinclusion]{coinclusion()}}, \code{\link[=credible_sets]{credible_sets()}} and \code{\link[=plot_running_pip]{plot_running_pip()}}.
 }
