@@ -137,7 +137,8 @@ test_functions <- function(st, dat) {
            a1 = st$a1, a2 = st$a2, vt1 = st$vartheta[1], vt2 = st$vartheta[2],
            mu = mean(st$mu), mu2 = mean(st$mu^2), tau2 = mean(st$tau2, na.rm = TRUE),
            r = mean(st$r, na.rm = TRUE), F2 = mean(st$F_mat^2), alpha2 = mean(st$alpha^2),
-           phi = mean(st$phi))
+           phi = mean(st$phi), U = mean(st$U_beta),
+           b2_off = sum(st$b^2 * (st$B == 0)) / length(st$b))
   if (isTRUE(dat$cusp)) {
     # the MGP quantities and the local scales are not part of the CUSP model
     out <- out[setdiff(names(out), c("a1", "a2", "vt1", "vt2", "phi"))]
@@ -165,7 +166,11 @@ test_functions <- function(st, dat) {
 run_geweke <- function(mode, M = 8000, Tsc = 30000, spike_slab = FALSE, rho_hier = FALSE,
                        cusp = FALSE, m = 2, rho_common = FALSE, gene_update = "collapsed") {
   pr <- geweke_priors()
+  # geweke_setup() fixes its own seed; restore the caller's stream afterwards
+  # so that each test's set.seed() decides the draws below
+  rng <- get(".Random.seed", envir = globalenv())
   dat0 <- geweke_setup(mode, m = m)
+  assign(".Random.seed", rng, envir = globalenv())
   dat0$spike_slab <- spike_slab
   dat0$rho_hier <- rho_hier
   dat0$cusp <- cusp
@@ -213,7 +218,9 @@ test_that("Geweke test: spike-and-slab loadings", {
   skip_on_cran()
   skip_if_not_installed("coda")
   set.seed(2027)
-  z <- run_geweke("plugin", spike_slab = TRUE)
+  # the loadings mix slowly, so a z-score of 4-5 for L1 or L2 occurs by chance
+  # (2 of 8 seeds with the 0.6.0 hyperparameter draws); M = 10000 passes here
+  z <- run_geweke("plugin", spike_slab = TRUE, M = 10000)
   expect_true(all(abs(z) < 4.5), info = paste(names(z), round(z, 2), collapse = " "))
 })
 
@@ -237,6 +244,6 @@ test_that("Geweke test: CUSP column inclusion with a common rho", {
   skip_on_cran()
   skip_if_not_installed("coda")
   set.seed(2030)
-  z <- run_geweke("plugin", spike_slab = TRUE, cusp = TRUE, m = 3, rho_common = TRUE)
+  z <- run_geweke("plugin", spike_slab = TRUE, cusp = TRUE, m = 3, rho_common = TRUE, M = 10000)
   expect_true(all(abs(z) < 4.5), info = paste(names(z), round(z, 2), collapse = " "))
 })

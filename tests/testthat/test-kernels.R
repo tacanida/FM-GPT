@@ -248,3 +248,25 @@ test_that("adaptive step drops exactly the redundant factors and adds from the p
   expect_equal(ncol(st3$Lambda), 4)
   for (nm in c("phi", "b", "U_beta", "B", "F_mat", "alpha")) expect_equal(ncol(st3[[nm]]), 4)
 })
+
+test_that("blocked pi2 / s2 draw changes only the entries outside the likelihood", {
+  set.seed(5)
+  p <- 6; m <- 3
+  st <- list(b = matrix(rnorm(p * m), p, m), I_beta = c(1, 0, 1, 0, 1, 1),
+             U_beta = matrix(rbinom(p * m, 1, 0.5), p, m), s2 = 0.3, pi2 = 0.4)
+  st$B <- st$b * st$U_beta * st$I_beta
+  pr <- list(pi2_beta = c(2, 3), s2_shape = 2, s2_rate = 1)
+  new <- FMGPT:::update_gene_hyper_blocked(st, pr)
+  on <- st$U_beta == 1 & st$I_beta == 1
+  expect_identical(new$B, st$B)
+  expect_identical(new$b[on], st$b[on])
+  expect_equal(new$U_beta[st$I_beta == 1, ], st$U_beta[st$I_beta == 1, ])
+  expect_false(isTRUE(all.equal(new$b[!on], st$b[!on])))
+  # pi2 and s2 are drawn from the included entries only
+  n_U <- sum(st$U_beta[st$I_beta == 1, ])
+  set.seed(9)
+  a <- FMGPT:::update_gene_hyper_blocked(st, pr)
+  set.seed(9)
+  pi2 <- rbeta(1, 2 + n_U, 3 + m * 4 - n_U)
+  expect_equal(a$pi2, pi2)
+})

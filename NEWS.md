@@ -43,6 +43,16 @@
 * Collapsed fits store Rao-Blackwellized gene inclusion probabilities per
   draw in `draws$pip_rb` (their mean estimates the PIP with slightly less
   Monte Carlo error; `pip()` still uses the indicators).
+* The collapsed update also draws `pi2` and `s2` from the included entries
+  only. The gene-by-factor indicators of excluded genes and the effects of
+  excluded entries are not in the likelihood; they are redrawn from their
+  priors after `pi2` and `s2` (an exact block draw). Before, `pi2` and `s2`
+  were drawn given all $p \times m$ values, most of them prior draws, and moved
+  in small steps. In simulations (24 data sets, 4 chains each) the effective
+  sample size per draw rose 3.7-9.5 times for `s2`, 2.1-2.3 times for `pi2`
+  and 1.1-1.9 times for `pi1`, at the same run time; the gene indicators and
+  gene-to-trait effects gained less (about 1.0-1.5 times). With `m` fixed,
+  PIPs and hyperparameter means agreed with the previous draws.
 
 ## Variational Bayes fit (experimental)
 

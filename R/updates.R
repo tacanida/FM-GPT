@@ -379,8 +379,9 @@ update_alpha_factor <- function(st, dat, pr) {
 # gene_update = "conditional" (0.6.0 and earlier) draws b_j, then I_j | b_j, then each
 # U_jl | b_j, U_j(-l) (update_B_block_cpp). "collapsed" (default) draws gene j's block
 # (b_j, I_j, U_j.) jointly, integrating b_j and U_j out of the draw of I_j
-# (update_B_collapsed_cpp), and stores the Rao-Blackwellized inclusion
-# probabilities in st$pip_rb.
+# (update_B_collapsed_cpp), stores the Rao-Blackwellized inclusion
+# probabilities in st$pip_rb, and draws pi2 and s2 without the prior draws of
+# the excluded entries (update_gene_hyper_blocked()).
 update_gene_block <- function(st, dat, pr) {
   G <- st$F_mat
   if (dat$has_cov && dat$cov_level == "factor") G <- G - dat$C %*% st$alpha
@@ -405,9 +406,34 @@ update_gene_block <- function(st, dat, pr) {
   p <- nrow(st$b)
   m <- ncol(st$b)
   st$pi1 <- stats::rbeta(1, pr$pi1_beta[1] + sum(st$I_beta), pr$pi1_beta[2] + p - sum(st$I_beta))
+  if (identical(dat$gene_update, "collapsed")) return(update_gene_hyper_blocked(st, pr))
   st$pi2 <- stats::rbeta(1, pr$pi2_beta[1] + sum(st$U_beta), pr$pi2_beta[2] + p * m - sum(st$U_beta))
   st$s2 <- rinvgamma(1, pr$s2_shape + p * m / 2,
                      pr$s2_rate + 0.5 * sum(st$b^2))
+  st
+}
+
+# pi2 and s2 under gene_update = "collapsed". The values of U_jl for excluded
+# genes (I_j = 0) and of b_jl for excluded entries (I_j U_jl = 0) are not in
+# the likelihood: given pi2 and s2 they are draws from their priors. Drawing
+# pi2 or s2 from all p m values, as the conditional update does, makes them
+# move in small steps. Instead, two exact block draws:
+#   (pi2, U of excluded genes) | U of included genes:
+#     pi2 ~ Beta(a + sum_{I_j = 1} U_jl, b + m n_I - sum_{I_j = 1} U_jl),
+#     then U_jl ~ Bern(pi2) for I_j = 0;
+#   (s2, excluded b) | included b:
+#     s2 ~ IG(shape + n_on / 2, rate + sum_{I_j U_jl = 1} b_jl^2 / 2),
+#     then b_jl ~ N(0, s2) for I_j U_jl = 0.
+# B = I U b is unchanged.
+update_gene_hyper_blocked <- function(st, pr) {
+  m <- ncol(st$b)
+  inc <- st$I_beta == 1
+  n_U <- sum(st$U_beta[inc, ])
+  st$pi2 <- stats::rbeta(1, pr$pi2_beta[1] + n_U, pr$pi2_beta[2] + m * sum(inc) - n_U)
+  if (any(!inc)) st$U_beta[!inc, ] <- as.numeric(stats::runif(sum(!inc) * m) < st$pi2)
+  on <- st$U_beta == 1 & inc
+  st$s2 <- rinvgamma(1, pr$s2_shape + sum(on) / 2, pr$s2_rate + 0.5 * sum(st$b[on]^2))
+  if (any(!on)) st$b[!on] <- stats::rnorm(sum(!on), 0, sqrt(st$s2))
   st
 }
 
