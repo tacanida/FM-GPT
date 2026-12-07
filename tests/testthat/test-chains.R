@@ -59,7 +59,8 @@ test_that("pooled summaries are draw-weighted means of the chains", {
   thr <- cv$threshold
   expect_equal(cv$genes$unstable, unname(apply(per[match(cv$genes$gene, fit$gene_names), ], 1,
                                         function(x) min(x) < thr && max(x) >= thr)))
-  expect_true(all(cv$parameters$rhat >= 0.99 | is.na(cv$parameters$rhat)))
+  # split R-hat is at least sqrt((n - 1) / n) for halves of n = 15 draws
+  expect_true(all(cv$parameters$rhat >= sqrt(14 / 15) - 1e-8 | is.na(cv$parameters$rhat)))
   expect_true(all(c("BL[gene1,y1]", "communality[y1]", "mu[y4]", "tau2[y1]", "r[y4]", "s2", "m")
                   %in% cv$parameters$parameter))
   expect_false(any(grepl("^Lambda|^B\\[", cv$parameters$parameter)))

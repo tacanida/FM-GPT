@@ -140,6 +140,10 @@ is written out in vignette 1. In the order of the code
     whose signal is already explained by a correlated neighbour gains little
     likelihood from entering: this is how the model handles LD (vignette 3).
     Then $\pi_1, \pi_2$ (beta) and $s^2$ (inverse gamma) are updated.
+    $\pi_2$ uses the $U_{jl}$ of included genes and $s^2$ the included
+    $b_{jl}$ only; the remaining entries, which are not in the likelihood, are
+    then redrawn from their priors. This keeps $\pi_2$ and $s^2$ from being
+    held in place by prior draws of the excluded entries.
 
 After the sweep, with probability $p(t) = \exp(\alpha_0 + \alpha_1 t)$ (for
 $t >$ `adapt_start`), the **adaptive step** may drop or add a factor column
