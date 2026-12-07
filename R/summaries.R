@@ -20,17 +20,31 @@
 #'   For a variational fit ([fmgptvb()]) the exact PIPs under the variational
 #'   posterior are returned (`fit$pip`, `fit$pip_factor`), not their
 #'   Monte Carlo estimates from the pseudo-draws.
+#' @param factors Which factors count (experimental). `"all"` (default): any
+#'   factor in the current draw. `"active"`: only factors that carry signal,
+#'   i.e. that the adaptation step would keep (at least `min_loadings`
+#'   standardized loadings of at least `epsilon` under the MGP prior; that many
+#'   nonzero loadings under spike-and-slab; the active columns under CUSP).
+#'   With an adaptive number of factors the sampler usually carries a spare
+#'   factor with negligible loadings, and a gene that acts only on it affects
+#'   no phenotype; `"active"` does not count such draws.
 #' @return A named numeric vector (or matrix when `by_factor = TRUE`).
 #' @export
-pip <- function(fit, by_factor = FALSE) {
+pip <- function(fit, by_factor = FALSE, factors = c("all", "active")) {
+  factors <- match.arg(factors)
   if (is.list(fit) && !inherits(fit, "fmgpt")) {
-    return(unlist(lapply(fit, pip, by_factor = FALSE)))
+    return(unlist(lapply(fit, pip, by_factor = FALSE, factors = factors)))
   }
   stopifnot(inherits(fit, "fmgpt"))
-  if (inherits(fit, "fmgptvb")) return(if (by_factor) fit$pip_factor else fit$pip)  # exact under q
+  if (inherits(fit, "fmgptvb")) {
+    if (factors == "active") stop("`factors = \"active\"` needs posterior draws (an fmgpt() fit).",
+                                  call. = FALSE)
+    return(if (by_factor) fit$pip_factor else fit$pip)  # exact under q
+  }
   if (by_factor) {
     B <- fit$draws$B
     nz <- !is.na(B) & B != 0
+    if (factors == "active") nz <- nz & active_mask(fit)
     if (n_chains_of(fit) > 1L) {
       warning("Factor labels are not comparable across chains; pip(by_factor = TRUE) pools them ",
               "by label. Use align_factors() for per-factor summaries.", call. = FALSE)
@@ -40,7 +54,7 @@ pip <- function(fit, by_factor = FALSE) {
     out[present == 0] <- NA
     return(out)
   }
-  stats::setNames(colMeans(inclusion_draws(fit)), fit$gene_names)
+  stats::setNames(colMeans(inclusion_draws(fit, factors)), fit$gene_names)
 }
 
 #' Bayesian false discovery rate threshold

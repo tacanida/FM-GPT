@@ -4,7 +4,7 @@
 \alias{pip}
 \title{Posterior inclusion probabilities of genes}
 \usage{
-pip(fit, by_factor = FALSE)
+pip(fit, by_factor = FALSE, factors = c("all", "active"))
 }
 \arguments{
 \item{fit}{An \code{fmgpt} object, or a list of \code{fmgpt} objects (one per region),
@@ -22,6 +22,15 @@ pools by label; use \code{\link[=align_factors]{align_factors()}} instead.
 For a variational fit (\code{\link[=fmgptvb]{fmgptvb()}}) the exact PIPs under the variational
 posterior are returned (\code{fit$pip}, \code{fit$pip_factor}), not their
 Monte Carlo estimates from the pseudo-draws.}
+
+\item{factors}{Which factors count (experimental). \code{"all"} (default): any
+factor in the current draw. \code{"active"}: only factors that carry signal,
+i.e. that the adaptation step would keep (at least \code{min_loadings}
+standardized loadings of at least \code{epsilon} under the MGP prior; that many
+nonzero loadings under spike-and-slab; the active columns under CUSP).
+With an adaptive number of factors the sampler usually carries a spare
+factor with negligible loadings, and a gene that acts only on it affects
+no phenotype; \code{"active"} does not count such draws.}
 }
 \value{
 A named numeric vector (or matrix when \code{by_factor = TRUE}).
