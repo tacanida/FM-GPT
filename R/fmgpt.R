@@ -83,7 +83,8 @@
 #'   its full conditional, integrating \eqn{b_j} and \eqn{U^{(\beta)}_j} out of
 #'   the draw of \eqn{I^{(\beta)}_j} (closed form, same cost per iteration). It
 #'   also stores the Rao-Blackwellized gene inclusion probabilities, given the
-#'   rest of the state at each draw, in `draws$pip_rb`. `"conditional"` is the
+#'   rest of the state at each draw, in `draws$pip_rb` (inclusion on any
+#'   factor, i.e. [pip()] with `factors = "all"`). `"conditional"` is the
 #'   update of version 0.6.0 and earlier: \eqn{b_j}, then
 #'   \eqn{I^{(\beta)}_j} given \eqn{b_j}, then each \eqn{U^{(\beta)}_{jl}}; a
 #'   gene that is out of the model has \eqn{b_j} drawn from its prior and

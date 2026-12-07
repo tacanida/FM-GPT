@@ -99,11 +99,15 @@ chain_labels <- function(fit) {
 
 # Indicator matrix Z[s, j] = 1 when gene j has a nonzero effect on some factor
 # at draw s (the event whose frequency is the PIP).
-inclusion_draws <- function(fit, factors = c("all", "active")) {
+# Gene inclusion per draw (S x p logical): B_jl != 0 for some factor l that
+# carries signal (factors = "active", the definition of pip()), or for any
+# factor (factors = "all"). Variational fits always use "all", to agree with
+# their exact PIPs.
+inclusion_draws <- function(fit, factors = c("active", "all")) {
   factors <- match.arg(factors)
   B <- fit$draws$B
   nz <- !is.na(B) & B != 0
-  if (factors == "active") nz <- nz & active_mask(fit)
+  if (factors == "active" && !inherits(fit, "fmgptvb")) nz <- nz & active_mask(fit)
   Z <- apply(nz, c(1, 2), any)
   Z <- matrix(Z, dim(B)[1], dim(B)[2])
   colnames(Z) <- fit$gene_names
@@ -127,8 +131,11 @@ active_factor_draws <- function(fit) {
     big <- !is.na(dr$Lambda) & dr$Lambda != 0
   } else {
     L <- if (identical(set$truncation %||% "standardized", "raw")) dr$Lambda else dr$Lambda_std
-    if (is.null(L)) stop("This fit has no standardized loadings; refit with the current version.",
-                         call. = FALSE)
+    if (is.null(L)) {
+      warning("This fit stores no standardized loadings: inclusion is counted on all factors. ",
+              "Refit with the current version for PIPs on active factors.", call. = FALSE)
+      return(apply(!is.na(dr$Lambda), c(1, 3), any))
+    }
     big <- !is.na(L) & abs(L) >= (set$epsilon %||% 0.1)
   }
   apply(big, c(1, 3), sum) >= k

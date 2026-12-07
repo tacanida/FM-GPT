@@ -29,10 +29,15 @@ test_that("active factors follow the adaptation rule and restrict inclusion", {
   }
   pa <- pip(fit, factors = "active")
   expect_named(pa, fit$gene_names)
-  expect_true(all(pa <= pip(fit) + 1e-12))
-  expect_identical(pip(fit), pip(fit, factors = "all"))
-  bf <- pip(fit, by_factor = TRUE, factors = "active")
-  expect_true(all(bf <= pip(fit, by_factor = TRUE) + 1e-12, na.rm = TRUE))
+  expect_identical(pip(fit), pa)                       # the default
+  expect_true(all(pa <= pip(fit, factors = "all") + 1e-12))
+  expect_equal(unname(pip(fit, factors = "all")),
+               unname(colMeans(apply(!is.na(dr$B) & dr$B != 0, c(1, 2), any))))
+  expect_identical(FMGPT:::inclusion_draws(fit), FMGPT:::inclusion_draws(fit, "active"))
+  bf <- pip(fit, by_factor = TRUE)
+  expect_true(all(bf <= pip(fit, by_factor = TRUE, factors = "all") + 1e-12, na.rm = TRUE))
+  # summaries built on the inclusion draws use the same definition
+  expect_equal(unname(diag(coinclusion(fit)$joint)), unname(pa))
   expect_equal(pip(list(a = fit, b = fit), factors = "active"), c(setNames(pa, paste0("a.", names(pa))),
                                                                    setNames(pa, paste0("b.", names(pa)))))
   # with raw truncation the raw loadings decide
@@ -51,4 +56,18 @@ test_that("active factors under spike-and-slab and CUSP", {
   cu <- ap_fit(sim, loading_prior = "spike_slab", column_prior = "cusp")
   expect_identical(FMGPT:::active_factor_draws(cu), !is.na(cu$draws$active) & cu$draws$active)
   expect_true(all(pip(cu, factors = "active") <= pip(cu) + 1e-12))
+})
+
+test_that("fits without standardized loadings and variational fits count all factors", {
+  sim <- ap_sim()
+  fit <- ap_fit(sim)
+  old <- fit
+  old$draws$Lambda_std <- NULL
+  expect_warning(p_old <- pip(old), "all factors")
+  expect_identical(p_old, pip(fit, factors = "all"))
+  set.seed(4)
+  v <- suppressWarnings(fmgptvb(sim$Y, sim$response_types, X_hat = sim$grex_gwas))
+  expect_identical(pip(v), v$pip)
+  expect_identical(pip(v, factors = "all"), v$pip)
+  expect_identical(FMGPT:::inclusion_draws(v), FMGPT:::inclusion_draws(v, "all"))
 })

@@ -8,7 +8,8 @@ fake_fit <- function(Z, grex_cor = diag(ncol(Z)), q = 2) {
   L[, , 1] <- 1
   gn <- paste0("g", seq_len(p))
   dimnames(grex_cor) <- list(gn, gn)
-  structure(list(draws = list(B = B, Lambda = L, m = rep(1L, S)), gene_names = gn,
+  structure(list(draws = list(B = B, Lambda = L, Lambda_std = L * 0.5, m = rep(1L, S)),
+                 gene_names = gn,
                  phenotype_names = paste0("y", seq_len(q)), grex_cor = grex_cor),
             class = "fmgpt")
 }

@@ -1,5 +1,30 @@
 # FMGPT (development version)
 
+## PIPs count only factors that carry signal (changes reported PIPs)
+
+* `pip()` has a new argument `factors`, default `"active"`: a gene counts as
+  included in a draw only if it acts on a factor that carries signal, i.e. one
+  the adaptation step would keep (at least `min_loadings` standardized
+  loadings of at least `epsilon` under the MGP prior; that many nonzero
+  loadings under spike-and-slab; the active columns under CUSP). With an
+  adaptive number of factors the sampler usually carries a spare factor with
+  negligible loadings, on which a gene can be included at about its prior
+  rate without affecting any phenotype. `factors = "all"` gives the previous
+  definition. `convergence()`, `coinclusion()`, `credible_sets()`,
+  `plot_running_pip()` and everything built on `pip()` use the new default.
+  The draws are unchanged.
+* In simulations (12 designs: continuous, binary and mixed traits, two signal
+  levels, two levels of GReX correlation; 10 data sets each) the mean PIP of
+  null genes fell from 0.091 to 0.077 (0.066 with `m` fixed at the true
+  value), lower in every design, while the PIPs of causal genes, power and
+  the genes selected at a Bayesian FDR of 0.05 or 0.1 were essentially
+  unchanged; the ranking of genes (AUC) was the same or better in 11 of 12
+  designs.
+* Variational fits (`fmgptvb()`) keep their exact PIPs over all factors.
+  Fits without standardized loadings (made before they were stored) fall back
+  to all factors with a warning. `draws$pip_rb` remains inclusion on any
+  factor.
+
 ## Genetic variance and genetic correlation through GReX (experimental)
 
 * New `genetic_cor()`: for each posterior draw, the genetic covariance of the

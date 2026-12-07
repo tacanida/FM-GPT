@@ -134,10 +134,14 @@ FM-GPT regresses a few latent factors (disease axes) on the GReX of all genes
 of a locus at once, with an inclusion indicator per gene. A gene's **PIP** is
 the posterior probability that it affects *at least one* axis,
 $$\text{PIP}_j = P\Big(\textstyle\bigcup_l \{\beta_{jl} \ne 0\} \,\Big|\, \text{data}\Big)
-\approx \frac{1}{S}\sum_{s=1}^{S} \mathbf{1}\big\{I^{(s)}_j = 1 \text{ and } U^{(s)}_{jl} = 1 \text{ for some } l \le m_s\big\},$$
+\approx \frac{1}{S}\sum_{s=1}^{S} \mathbf{1}\big\{I^{(s)}_j = 1 \text{ and } U^{(s)}_{jl} = 1 \text{ for some active } l \le m_s\big\},$$
 the share of the $S$ retained draws in which the gene acts on some factor
-(vignette 1 defines $I_j$ and $U_{jl}$). It does not depend on how the
-factors are rotated or labelled.
+that carries signal (vignette 1 defines $I_j$ and $U_{jl}$). A factor is
+active if the adaptive step would keep it: at least `min_loadings` of its
+standardized loadings reach `epsilon`. The sampler usually carries one spare
+factor with negligible loadings, and a gene acting only on it affects no
+phenotype, so such draws do not count (`pip(fit, factors = "all")` counts
+them). The PIP does not depend on how the factors are rotated or labelled.
 
 Because all genes of the locus compete in one regression, a gene whose signal
 is explained by a causal neighbour gets a low PIP. In the sampler (vignette

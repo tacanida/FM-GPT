@@ -16,8 +16,10 @@ fake_fit <- function(beta, latent_sd = NULL, types = NULL) {
   dimnames(L) <- list(NULL, pn, NULL)
   if (is.null(latent_sd)) latent_sd <- matrix(1, S, q)
   colnames(latent_sd) <- pn
-  structure(list(draws = list(B = beta, Lambda = L, m = rep(q, S), latent_sd = latent_sd),
-                 gene_names = gn, phenotype_names = pn,
+  # each factor loads on one trait: count it as active (min_loadings = 1)
+  structure(list(draws = list(B = beta, Lambda = L, Lambda_std = L * 0.5, m = rep(q, S),
+                              latent_sd = latent_sd),
+                 settings = list(min_loadings = 1L), gene_names = gn, phenotype_names = pn,
                  response_types = types %||% rep("continuous", q)),
             class = "fmgpt")
 }
@@ -65,6 +67,7 @@ test_that("lfsr is invariant to factor sign and order", {
   fit <- fmgpt(sim$Y, sim$response_types, X_hat = sim$grex_gwas, m_fixed = 2, n_iter = 40, burnin = 10)
   flipped <- fit
   flipped$draws$Lambda[, , 1:2] <- -fit$draws$Lambda[, , 2:1]
+  flipped$draws$Lambda_std[, , 1:2] <- -fit$draws$Lambda_std[, , 2:1]
   flipped$draws$B[, , 1:2] <- -fit$draws$B[, , 2:1]
   for (sc in c("latent", "standardized")) {
     e1 <- gene_trait_effects(fit, delta = 0.02, scale = sc)
