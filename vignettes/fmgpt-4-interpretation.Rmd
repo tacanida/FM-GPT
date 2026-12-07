@@ -637,6 +637,76 @@ the uncertainty in the weights is not carried into $G$. In plug-in mode
 $\Sigma_x$ is the GReX correlation the fit was given.
 </div>
 
+## The same at the level of the factors
+
+With many phenotypes the $q \times q$ matrix of $r_g$ is hard to read, and it
+holds little information: every genetic effect passes through the factors,
+so $G = \Lambda K \Lambda^\top$ with
+$$K = B^\top \Sigma_x B ,$$
+the $m \times m$ covariance of the factors carried by GReX. `factor_genetic()`
+summarizes $K$ on aligned factors. Unlike the Procrustes step above, it
+varimax-rotates each draw on its own and only matches its factors to the
+reference by order and sign (`rotation = "varimax_match"`), so the
+uncertainty about where the varimax factors lie reaches the intervals
+(Procrustes onto a fixed reference hides it, and its intervals were too
+narrow in simulations). It reports:
+
+* factor $h^2_l = K_{ll}/(K_{ll} + 1)$, the share of factor $l$'s variance
+  explained by GReX;
+* factor $r_g$, whether the genes that move one factor also move another;
+* each gene's share of each factor's variance;
+* the **genetic axes**: the eigenvalues of the standardized $G$, which need
+  no alignment. Their effective number says in how many independent
+  directions the genes move the phenome (1 when all genes push it the same
+  way).
+
+Given a list of fits, every region is aligned to one reference built from all
+of them, so factor $l$ is the same factor in every region. Each regional fit
+scales its factors by the variance the other regions leave in its residual,
+so the regions' $K$ are first put on the scale of their own factor variance;
+then the regions' factor $h^2$ add up.
+
+```{r factor-genetic}
+fg <- factor_genetic(unname(fits))   # the four loci pooled
+fg
+```
+
+```{r factor-genetic-plot, fig.width = 9, fig.height = 3.5}
+plot_factor_genetic(fg, which = c("h2", "rg", "genes"))
+```
+
+```{r factor-genetic-truth, include = FALSE}
+K_true <- with(ehr$truth, crossprod(B, cor(grex_gwas) %*% B))
+h2_true <- diag(K_true) / (diag(K_true) + 1)
+fac_true <- apply(abs(cor(fg$reference, ehr$truth$Lambda)), 1, which.max)
+h2_est <- setNames(fg$h2$mean, c("cardio-inflammatory", "metabolic")[fac_true])
+# what the imputed GReX can carry: the true factor signal projected on them
+XB_true <- scale(ehr$truth$grex_gwas) %*% ehr$truth$B
+K_imp <- cov(fitted(lm(XB_true ~ scale(ehr$X_en))))
+h2_imp <- diag(K_imp) / (1 + diag(K_true))
+```
+
+The two aligned factors are the cardio-inflammatory and the metabolic axis.
+GReX of the four loci explain `r r2(h2_est[["cardio-inflammatory"]])` and
+`r r2(h2_est[["metabolic"]])` of their variance (simulated:
+`r r2(h2_true[[1]])` and `r r2(h2_true[[2]])`), and their genetic correlation
+is negative (`r r2(fg$rg$mean[1, 2])`; simulated
+`r r2(K_true[1, 2] / sqrt(K_true[1, 1] * K_true[2, 2]))`), because A3 raises
+one axis and lowers the other. The fits use imputed GReX, which carry only
+part of the true expression signal: the most the imputed GReX can explain is
+`r r2(h2_imp[[1]])` and `r r2(h2_imp[[2]])`, which the 95% intervals cover
+(`r rng(c(fg$h2$lower[fac_true == 1], fg$h2$upper[fac_true == 1]), 3)` and
+`r rng(c(fg$h2$lower[fac_true == 2], fg$h2$upper[fac_true == 2]), 3)`). The gene table names the genes behind each
+axis. The same information takes a 12 by 12 matrix at the trait level.
+
+<div class="calloutwarn">
+Per-factor results depend on the rotation chosen for the factors, as any
+per-factor summary does: read them with the factors' loadings (the
+`largest_loadings` column, and `align_factors()`). With sparse true loadings
+varimax finds the true factors; when it does not, factor $h^2$ and $r_g$
+describe the varimax factors. The genetic axes do not depend on the rotation.
+</div>
+
 # A checklist for a real EHR study
 
 | Question | Where to look | What a good answer looks like |
@@ -648,6 +718,7 @@ $\Sigma_x$ is the GReX correlation the fit was given.
 | Which conditions does a gene affect? | `trait_claims()`, `summary(fit)`, `plot_effects()`, `plot_paths()` | selected claims consistent with the axes the gene acts on; none on negative controls |
 | Is a gene pleiotropic? | `pleiotropy()`, `plot_paths()` | a high joint probability of effects on several groups of traits |
 | Which traits share genetics through GReX? | `genetic_cor()` on all loci pooled, `plot_genetic_cor()` | $r_g$ consistent with the axes; traits with negligible $h^2$ greyed out |
+| Which axes do the loci act on, and together? | `factor_genetic()` on all loci pooled, `plot_factor_genetic()` | factor $h^2$ on interpretable factors; genes named per factor; few genetic axes |
 | Any binary trait unstable? | warnings; `fit$draws$communality` | binary communalities well below 0.9 |
 | Does the model fit the data? | `fmgpt(ppc = TRUE)`, `ppc()`, `plot_ppc()` (vignette 2) | no extreme p-values; replicated distributions and trait correlations cover the observed ones |
 
